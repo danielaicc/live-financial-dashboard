@@ -23,6 +23,30 @@ shows all your accounts and transactions in one place.
 No account to create, no subscription, no tracking. You bring your own Plaid
 keys; nobody else ever sees your data.
 
+## What it looks like
+
+All screens below use made-up sample data.
+
+**Overview:** net worth, cash, card balances, this month against last, and the last 12 months.
+
+![Overview](docs/screenshots/overview.png)
+
+**Reports:** any dates, filtered by account, category, merchant or amount, with a CSV download.
+
+![Reports](docs/screenshots/reports.png)
+
+**Interest & fees:** what each card is costing you, month by month.
+
+![Interest and fees](docs/screenshots/interest.png)
+
+**Import:** drop in files from your bank and preview them before anything is saved.
+
+![Import](docs/screenshots/import.png)
+
+**On your phone:**
+
+<img src="docs/screenshots/phone.png" alt="Overview on a phone" width="320">
+
 ## Quick start
 
 You need [Docker](https://docs.docker.com/get-docker/) **or**
