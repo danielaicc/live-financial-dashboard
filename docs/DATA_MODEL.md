@@ -1,0 +1,54 @@
+# Data model
+
+Everything is stored in one SQLite file (`data/finance-sandbox.db` or
+`data/finance-production.db`). The schema lives in `src/db/migrations/`.
+
+## Conventions
+
+- **Money is stored in integer cents** (`amount_cents`, `current_cents`, …).
+  $12.34 is stored as `1234`.
+- **Transaction sign:** money **in** is positive, money **out** is negative.
+  Plaid uses the opposite sign; we flip it on import.
+- **Balances of liabilities** (credit cards, loans) are the amount owed, as a
+  positive number. Net worth = sum of assets − sum of liabilities.
+- Every account has a `kind`: `asset` or `liability`.
+
+## Tables
+
+| Table               | One row per                                   | Notes |
+| ------------------- | --------------------------------------------- | ----- |
+| `connections`       | Linked login at a provider (a Plaid "Item")   | Holds the access token, sync cursor, and status (`active`, `needs_reauth`, `error`). `environment` is `sandbox` or `production`. |
+| `accounts`          | Account (checking, card, loan, brokerage, …)  | `connection_id` is NULL for accounts you add yourself. `type`/`subtype` use Plaid's vocabulary. |
+| `balance_snapshots` | Account per day                               | Gives balance history for net-worth-over-time charts. |
+| `transactions`      | Transaction                                   | `source` is `plaid` or `import`. Plaid's category (`category_primary`, `category_detailed`) and the full original record (`raw_json`) are kept. |
+| `sync_runs`         | Sync attempt per connection                   | For troubleshooting. |
+| `manual_entries`    | Loan or gift entered by hand                  | `entry_type` is `loan` (to be repaid) or `gift` (not repaid). `counterparty` is who paid or gave it, `category` uses Plaid's style (e.g. `EDUCATION`). Amounts are positive cents. |
+| `manual_entry_repayments` | Repayment against a loan                | Outstanding on a loan = `amount_cents` − sum of its repayments (never below 0). Gifts are never outstanding. |
+| `account_groups`, `account_group_members` | Your groups of accounts | Short names are `accounts.nickname`. |
+| `credit_card_details` | Card | APR, statement, minimum payment and due date from Plaid Liabilities. |
+| `import_batches`    | Imported bank file                            | Lets an import be undone. |
+| `schema_migrations` | Applied migration file                        | Managed automatically. |
+
+## Extending it
+
+Each change to the schema is a new numbered migration file; existing data is
+kept.
+
+- **Loans and gifts.** Money that never passes through an account lives in
+  `manual_entries` and `manual_entry_repayments`. They are kept apart from
+  `transactions` so they never mix with bank data; outstanding loans are
+  reported as money owed. Always read and write them through
+  `src/services/manualEntries.js`.
+- **Your own accounts and imports.** Accounts added by hand have
+  `connection_id` NULL and their bank's name in `manual_institution`
+  (`src/services/accounts.js`). Imported rows are ordinary `transactions`
+  with `source = 'import'`, a stable key in `provider_transaction_id`, and
+  the batch they came from in `import_batch_id` (`src/services/imports.js`).
+- **Investments.** Investment accounts already fit in `accounts` (type
+  `investment`) and `balance_snapshots`. Holdings and securities would get
+  their own tables, filled from Plaid's Investments product.
+- **Budgets and alerts.** `budgets` (category + monthly amount) and `alerts`
+  (rule + threshold + last fired) tables would read from `transactions` and
+  `balance_snapshots`. The category index on `transactions` is there for this.
+- **Another aggregator.** `connections.provider` allows a second provider
+  alongside Plaid without changing the other tables.

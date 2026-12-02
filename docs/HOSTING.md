@@ -1,0 +1,217 @@
+# Ways to host your dashboard
+
+Pick where it runs, then (if you want) how you reach it from other devices.
+Run `./setup.sh` first in every case.
+
+| I want to... | Do this |
+| --- | --- |
+| Just use it on my own computer | [A. On your computer](#a-on-your-computer-nodejs) or [B. Docker](#b-docker) |
+| Keep it running all the time | [C. Always on](#c-keep-it-running-all-the-time) |
+| Open it from my phone or laptop | [D. From other devices](#d-open-it-from-other-devices) |
+| Put it on a cloud server | [E. A cloud server](#e-a-cloud-server-vps) |
+
+Whatever you choose, the rule is the same: on the computer it runs on, the
+app answers at `http://localhost:3000`. As soon as it can be reached from
+anywhere else, every page asks for your password (`APP_PASSWORD` in `.env`).
+
+## A. On your computer (Node.js)
+
+Needs [Node.js 20+](https://nodejs.org).
+
+```sh
+./setup.sh
+npm install
+npm start
+```
+
+Open http://localhost:3000. No password is asked, because only this computer
+can reach it. Stop with **Control C**. Your data is in the `data/` folder.
+
+To update later: `git pull && npm install`, then start again.
+
+## B. Docker
+
+Needs [Docker](https://docs.docker.com/get-docker/). Nothing else to install.
+
+```sh
+./setup.sh
+docker compose up -d --build
+```
+
+Open http://localhost:3000 and sign in with the password from setup. It
+restarts by itself when the computer restarts.
+
+```sh
+docker compose logs -f                        # see what it is doing
+docker compose down                           # stop (data is kept)
+git pull && docker compose up -d --build      # update
+docker compose exec dashboard npm run status  # balances and counts
+```
+
+Your data is in the Docker volume `finance-data`. After changing `.env`, run
+`docker compose up -d` again to apply it.
+
+## C. Keep it running all the time
+
+Automatic syncing only happens while the app is running.
+
+- **Docker:** already done (`restart: unless-stopped`).
+- **macOS:** `npm run service:install` starts it now and at every login
+  (`service:status`, `service:uninstall`). In System Settings, stop the Mac
+  from sleeping if you want it reachable around the clock.
+- **Linux (systemd):** save this as
+  `/etc/systemd/system/finance-dashboard.service`, with your own user name
+  and folder:
+
+  ```ini
+  [Unit]
+  Description=Personal Finance Dashboard
+  After=network-online.target
+
+  [Service]
+  User=YOUR_USER
+  WorkingDirectory=/home/YOUR_USER/live-financial-dashboard
+  ExecStart=/usr/bin/env node src/server.js
+  Restart=always
+  RestartSec=10
+
+  [Install]
+  WantedBy=multi-user.target
+  ```
+
+  Then `sudo systemctl enable --now finance-dashboard`.
+- **Windows:** use Docker Desktop (option B).
+
+## D. Open it from other devices
+
+All of these keep the app on your own machine. They differ in who can reach
+the sign-in page.
+
+### D1. Tailscale, private to your own devices (recommended)
+
+[Tailscale](https://tailscale.com) is a free private network between your
+devices. Only devices signed in to your Tailscale account can even see the
+dashboard.
+
+1. Install Tailscale on the host computer and on your phone or laptop, and
+   sign in to the same account on each.
+2. On the host, share the dashboard's password-protected port inside your
+   private network, with https:
+
+   ```sh
+   tailscale serve --bg 3200
+   ```
+
+   It prints an address like `https://my-computer.example.ts.net`.
+3. Put that address in `.env` and restart the app:
+
+   ```
+   WEB_PUBLIC_URL=https://my-computer.example.ts.net
+   ```
+
+4. Open the address on your phone and sign in.
+
+### D2. Tailscale Funnel, reachable from any browser
+
+Same as D1, but with `tailscale funnel --bg 3200` instead of `serve`. The
+address then works from any device without Tailscale installed, which also
+means anyone on the internet can reach your sign-in page. Your password and
+the rate limit are what protect it.
+
+### D3. Cloudflare Tunnel
+
+Needs a domain managed by Cloudflare (a free account is enough).
+
+1. Install `cloudflared` and create a tunnel in the Cloudflare Zero Trust
+   dashboard (Networks → Tunnels), following its instructions for your
+   system.
+2. Add a public hostname, for example `finance.example.com`, pointing to
+   `http://localhost:3200`.
+3. Set `WEB_PUBLIC_URL=https://finance.example.com` in `.env` and restart.
+
+Adding a Cloudflare Access policy in front (for example, only your email
+address) is a good extra lock.
+
+### D4. Your home network only
+
+No https, so only do this on a network you trust. The password travels
+unencrypted between your devices and the host.
+
+- **Node.js:** in `.env` set `HOST=0.0.0.0` and
+  `ALLOWED_HOSTS=192.168.1.20` (the host computer's address on your network).
+- **Docker:** in `docker-compose.yml` change `"127.0.0.1:3000:3000"` to
+  `"3000:3000"`, and set `ALLOWED_HOSTS=192.168.1.20` in `.env`.
+
+Restart, then open `http://192.168.1.20:3000` from another device.
+
+### Which port is which
+
+| Port | What | Password |
+| --- | --- | --- |
+| 3000 (`PORT`) | The dashboard on the host itself | Only when `HOST` is not `127.0.0.1` (always in Docker) |
+| 3200 (`WEB_PUBLIC_PORT`) | The same dashboard for tunnels and proxies; on only when `WEB_PUBLIC_URL` is set | Always |
+| 3100 (`MCP_PORT`) | AI apps, only when turned on ([MCP.md](MCP.md)) | Always |
+
+Point tunnels and proxies at **3200**, never at 3000.
+
+## E. A cloud server (VPS)
+
+Any small Linux server works. Remember your bank data will live on that
+server: keep it updated, use SSH keys, and turn on its firewall.
+
+1. Install Docker, clone the repo, run `./setup.sh`.
+2. Point a domain (for example `finance.example.com`) at the server.
+3. Set `WEB_PUBLIC_URL=https://finance.example.com` in `.env`.
+4. `docker compose up -d --build`
+5. Put a web server in front for https. With [Caddy](https://caddyserver.com),
+   which gets the certificate by itself, the whole `/etc/caddy/Caddyfile` is:
+
+   ```
+   finance.example.com {
+       reverse_proxy 127.0.0.1:3200
+   }
+   ```
+
+   Then `sudo systemctl reload caddy`.
+6. Open only ports 80 and 443 (and SSH) in the firewall. The compose file
+   publishes the app's own ports on the server's localhost only, so they are
+   not reachable from outside.
+
+If you would rather not expose it at all, install Tailscale on the server and
+use D1 instead of steps 2 to 6.
+
+## Linking banks from a phone
+
+Banks that log in on their own website need `PLAID_REDIRECT_URI` set to your
+https address. See [PLAID.md](PLAID.md#banks-that-log-in-on-their-own-website-oauth).
+
+## Backups
+
+Everything is in the database file. It holds bank access tokens, so store
+backups somewhere private.
+
+- **Node.js:** stop the app and copy the `data/` folder.
+- **Docker:**
+
+  ```sh
+  docker compose stop
+  docker compose cp dashboard:/app/data ./backup-data
+  docker compose start
+  ```
+
+To restore, put the files back the same way before starting.
+
+## Changing or resetting the password
+
+Edit `APP_PASSWORD` in `.env` (12 or more characters) and restart. Signed-in
+browsers stay signed in for up to 30 days; AI apps that were approved keep
+working until you run `npm run mcp:revoke -- --all`.
+
+## Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| `Host not allowed` | You opened the app by a name it does not expect. Set `WEB_PUBLIC_URL` to your https address, or add the name or address to `ALLOWED_HOSTS`, and restart. |
+| `HOST=... needs a password` at startup | Run `./setup.sh`, or set `APP_PASSWORD` in `.env`. |
+| `address already in use` | Something else uses the port, or the app is already running. Set `PORT=3002` in `.env`, or stop the other copy. |
+| "Too many wrong tries" | Wait 15 minutes. |

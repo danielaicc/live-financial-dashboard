@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finance dashboard</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-0: #f4f4f2;
+    --surface-1: #fcfcfb;
+    --border: #e3e2de;
+    --grid: #ecebe7;
+    --text-primary: #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted: #7a7974;
+    --series-1: #2a78d6; /* income / bars */
+    --series-2: #eb6834; /* spending */
+    --good: #0f7b3e;
+    --critical: #c4312f;
+    --warning-bg: #fff4d6;
+    --warning-text: #6b4a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --surface-0: #121211;
+      --surface-1: #1a1a19;
+      --border: #2e2e2c;
+      --grid: #262624;
+      --text-primary: #f0efec;
+      --text-secondary: #c3c2b7;
+      --text-muted: #94938b;
+      --series-1: #3987e5;
+      --series-2: #d95926;
+      --good: #4cc07c;
+      --critical: #ef7a78;
+      --warning-bg: #3a2f10;
+      --warning-text: #f3d48a;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-0: #121211;
+    --surface-1: #1a1a19;
+    --border: #2e2e2c;
+    --grid: #262624;
+    --text-primary: #f0efec;
+    --text-secondary: #c3c2b7;
+    --text-muted: #94938b;
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --good: #4cc07c;
+    --critical: #ef7a78;
+    --warning-bg: #3a2f10;
+    --warning-text: #f3d48a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--surface-0);
+    color: var(--text-primary);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  main { padding: 16px; max-width: 960px; margin: 0 auto; display: grid; gap: 12px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  h1 { font-size: 16px; margin: 0; }
+  h2 { font-size: 13px; font-weight: 600; margin: 0 0 10px; color: var(--text-secondary); }
+  .sub { color: var(--text-muted); font-size: 12px; }
+  .nav { display: flex; gap: 6px; align-items: center; }
+  button {
+    font: inherit; font-size: 12px; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer;
+  }
+  button:hover { border-color: var(--text-muted); }
+  button:disabled { opacity: .5; cursor: default; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px; min-width: 0; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+  .tile .label { color: var(--text-secondary); font-size: 12px; }
+  .tile .value { font-size: 22px; font-weight: 650; margin-top: 2px; letter-spacing: -0.01em; }
+  .tile .detail { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+  .up { color: var(--critical); }
+  .down { color: var(--good); }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .bars { display: grid; gap: 8px; }
+  .bar-row { display: grid; grid-template-columns: minmax(90px, 34%) 1fr auto; align-items: center; gap: 8px; font-size: 12px; }
+  .bar-row .name { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .track { height: 10px; position: relative; }
+  .fill { height: 10px; border-radius: 0 4px 4px 0; background: var(--series-1); min-width: 2px; }
+  .tick { position: absolute; top: -2px; width: 2px; height: 14px; background: var(--text-muted); border-radius: 1px; }
+  .amt { text-align: right; min-width: 72px; }
+  .flow { display: flex; align-items: flex-end; gap: 10px; height: 140px; padding-top: 6px; border-bottom: 1px solid var(--grid); }
+  .flow .month { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+  .flow .pair { display: flex; gap: 2px; align-items: flex-end; height: 100%; width: 100%; justify-content: center; }
+  .flow .b { width: 40%; max-width: 18px; border-radius: 4px 4px 0 0; min-height: 1px; }
+  .flow .inc { background: var(--series-1); }
+  .flow .out { background: var(--series-2); }
+  .flow-labels { display: flex; gap: 10px; }
+  .flow-labels span { flex: 1; text-align: center; font-size: 11px; color: var(--text-muted); }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: left; font-weight: 500; color: var(--text-muted); padding: 4px 6px; border-bottom: 1px solid var(--border); }
+  td { padding: 6px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  .muted { color: var(--text-muted); }
+  .notice { background: var(--warning-bg); color: var(--warning-text); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+  .info { color: var(--text-muted); font-size: 12px; }
+  .table-wrap { overflow-x: auto; }
+  .empty { color: var(--text-muted); font-size: 12px; padding: 8px 0; }
+  #loading { padding: 24px; color: var(--text-muted); }
+</style>
+</head>
+<body>
+<main id="root"><div id="loading">Loading your dashboard…</div></main>
+
+<script type="module">/*__MCP_APPS_BUNDLE__*/</script>
+<script type="module">
+  const $ = (sel) => document.querySelector(sel);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const fmt = (n, opts = {}) =>
+    n == null ? '—' : n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: opts.cents ? 2 : 0 });
+  const monthName = (m) => new Date(`${m}-15T12:00:00Z`).toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+  const shortMonth = (m) => new Date(`${m}-15T12:00:00Z`).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' });
+  const shift = (m, d) => {
+    const [y, mo] = m.split('-').map(Number);
+    const t = new Date(Date.UTC(y, mo - 1 + d, 1));
+    return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, '0')}`;
+  };
+
+  let app = null;
+  let busy = false;
+
+  function render(d) {
+    if (!d || !d.balance_sheet) return;
+    const s = d.balance_sheet;
+    const m = d.this_month;
+    const change = m.spending_change;
+    const changeText =
+      m.last_month_spending > 0
+        ? `<span class="${change > 0 ? 'up' : 'down'}">${change > 0 ? '▲' : '▼'} ${fmt(Math.abs(change))}</span> vs last month`
+        : 'No spending last month';
+
+    const debtParts = [
+      s.credit_cards ? `Cards ${fmt(s.credit_cards)}` : null,
+      s.loans ? `Loans ${fmt(s.loans)}` : null,
+      s.owed_to_people ? `People ${fmt(s.owed_to_people)}` : null,
+    ].filter(Boolean);
+
+    const maxCat = Math.max(1, ...d.top_categories.map((c) => Math.max(c.spending, c.last_month)));
+    const cats = d.top_categories.length
+      ? d.top_categories
+          .map(
+            (c) => `<div class="bar-row" title="${esc(c.label)}: ${fmt(c.spending, { cents: true })} this month, ${fmt(c.last_month, { cents: true })} last month">
+              <span class="name">${esc(c.label)}</span>
+              <span class="track"><div class="fill" style="width:${(Math.max(0, c.spending) / maxCat) * 100}%"></div>
+                <span class="tick" style="left:calc(${(Math.max(0, c.last_month) / maxCat) * 100}% - 1px)"></span></span>
+              <span class="amt">${fmt(c.spending)}</span></div>`
+          )
+          .join('')
+      : '<div class="empty">No spending recorded this month yet.</div>';
+
+    const maxFlow = Math.max(1, ...d.cash_flow.map((f) => Math.max(f.income, f.spending)));
+    const flow = d.cash_flow
+      .map(
+        (f) => `<div class="month" title="${monthName(f.month)}: income ${fmt(f.income)}, spending ${fmt(f.spending)}, net ${fmt(f.net)}">
+          <div class="pair"><div class="b inc" style="height:${(Math.max(0, f.income) / maxFlow) * 100}%"></div>
+          <div class="b out" style="height:${(Math.max(0, f.spending) / maxFlow) * 100}%"></div></div></div>`
+      )
+      .join('');
+    const flowLabels = d.cash_flow.map((f) => `<span>${shortMonth(f.month)}</span>`).join('');
+
+    const groupName = { cash: 'Cash', credit_cards: 'Credit card', loans: 'Loan', investments: 'Investment', other_assets: 'Other' };
+    const accounts = d.accounts.length
+      ? d.accounts
+          .map(
+            (a) => `<tr><td>${esc(a.name)}${a.mask ? ` <span class="muted">••${esc(a.mask)}</span>` : ''}<div class="muted">${esc(a.institution)}</div></td>
+              <td class="muted">${groupName[a.group] ?? esc(a.group)}</td>
+              <td class="num">${fmt(a.balance, { cents: true })}</td></tr>`
+          )
+          .join('')
+      : '<tr><td colspan="3" class="empty">No accounts linked yet.</td></tr>';
+
+    const recent = d.recent_transactions.length
+      ? d.recent_transactions
+          .map(
+            (t) => `<tr><td class="muted">${esc(t.date.slice(5))}</td>
+              <td>${esc(t.merchant_name || t.description)}${t.pending ? ' <span class="muted">(pending)</span>' : ''}</td>
+              <td class="num ${t.amount > 0 ? 'down' : ''}">${t.amount > 0 ? '+' : ''}${fmt(t.amount, { cents: true })}</td></tr>`
+          )
+          .join('')
+      : '<tr><td colspan="3" class="empty">No transactions yet.</td></tr>';
+
+    const warnings = d.notices.filter((n) => n.level === 'warning').map((n) => `<div class="notice">⚠️ ${esc(n.message)}</div>`).join('');
+    const infos = d.notices.filter((n) => n.level !== 'warning').map((n) => esc(n.message)).join(' · ');
+
+    const manual = d.manual_entries?.installed && d.manual_entries.by_person.length
+      ? `<section class="card"><h2>Loans and gifts</h2><table>
+          <tr><th>Person</th><th class="num">Still owed</th><th class="num">Gifts</th></tr>
+          ${d.manual_entries.by_person
+            .map((p) => `<tr><td>${esc(p.counterparty)}</td><td class="num">${fmt(p.outstanding)}</td><td class="num">${fmt(p.gifts)}</td></tr>`)
+            .join('')}</table></section>`
+      : '';
+
+    $('#root').innerHTML = `
+      <header>
+        <div><h1>Finances · ${monthName(d.month)}</h1>
+          <div class="sub">As of ${esc(d.as_of)}${d.data_status.last_synced_at ? ` · synced ${esc(d.data_status.last_synced_at)} UTC` : ''}${d.environment === 'sandbox' ? ' · Sandbox test data' : ''}</div></div>
+        <div class="nav">
+          <button id="prev" aria-label="Previous month">‹ ${shortMonth(shift(d.month, -1))}</button>
+          <button id="next" aria-label="Next month" ${d.month >= d.as_of.slice(0, 7) ? 'disabled' : ''}>${shortMonth(shift(d.month, 1))} ›</button>
+        </div>
+      </header>
+      ${warnings}
+      <section class="tiles">
+        <div class="card tile"><div class="label">Net worth</div><div class="value">${fmt(s.net_worth)}</div>
+          <div class="detail">${fmt(s.total_assets)} assets − ${fmt(s.total_debt)} debt</div></div>
+        <div class="card tile"><div class="label">Cash</div><div class="value">${fmt(s.cash)}</div>
+          <div class="detail">Checking and savings</div></div>
+        <div class="card tile"><div class="label">Debt</div><div class="value">${fmt(s.total_debt)}</div>
+          <div class="detail">${debtParts.join(' · ') || 'None'}</div></div>
+        <div class="card tile"><div class="label">Spent in ${shortMonth(d.month)}</div><div class="value">${fmt(m.spending)}</div>
+          <div class="detail">${changeText}</div></div>
+      </section>
+      <div class="grid2">
+        <section class="card"><h2>Spending by category</h2>
+          <div class="legend"><span><i style="background:var(--series-1)"></i>${shortMonth(d.month)}</span><span><i style="background:var(--text-muted);width:2px"></i>Last month</span></div>
+          <div class="bars">${cats}</div></section>
+        <section class="card"><h2>Cash flow, last 6 months</h2>
+          <div class="legend"><span><i style="background:var(--series-1)"></i>Income</span><span><i style="background:var(--series-2)"></i>Spending</span></div>
+          <div class="flow">${flow}</div><div class="flow-labels">${flowLabels}</div>
+          <div class="sub" style="margin-top:8px">${shortMonth(d.month)}: income ${fmt(m.income)}, net ${fmt(m.net)}</div></section>
+      </div>
+      <div class="grid2">
+        <section class="card"><h2>Accounts</h2><div class="table-wrap"><table>
+          <tr><th>Account</th><th>Type</th><th class="num">Balance</th></tr>${accounts}</table></div></section>
+        <section class="card"><h2>Recent transactions</h2><div class="table-wrap"><table>${recent}</table></div></section>
+      </div>
+      ${manual}
+      ${infos ? `<div class="info">${infos}</div>` : ''}`;
+
+    $('#prev').onclick = () => load(shift(d.month, -1));
+    $('#next').onclick = () => load(shift(d.month, 1));
+  }
+
+  async function load(month) {
+    if (!app || busy) return;
+    busy = true;
+    document.querySelectorAll('button').forEach((b) => (b.disabled = true));
+    try {
+      const res = await app.callServerTool({ name: 'show_dashboard', arguments: { month } });
+      render(res.structuredContent);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function applyTheme(ctx) {
+    if (ctx?.theme === 'dark' || ctx?.theme === 'light') document.documentElement.dataset.theme = ctx.theme;
+  }
+
+  // For local previews and tests: window.renderDashboard(data)
+  window.renderDashboard = render;
+
+  if (globalThis.McpApps && window.parent !== window) {
+    app = new McpApps.App({ name: 'Finance dashboard', version: '0.2.0' });
+    app.ontoolresult = (params) => render(params.structuredContent);
+    app.onhostcontextchanged = (ctx) => applyTheme(ctx);
+    app.connect().then(() => applyTheme(app.getHostContext())).catch((err) => console.error(err));
+  }
+</script>
+</body>
+</html>

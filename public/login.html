@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Finance Dashboard</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="login">
+    <section>
+      <h1>Finance Dashboard</h1>
+      <p class="muted">Enter your dashboard password to continue.</p>
+      <form id="login-form">
+        <input id="password" type="password" autocomplete="current-password" placeholder="Password" required autofocus>
+        <button type="submit" class="primary">Sign in</button>
+      </form>
+      <p id="login-error" class="message error" hidden></p>
+    </section>
+  </main>
+  <script src="/login.js"></script>
+</body>
+</html>

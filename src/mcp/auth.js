@@ -1,0 +1,301 @@
+/**
+ * Sign-in for the MCP server, so only you can reach your finances from AI
+ * apps on other devices.
+ *
+ * It is a small OAuth 2.1 server (the standard MCP clients use, with PKCE
+ * and dynamic client registration). When you add the connector in Claude,
+ * ChatGPT or another app, a page from your own server opens and asks for your
+ * password (APP_PASSWORD in .env). Enter it once, and that
+ * app gets its own access that renews itself. Nothing else is needed.
+ *
+ * Optionally, MCP_API_TOKEN is a fixed token for tools that let you paste a
+ * header instead (Claude Code, Cursor, scripts).
+ *
+ * Only SHA-256 hashes of codes and tokens are stored, in the same SQLite
+ * file as the rest of the app (tables mcp_oauth_*).
+ */
+import crypto from 'node:crypto';
+import express from 'express';
+import { InvalidGrantError, InvalidTokenError, InvalidRequestError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+
+export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60; // 1 hour
+export const REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 90; // 90 days, renewed on each use
+const CODE_TTL_SECONDS = 5 * 60;
+const PENDING_TTL_MS = 10 * 60 * 1000;
+const MAX_CLIENTS = 200;
+const MAX_FAILURES_PER_WINDOW = 10;
+const FAILURE_WINDOW_MS = 15 * 60 * 1000;
+
+const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest();
+const hashHex = (s) => sha256(s).toString('hex');
+const randomToken = (bytes = 32) => crypto.randomBytes(bytes).toString('base64url');
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+const esc = (s) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+/** Constant-time comparison of two secrets of any length. */
+export function secretsEqual(a, b) {
+  if (!a || !b) return false;
+  return crypto.timingSafeEqual(sha256(a), sha256(b));
+}
+
+export function ensureAuthTables(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+      client_id   TEXT PRIMARY KEY,
+      info_json   TEXT NOT NULL,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS mcp_oauth_codes (
+      code_hash      TEXT PRIMARY KEY,
+      client_id      TEXT NOT NULL,
+      code_challenge TEXT NOT NULL,
+      redirect_uri   TEXT NOT NULL,
+      scopes         TEXT NOT NULL DEFAULT '',
+      resource       TEXT,
+      expires_at     INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
+      token_hash  TEXT PRIMARY KEY,
+      kind        TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+      client_id   TEXT NOT NULL,
+      scopes      TEXT NOT NULL DEFAULT '',
+      resource    TEXT,
+      expires_at  INTEGER NOT NULL,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );`);
+}
+
+/**
+ * OAuth provider for the MCP SDK's auth router. `ownerPassphrase` is what
+ * you type on the approval page; `apiToken` is the optional fixed token.
+ */
+export function createOAuthProvider({ db, ownerPassphrase, apiToken, approvePath = '/authorize/approve' }) {
+  if (!ownerPassphrase) throw new Error('APP_PASSWORD is required.');
+  ensureAuthTables(db);
+  const pending = new Map();
+  const failures = new Map(); // ip -> [timestamps]
+
+  const cleanup = () => {
+    const t = nowSeconds();
+    db.prepare('DELETE FROM mcp_oauth_codes WHERE expires_at < ?').run(t);
+    db.prepare('DELETE FROM mcp_oauth_tokens WHERE expires_at < ?').run(t);
+    for (const [id, p] of pending) if (p.expiresAt < Date.now()) pending.delete(id);
+  };
+
+  const issueTokens = (clientId, scopes, resource) => {
+    cleanup();
+    const access = randomToken();
+    const refresh = randomToken();
+    const insert = db.prepare(
+      'INSERT INTO mcp_oauth_tokens (token_hash, kind, client_id, scopes, resource, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    const scopeText = (scopes ?? []).join(' ');
+    insert.run(hashHex(access), 'access', clientId, scopeText, resource ?? null, nowSeconds() + ACCESS_TOKEN_TTL_SECONDS);
+    insert.run(hashHex(refresh), 'refresh', clientId, scopeText, resource ?? null, nowSeconds() + REFRESH_TOKEN_TTL_SECONDS);
+    return {
+      access_token: access,
+      token_type: 'bearer',
+      expires_in: ACCESS_TOKEN_TTL_SECONDS,
+      refresh_token: refresh,
+      ...(scopeText ? { scope: scopeText } : {}),
+    };
+  };
+
+  const tooManyFailures = (ip) => {
+    const recent = (failures.get(ip) ?? []).filter((t) => t > Date.now() - FAILURE_WINDOW_MS);
+    failures.set(ip, recent);
+    return recent.length >= MAX_FAILURES_PER_WINDOW;
+  };
+
+  const clientsStore = {
+    getClient(clientId) {
+      const row = db.prepare('SELECT info_json FROM mcp_oauth_clients WHERE client_id = ?').get(clientId);
+      return row ? JSON.parse(row.info_json) : undefined;
+    },
+    registerClient(client) {
+      const count = db.prepare('SELECT COUNT(*) FROM mcp_oauth_clients').pluck().get();
+      if (count >= MAX_CLIENTS) throw new InvalidRequestError('Too many registered apps. Remove some with npm run mcp:revoke.');
+      db.prepare('INSERT INTO mcp_oauth_clients (client_id, info_json) VALUES (?, ?)').run(client.client_id, JSON.stringify(client));
+      return client;
+    },
+  };
+
+  const provider = {
+    clientsStore,
+
+    /** Shows the approval page. The SDK has already checked client_id and redirect_uri. */
+    async authorize(client, params, res) {
+      cleanup();
+      noFraming(res);
+      const id = randomToken(24);
+      pending.set(id, { clientId: client.client_id, params, expiresAt: Date.now() + PENDING_TTL_MS });
+      res.status(200).type('html').send(approvalPage({ id, client, params, approvePath }));
+    },
+
+    async challengeForAuthorizationCode(client, code) {
+      const row = db
+        .prepare('SELECT code_challenge FROM mcp_oauth_codes WHERE code_hash = ? AND client_id = ? AND expires_at >= ?')
+        .get(hashHex(code), client.client_id, nowSeconds());
+      if (!row) throw new InvalidGrantError('Invalid or expired authorization code.');
+      return row.code_challenge;
+    },
+
+    async exchangeAuthorizationCode(client, code, _codeVerifier, redirectUri) {
+      const hash = hashHex(code);
+      const row = db.prepare('SELECT * FROM mcp_oauth_codes WHERE code_hash = ?').get(hash);
+      // Codes work once.
+      db.prepare('DELETE FROM mcp_oauth_codes WHERE code_hash = ?').run(hash);
+      if (!row || row.client_id !== client.client_id || row.expires_at < nowSeconds()) {
+        throw new InvalidGrantError('Invalid or expired authorization code.');
+      }
+      if (redirectUri && redirectUri !== row.redirect_uri) throw new InvalidGrantError('redirect_uri does not match.');
+      return issueTokens(client.client_id, row.scopes ? row.scopes.split(' ') : [], row.resource);
+    },
+
+    async exchangeRefreshToken(client, refreshToken, scopes) {
+      const hash = hashHex(refreshToken);
+      const row = db.prepare(`SELECT * FROM mcp_oauth_tokens WHERE token_hash = ? AND kind = 'refresh'`).get(hash);
+      if (!row || row.client_id !== client.client_id || row.expires_at < nowSeconds()) {
+        throw new InvalidGrantError('Invalid or expired refresh token.');
+      }
+      // Rotate: the old refresh token stops working.
+      db.prepare('DELETE FROM mcp_oauth_tokens WHERE token_hash = ?').run(hash);
+      const granted = row.scopes ? row.scopes.split(' ') : [];
+      const narrowed = scopes?.length ? scopes.filter((s) => granted.includes(s)) : granted;
+      return issueTokens(client.client_id, narrowed, row.resource);
+    },
+
+    async verifyAccessToken(token) {
+      if (apiToken && secretsEqual(token, apiToken)) {
+        return { token, clientId: 'api-token', scopes: [], expiresAt: nowSeconds() + 3600 };
+      }
+      const row = db
+        .prepare(`SELECT * FROM mcp_oauth_tokens WHERE token_hash = ? AND kind = 'access'`)
+        .get(hashHex(token));
+      if (!row || row.expires_at < nowSeconds()) throw new InvalidTokenError('Invalid or expired access token.');
+      return {
+        token,
+        clientId: row.client_id,
+        scopes: row.scopes ? row.scopes.split(' ') : [],
+        expiresAt: row.expires_at,
+        ...(row.resource ? { resource: new URL(row.resource) } : {}),
+      };
+    },
+
+    async revokeToken(client, { token }) {
+      db.prepare('DELETE FROM mcp_oauth_tokens WHERE token_hash = ? AND client_id = ?').run(hashHex(token), client.client_id);
+    },
+  };
+
+  /** Handles the approval form: checks the passphrase, then sends the app back with a code. */
+  const approveRouter = express.Router();
+  approveRouter.post(approvePath, express.urlencoded({ extended: false, limit: '10kb' }), (req, res) => {
+    noFraming(res);
+    const { request_id: id, passphrase, decision } = req.body ?? {};
+    const p = typeof id === 'string' ? pending.get(id) : null;
+    if (!p || p.expiresAt < Date.now()) {
+      return res.status(400).type('html').send(messagePage('This sign-in link has expired. Go back to your AI app and connect again.'));
+    }
+    const client = clientsStore.getClient(p.clientId);
+    const back = new URL(p.params.redirectUri);
+    if (p.params.state !== undefined) back.searchParams.set('state', p.params.state);
+
+    if (decision === 'deny') {
+      pending.delete(id);
+      back.searchParams.set('error', 'access_denied');
+      return res.redirect(302, back.href);
+    }
+    const ip = req.ip ?? 'unknown';
+    if (tooManyFailures(ip)) {
+      return res.status(429).type('html').send(messagePage('Too many wrong passwords. Wait 15 minutes and try again.'));
+    }
+    if (!secretsEqual(passphrase, ownerPassphrase)) {
+      failures.get(ip).push(Date.now());
+      return res.status(401).type('html').send(approvalPage({ id, client, params: p.params, approvePath, error: 'Wrong password.' }));
+    }
+
+    pending.delete(id);
+    const code = randomToken();
+    db.prepare(
+      `INSERT INTO mcp_oauth_codes (code_hash, client_id, code_challenge, redirect_uri, scopes, resource, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      hashHex(code),
+      p.clientId,
+      p.params.codeChallenge,
+      p.params.redirectUri,
+      (p.params.scopes ?? []).join(' '),
+      p.params.resource?.href ?? null,
+      nowSeconds() + CODE_TTL_SECONDS
+    );
+    back.searchParams.set('code', code);
+    res.redirect(302, back.href);
+  });
+
+  return { provider, approveRouter };
+}
+
+/** Lists apps that have signed in, and removes their access. Used by npm run mcp:revoke. */
+export function listAuthorizedApps(db) {
+  ensureAuthTables(db);
+  return db
+    .prepare(
+      `SELECT c.client_id, c.info_json, c.created_at,
+              (SELECT COUNT(*) FROM mcp_oauth_tokens t WHERE t.client_id = c.client_id AND t.expires_at >= ?) AS live_tokens
+         FROM mcp_oauth_clients c ORDER BY c.created_at`
+    )
+    .all(nowSeconds())
+    .map((r) => ({ clientId: r.client_id, name: JSON.parse(r.info_json).client_name ?? '(unnamed app)', createdAt: r.created_at, liveTokens: r.live_tokens }));
+}
+
+export function revokeAllAccess(db) {
+  ensureAuthTables(db);
+  return db.transaction(() => {
+    const tokens = db.prepare('DELETE FROM mcp_oauth_tokens').run().changes;
+    db.prepare('DELETE FROM mcp_oauth_codes').run();
+    const clients = db.prepare('DELETE FROM mcp_oauth_clients').run().changes;
+    return { tokens, clients };
+  })();
+}
+
+function noFraming(res) {
+  res.set('X-Frame-Options', 'DENY');
+  res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Cache-Control', 'no-store');
+}
+
+const PAGE_STYLE = `body{font:15px/1.5 system-ui,-apple-system,sans-serif;background:#f4f4f2;color:#0b0b0b;margin:0;padding:16px}
+main{max-width:420px;margin:40px auto;background:#fff;border:1px solid #e3e2de;border-radius:12px;padding:24px}
+h1{font-size:18px;margin:0 0 8px}p{margin:8px 0;color:#52514e}input{width:100%;box-sizing:border-box;font:inherit;padding:10px;border:1px solid #c9c8c3;border-radius:8px;margin:8px 0}
+.row{display:flex;gap:8px;margin-top:8px}button{font:inherit;padding:10px 14px;border-radius:8px;border:1px solid #c9c8c3;background:#fff;cursor:pointer;flex:1}
+button.primary{background:#2a78d6;color:#fff;border-color:#2a78d6}.err{color:#c4312f}code{background:#f0efec;padding:1px 4px;border-radius:4px}
+@media (prefers-color-scheme:dark){body{background:#121211;color:#f0efec}main{background:#1a1a19;border-color:#2e2e2c}p{color:#c3c2b7}input,button{background:#121211;color:#f0efec;border-color:#3a3a37}code{background:#2e2e2c}}`;
+
+function approvalPage({ id, client, params, approvePath, error }) {
+  const appName = client?.client_name || 'An app';
+  let host = '';
+  try {
+    host = new URL(params.redirectUri).host;
+  } catch {
+    host = params.redirectUri;
+  }
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Allow access to your finances?</title><style>${PAGE_STYLE}</style></head><body><main>
+<h1>Allow access to your finances?</h1>
+<p><strong>${esc(appName)}</strong> (returning to <code>${esc(host)}</code>) wants read-only access to your finance dashboard.</p>
+<p>Only continue if you just added this connector yourself.</p>
+${error ? `<p class="err">${esc(error)}</p>` : ''}
+<form method="post" action="${esc(approvePath)}">
+<input type="hidden" name="request_id" value="${esc(id)}">
+<label for="p">Your dashboard password</label>
+<input id="p" name="passphrase" type="password" autocomplete="current-password" autofocus>
+<div class="row"><button name="decision" value="deny">Deny</button><button class="primary" name="decision" value="allow">Allow</button></div>
+</form></main></body></html>`;
+}
+
+function messagePage(message) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Finance dashboard</title><style>${PAGE_STYLE}</style></head><body><main><p>${esc(message)}</p></main></body></html>`;
+}

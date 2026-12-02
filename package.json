@@ -1,0 +1,32 @@
+{
+  "name": "personal-finance-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted personal finance dashboard. Link banks with your own Plaid keys or import bank CSV/QFX files; everything stays in a local SQLite database.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "setup": "bash setup.sh",
+    "sync": "node src/cli/sync.js",
+    "status": "node src/cli/status.js",
+    "test": "node --test test/*.test.js",
+    "mcp": "node src/mcp/stdio.js",
+    "mcp:setup": "node src/cli/mcp-setup.js",
+    "mcp:revoke": "node src/cli/mcp-revoke.js",
+    "service:install": "node src/cli/service.js install",
+    "service:uninstall": "node src/cli/service.js uninstall",
+    "service:status": "node src/cli/service.js status"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "better-sqlite3": "^13.0.3",
+    "dotenv": "^18.0.9",
+    "express": "^5.3.0",
+    "plaid": "^49.0.0",
+    "zod": "^4.6.7"
+  }
+}

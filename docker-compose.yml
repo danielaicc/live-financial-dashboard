@@ -1,0 +1,25 @@
+# Start:   docker compose up -d --build
+# Stop:    docker compose down          (your data stays in the "finance-data" volume)
+# Logs:    docker compose logs -f
+# Update:  git pull && docker compose up -d --build
+#
+# Run ./setup.sh first: it creates the .env file this reads.
+services:
+  dashboard:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+    ports:
+      # Published on this computer only. To reach it from other devices, put a
+      # tunnel or reverse proxy in front (docs/HOSTING.md), or change
+      # 127.0.0.1 to 0.0.0.0 for your home network.
+      - "127.0.0.1:3000:3000"   # the dashboard (password required)
+      - "127.0.0.1:3200:3200"   # used only if WEB_PUBLIC_URL is set
+      - "127.0.0.1:3100:3100"   # used only if the AI (MCP) server is on
+    volumes:
+      - finance-data:/app/data
+
+volumes:
+  finance-data:

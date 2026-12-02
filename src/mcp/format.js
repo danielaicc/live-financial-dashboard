@@ -1,0 +1,63 @@
+/**
+ * Turns internal data (integer cents) into what AI agents read best:
+ * dollar amounts as plain numbers. A key like `spending_cents: 12345`
+ * becomes `spending: 123.45`, and `outstandingCents` becomes `outstanding`.
+ */
+export function toDollars(value) {
+  if (Array.isArray(value)) return value.map(toDollars);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const m = /^(.+?)(_cents|Cents)$/.exec(k);
+      if (m && (v == null || typeof v === 'number')) out[m[1]] = v == null ? null : Math.round(v) / 100;
+      else out[k] = toDollars(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+export const money = (cents) =>
+  cents == null
+    ? 'n/a'
+    : (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+
+export const signedMoney = (cents) => (cents > 0 ? `+${money(cents)}` : money(cents));
+
+export const dollarsToCents = (dollars) => (dollars == null ? undefined : Math.round(Number(dollars) * 100));
+
+/** Markdown summary of the dashboard, for agents that can't show the visual one. */
+export function dashboardMarkdown(d) {
+  const s = d.balance_sheet;
+  const m = d.this_month;
+  const lines = [
+    `## Finances as of ${d.as_of}${d.environment === 'sandbox' ? ' (Sandbox test data)' : ''}`,
+    '',
+    `**Net worth ${money(s.net_worth_cents)}**: assets ${money(s.total_assets_cents)}, debt ${money(s.total_debt_cents)}`,
+    '',
+    '| | Amount |',
+    '|---|---:|',
+    `| Cash | ${money(s.cash_cents)} |`,
+  ];
+  if (s.investments_cents) lines.push(`| Investments | ${money(s.investments_cents)} |`);
+  if (s.other_assets_cents) lines.push(`| Other assets | ${money(s.other_assets_cents)} |`);
+  lines.push(`| Credit cards owed | ${money(s.credit_cards_cents)} |`);
+  if (s.loans_cents) lines.push(`| Loans owed | ${money(s.loans_cents)} |`);
+  if (s.owed_to_people_cents) lines.push(`| Owed to people | ${money(s.owed_to_people_cents)} |`);
+
+  lines.push(
+    '',
+    `### ${d.month}`,
+    `Income ${money(m.income_cents)}, spending ${money(m.spending_cents)}, net ${signedMoney(m.net_cents)}. ` +
+      `Last month's spending: ${money(m.last_month_spending_cents)}.`
+  );
+  if (d.top_categories.length) {
+    lines.push('', '| Top spending | This month | Last month |', '|---|---:|---:|');
+    for (const c of d.top_categories) lines.push(`| ${c.label} | ${money(c.spending_cents)} | ${money(c.last_month_cents)} |`);
+  }
+  if (d.notices.length) {
+    lines.push('', ...d.notices.map((n) => `- ${n.level === 'warning' ? '⚠️ ' : ''}${n.message}`));
+  }
+  lines.push('', `Data last synced: ${d.data_status.last_synced_at ?? 'never'}.`);
+  return lines.join('\n');
+}

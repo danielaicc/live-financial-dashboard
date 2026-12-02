@@ -1,0 +1,114 @@
+# The web dashboard
+
+Open it at http://localhost:3000 on the computer it runs on, or from your
+phone or laptop at your own https address (see [HOSTING.md](HOSTING.md)).
+Every view has its own link, so you can bookmark one or add it to your
+phone's home screen.
+
+## The pages
+
+**Overview.** The big picture for this month, for everything or for just
+what you pick: all cards, one of your groups, or a single card (use the row
+of buttons or the "Show" menu). It shows:
+
+- Short notes worth knowing ("Spending is 20% higher than at this point last
+  month", "Card X is at 95% of its limit", "Payment due in 3 days").
+- Net worth, cash, card balances with how much of the limit is used, spending
+  so far (compared with the same day last month), income, and interest and
+  fees.
+- The last 12 months of spending, income and interest. Tap a month to open
+  its report.
+- Spending by category (the mark shows last month) and top merchants. Tap one
+  to see its transactions.
+- Every card: balance, limit used, APR, minimum payment, due date, and
+  interest this month and over 12 months. Tap a card to focus on it.
+- Recent transactions.
+
+Use ‹ › at the top to look at an earlier month.
+
+**Reports.** The digging-in page. Choose dates (this month, last month, last
+30 or 90 days, this year, last year, last 12 months, all time, or your own
+dates) and filter by account, card or group, by what to show (all,
+spending, income, interest, fees, interest and fees, transfers), by category,
+by words in the description, by amount and by money in or out. You get totals,
+a month-by-month chart, spending by category, a table per card or account, top
+merchants and every matching transaction. **Download CSV** saves the matching
+transactions for Excel or Numbers.
+
+**Interest & fees.** Interest charged and fees, per card and per month, with
+the yearly pace if the last 3 full months continue, each card's APR when the
+bank shares it, and every single charge.
+
+**Cards & groups.** Give each card or account a short name ("Travel card",
+"Joint checking"); it is used everywhere, including your AI apps. Make groups
+like "Business cards" or "Household"; each group then appears in every
+account picker.
+
+**Loans & gifts.** Money that never went through your accounts, entered by
+hand: a loan is to be paid back (what is still owed counts as debt), a gift
+is not.
+
+**Import.** Add transactions from files you download from your bank, and
+add accounts for banks you have not linked ([IMPORT.md](IMPORT.md)).
+
+**Settings.** Bank connections, Sync now, Add account, and the switch for
+interest rates.
+
+## Interest rates (APR), minimum payment and due date
+
+Interest you were actually charged is always shown: it comes from your
+transactions. The APR, last statement, minimum payment and due date come from
+the bank through Plaid's "Liabilities" data, which needs your OK once per
+bank login:
+
+1. Open **Settings** and click **Turn on interest rates** next to the bank.
+2. Plaid opens. Approve sharing the extra information (log in to the bank if
+   it asks).
+3. Done. It does **not** count as a new Plaid connection; it updates the
+   existing one.
+
+Banks you link from now on ask for this permission at the start.
+
+## Importing bank files
+
+See [IMPORT.md](IMPORT.md): where to download files, which banks are
+recognized, and how duplicates are avoided.
+
+## How the numbers work
+
+- **Spending** leaves out transfers between your accounts, credit card
+  payments and bounced payments ("Returned Payment"), so nothing is counted
+  twice. It includes interest and fees, because those are real costs.
+  Refunds reduce their category.
+- **Card interest** is its own category ("Card interest") instead of being
+  inside "Bank fees". It is found by Plaid's category or, when that is
+  missing, by descriptions like "PURCHASE INTEREST CHARGE".
+- **Fees** are bank and card fees such as annual fees and foreign transaction
+  fees.
+- **Limit used** = card balance ÷ credit limit. Above 70% is flagged.
+- Pending transactions are included and shown in grey.
+
+## For developers
+
+- Numbers: `src/services/reports.js` (`overview`, `report`, `reportCsv`,
+  `interestReport`, `accountsDetailed`). The classification rules
+  (`IS_INTEREST`, `IS_FEE`, `IS_TRANSFER`, ...) are SQL snippets at the top.
+- Nicknames and groups: `src/services/accountSettings.js`.
+- Card details from Plaid Liabilities: `src/services/liabilities.js`, called
+  from `syncConnection`. It never fails the regular sync. Status per
+  connection is in `connections.liabilities_status`.
+- API: `GET /api/overview`, `/api/report`, `/api/report.csv`, `/api/interest`,
+  `/api/meta`; `POST /api/accounts/:id/nickname`, `/api/groups`,
+  `/api/groups/:id/update`, `/api/groups/:id/delete`. Selection params:
+  `accounts=1,2`, `group=<id or name>`, `scope=cards|cash`.
+- Page: `public/app.js` (views and hash routing), `public/charts.js` (SVG
+  charts, no libraries), `public/styles.css`.
+- Imports: `src/services/imports.js` (readers, account guess, categories,
+  `planImport` / `commitImport` / `undoImport`), migration
+  `004_imports.sql`, routes `POST /api/import/preview`, `/api/import/commit`,
+  `GET /api/imports`, `POST /api/imports/:id/undo`. Keys: `ofx:<account>:<FITID>`
+  or a hash of account, date, amount, description and the row's position
+  among identical rows in the file. Rows dated 3+ days into Plaid's history
+  for that account are skipped; within 3 days of its start they are matched
+  by amount.
+- Tests: `test/reports.test.js`, `test/imports.test.js`.

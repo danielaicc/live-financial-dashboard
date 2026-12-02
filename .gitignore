@@ -1,0 +1,19 @@
+node_modules/
+# Secrets: your Plaid keys and password live only in .env on your own machine
+.env
+.env.*
+!.env.example
+# Local database (contains bank access tokens and transactions)
+data/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+# App logs from the background service
+logs/
+# Bank files you downloaded: keep them out of git
+*.csv
+*.CSV
+*.qfx
+*.ofx
+*.qbo

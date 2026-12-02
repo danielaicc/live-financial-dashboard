@@ -1,0 +1,178 @@
+import { Configuration, PlaidApi, PlaidEnvironments } from 'plaid';
+
+/** A Plaid API error with Plaid's error code (e.g. ITEM_LOGIN_REQUIRED). */
+export class PlaidApiError extends Error {
+  constructor(code, message, type) {
+    super(message || code);
+    this.name = 'PlaidApiError';
+    this.code = code;
+    this.type = type;
+  }
+}
+
+/** Error codes that mean the owner has to log in to the bank again (Link update mode). */
+export const REAUTH_ERROR_CODES = new Set([
+  'ITEM_LOGIN_REQUIRED',
+  'PENDING_EXPIRATION',
+  'PENDING_DISCONNECT',
+  'ACCESS_NOT_GRANTED',
+  'INVALID_CREDENTIALS',
+  'INVALID_MFA',
+  'USER_SETUP_REQUIRED',
+]);
+
+const CLIENT_NAME = 'Personal Finance Dashboard';
+const CLIENT_USER_ID = 'owner'; // single-user app
+// Ask for 2 years of history when an account is first linked (Plaid's maximum).
+const DAYS_OF_HISTORY = 730;
+
+/**
+ * A thin wrapper around the Plaid SDK. The rest of the app only talks to this
+ * small interface, so tests can swap in a fake and another provider could be
+ * added later without touching the sync code.
+ */
+export function createPlaidClient({ enabled = true, clientId, secret, env, redirectUri, countryCodes = ['US'], language = 'en' }) {
+  if (!enabled) return createDisabledPlaidClient(env);
+
+  const api = new PlaidApi(
+    new Configuration({
+      basePath: PlaidEnvironments[env],
+      baseOptions: {
+        headers: {
+          'PLAID-CLIENT-ID': clientId,
+          'PLAID-SECRET': secret,
+        },
+      },
+    })
+  );
+
+  const call = async (fn) => {
+    try {
+      const res = await fn();
+      return res.data;
+    } catch (err) {
+      const data = err?.response?.data;
+      if (data?.error_code) {
+        throw new PlaidApiError(data.error_code, data.error_message, data.error_type);
+      }
+      // Re-throw a plain error: the original carries the request headers,
+      // including the Plaid secret, and must never be printed or logged.
+      const status = err?.response?.status;
+      throw new PlaidApiError(
+        'PLAID_UNREACHABLE',
+        `Could not reach Plaid${status ? ` (HTTP ${status})` : ''}: ${err?.code || err?.message || 'unknown error'}. Check the internet connection.`,
+        'NETWORK_ERROR'
+      );
+    }
+  };
+
+  return {
+    env,
+    enabled: true,
+
+    /**
+     * Creates a Link token. With `accessToken` it opens Link in "update mode"
+     * to repair an existing connection, which does NOT use a new connection.
+     */
+    async createLinkToken({ accessToken, addProducts } = {}) {
+      const request = {
+        user: { client_user_id: CLIENT_USER_ID },
+        client_name: CLIENT_NAME,
+        country_codes: countryCodes,
+        language,
+      };
+      if (redirectUri) request.redirect_uri = redirectUri;
+      if (accessToken) {
+        request.access_token = accessToken;
+        // Update mode can also ask for permission to read more data (e.g.
+        // card APRs). It does not use a new connection.
+        if (addProducts?.length) request.additional_consented_products = addProducts;
+      } else {
+        request.products = ['transactions'];
+        request.transactions = { days_requested: DAYS_OF_HISTORY };
+        // Ask up front for card APRs, statements and due dates too.
+        request.additional_consented_products = ['liabilities'];
+      }
+      const data = await call(() => api.linkTokenCreate(request));
+      return { linkToken: data.link_token, expiration: data.expiration };
+    },
+
+    async exchangePublicToken(publicToken) {
+      const data = await call(() => api.itemPublicTokenExchange({ public_token: publicToken }));
+      return { accessToken: data.access_token, itemId: data.item_id };
+    },
+
+    async getInstitution(accessToken) {
+      const item = await call(() => api.itemGet({ access_token: accessToken }));
+      const institutionId = item.item.institution_id;
+      if (!institutionId) return { institutionId: null, institutionName: null };
+      try {
+        const inst = await call(() =>
+          api.institutionsGetById({ institution_id: institutionId, country_codes: countryCodes })
+        );
+        return { institutionId, institutionName: inst.institution.name };
+      } catch {
+        return { institutionId, institutionName: item.item.institution_name ?? null };
+      }
+    },
+
+    /**
+     * Accounts with balances. Uses /accounts/get (balances cached by Plaid,
+     * refreshed several times a day) rather than the paid real-time
+     * /accounts/balance/get endpoint.
+     */
+    async getAccounts(accessToken) {
+      const data = await call(() => api.accountsGet({ access_token: accessToken }));
+      return data.accounts;
+    },
+
+    /**
+     * Credit card details from Plaid Liabilities: APRs, last statement,
+     * minimum payment and due date. Needs the "liabilities" permission on
+     * the bank login (see /api/link/token with addProducts).
+     */
+    async getLiabilities(accessToken) {
+      const data = await call(() => api.liabilitiesGet({ access_token: accessToken }));
+      return { credit: data.liabilities?.credit ?? [] };
+    },
+
+    /** One page of /transactions/sync. */
+    async syncTransactions(accessToken, cursor) {
+      const request = { access_token: accessToken, count: 500 };
+      if (cursor) request.cursor = cursor;
+      const data = await call(() => api.transactionsSync(request));
+      return {
+        added: data.added,
+        modified: data.modified,
+        removed: data.removed,
+        nextCursor: data.next_cursor,
+        hasMore: data.has_more,
+        updateStatus: data.transactions_update_status,
+      };
+    },
+  };
+}
+
+/**
+ * Stands in for Plaid when no keys are set. The app then works from bank
+ * files only; anything that needs Plaid explains how to turn it on.
+ */
+export function createDisabledPlaidClient(env = 'production') {
+  const off = async () => {
+    throw new PlaidApiError(
+      'PLAID_NOT_CONFIGURED',
+      'Plaid is not set up. Add PLAID_CLIENT_ID and PLAID_SECRET to .env and restart (see docs/PLAID.md).',
+      'CONFIGURATION'
+    );
+  };
+  return {
+    env,
+    enabled: false,
+    createLinkToken: off,
+    exchangePublicToken: off,
+    getInstitution: off,
+    getAccounts: off,
+    getLiabilities: off,
+    syncTransactions: off,
+  };
+}
