@@ -1,0 +1,71 @@
+// Made-up data for the live demo and the README screenshots. Every bank,
+// merchant, person and number here is invented.
+import { addManualEntry, addRepayment } from '../src/services/manualEntries.js';
+import { saveGroup, setNickname } from '../src/services/accountSettings.js';
+
+/** Fills an empty, migrated database with about 14 months of invented activity ending today. */
+export function seedDemo(db, { today: TODAY = new Date(), environment = 'production' } = {}) {
+  let seed = 42; const rnd = () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296;
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const conn = (name) => db.prepare(`INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, last_synced_at, liabilities_status, liabilities_updated_at) VALUES ('plaid',?,?,?,?,'active',datetime('now'),'ok',datetime('now'))`).run(environment, 'demo-' + name, 'demo', name).lastInsertRowid;
+  const acct = (c, name, mask, type, subtype, kind, bal, limit) => {
+    const id = db.prepare(`INSERT INTO accounts (connection_id, provider_account_id, name, mask, type, subtype, kind) VALUES (?,?,?,?,?,?,?)`).run(c, 'demo-' + mask, name, mask, type, subtype, kind).lastInsertRowid;
+    db.prepare(`INSERT INTO balance_snapshots (account_id, as_of_date, current_cents, available_cents, credit_limit_cents) VALUES (?,?,?,?,?)`).run(id, iso(TODAY), bal, limit ? limit - bal : bal, limit ?? null);
+    return Number(id);
+  };
+  const north = conn('Northwind Bank'), summit = conn('Summit Credit Union'), harbor = conn('Harbor Card Services');
+  const checking = acct(north, 'Everyday Checking', '4821', 'depository', 'checking', 'asset', 642318);
+  const savings = acct(north, 'High-Yield Savings', '9034', 'depository', 'savings', 'asset', 1875000);
+  const travel = acct(harbor, 'Voyager Rewards Visa', '1177', 'credit', 'credit card', 'liability', 184265, 800000);
+  const cashback = acct(summit, 'Cash Back Mastercard', '5560', 'credit', 'credit card', 'liability', 312940, 450000);
+  const card = (id, apr, stmt, min, dueIn, intr) => db.prepare(`INSERT INTO credit_card_details (account_id, purchase_apr, aprs_json, last_statement_balance_cents, last_statement_issue_date, minimum_payment_cents, next_payment_due_date, last_payment_amount_cents, last_payment_date, is_overdue, statement_interest_cents) VALUES (?,?,?,?,?,?,?,?,?,0,?)`)
+    .run(id, apr, JSON.stringify([{ type: 'purchase_apr', percent: apr }]), stmt, iso(new Date(TODAY - 12 * 864e5)), min, iso(new Date(+TODAY + dueIn * 864e5)), 60000, iso(new Date(TODAY - 20 * 864e5)), intr);
+  card(travel, 21.24, 171020, 4000, 13, 0); card(cashback, 26.99, 298410, 9500, 4, 6712);
+  setNickname(db, travel, 'Travel card'); setNickname(db, cashback, 'Cash back card');
+  saveGroup(db, { name: 'Household', accountIds: [checking, cashback] });
+  let n = 0;
+  const tx = (a, date, dollars, desc, merchant, primary, detailed) => db.prepare(`INSERT INTO transactions (account_id, source, provider_transaction_id, date, amount_cents, description, merchant_name, category_primary, category_detailed, pending) VALUES (?,'plaid',?,?,?,?,?,?,?,0)`)
+    .run(a, 'demo-' + n++, date, Math.round(dollars * 100), desc, merchant, primary, detailed);
+  const M = {
+    groceries: [['Greenleaf Market', 45, 140], ['Corner Grocery', 20, 80], ['Harvest Co-op', 30, 110]],
+    dining: [['Blue Door Bistro', 28, 85], ['Daily Grind Coffee', 4, 9], ['Noodle House', 14, 38], ['Taqueria Sol', 11, 30]],
+    gas: [['City Fuel', 32, 58]],
+    shopping: [['Everything Store', 15, 120], ['Oak & Thread', 35, 140], ['Maple Hardware', 20, 160]],
+    fun: [['Streamly', 15.99, 15.99], ['Cinema Nine', 18, 42], ['Riverside Climbing', 22, 22]],
+  };
+  const CAT = { groceries: ['FOOD_AND_DRINK', 'FOOD_AND_DRINK_GROCERIES'], dining: ['FOOD_AND_DRINK', 'FOOD_AND_DRINK_RESTAURANT'], gas: ['TRANSPORTATION', 'TRANSPORTATION_GAS'], shopping: ['GENERAL_MERCHANDISE', 'GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE'], fun: ['ENTERTAINMENT', 'ENTERTAINMENT_OTHER_ENTERTAINMENT'] };
+  const FREQ = { groceries: 7, dining: 9, gas: 3, shopping: 4, fun: 3 };
+  for (let back = 13; back >= 0; back--) {
+    const first = new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth() - back, 1));
+    const days = back === 0 ? TODAY.getUTCDate() : new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+    const d = (day) => iso(new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), Math.min(day, days))));
+    const have = (day) => day <= days;
+    const season = 1 + 0.25 * Math.sin((first.getUTCMonth() + 2) / 12 * 2 * Math.PI) + (first.getUTCMonth() === 11 ? 0.3 : 0);
+    if (have(1)) tx(checking, d(1), -1850, 'MAPLE COURT APARTMENTS RENT', 'Maple Court Apartments', 'RENT_AND_UTILITIES', 'RENT_AND_UTILITIES_RENT');
+    for (const day of [1, 15]) if (have(day)) tx(checking, d(day), 2840.5, 'BRIGHTWORKS INC PAYROLL', 'Brightworks Inc', 'INCOME', 'INCOME_WAGES');
+    if (have(5)) tx(checking, d(5), -(88 + rnd() * 60), 'METRO POWER & LIGHT', 'Metro Power & Light', 'RENT_AND_UTILITIES', 'RENT_AND_UTILITIES_GAS_AND_ELECTRICITY');
+    if (have(8)) tx(checking, d(8), -65, 'FIBERLINK INTERNET', 'Fiberlink', 'RENT_AND_UTILITIES', 'RENT_AND_UTILITIES_INTERNET_AND_CABLE');
+    if (have(10)) tx(checking, d(10), -400, 'Online Transfer to Savings', null, 'TRANSFER_OUT', 'TRANSFER_OUT_ACCOUNT_TRANSFER'), tx(savings, d(10), 400, 'Online Transfer from Checking', null, 'TRANSFER_IN', 'TRANSFER_IN_ACCOUNT_TRANSFER');
+    if (have(28)) tx(savings, d(28), 58 + rnd() * 8, 'INTEREST PAYMENT', null, 'INCOME', 'INCOME_INTEREST_EARNED');
+    if (have(12)) tx(checking, d(12), -112.4, 'SAFEHARBOR AUTO INSURANCE', 'SafeHarbor Insurance', 'GENERAL_SERVICES', 'GENERAL_SERVICES_INSURANCE');
+    for (const [key, list] of Object.entries(M)) {
+      const count = Math.round(FREQ[key] * season * (days / 30) * (0.8 + rnd() * 0.4));
+      for (let i = 0; i < count; i++) {
+        const [name, lo, hi] = pick(list);
+        const a = key === 'groceries' || key === 'gas' ? cashback : pick([travel, travel, cashback]);
+        tx(a, d(1 + Math.floor(rnd() * days)), -(lo + rnd() * (hi - lo)), name.toUpperCase() + ' #' + (100 + Math.floor(rnd() * 800)), name, ...CAT[key]);
+      }
+    }
+    if (back % 5 === 2 && have(18)) tx(travel, d(18), -(380 + rnd() * 300), 'SKYWAY AIRLINES', 'Skyway Airlines', 'TRAVEL', 'TRAVEL_FLIGHTS'), tx(travel, d(20), -(260 + rnd() * 200), 'LAKESIDE INN', 'Lakeside Inn', 'TRAVEL', 'TRAVEL_LODGING');
+    if (have(22)) for (const [a, amt] of [[travel, 900 + rnd() * 400], [cashback, 600 + rnd() * 200]]) {
+      tx(checking, d(22), -amt, 'CARD AUTOPAY PAYMENT', null, 'LOAN_PAYMENTS', 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT');
+      tx(a, d(22), amt, 'PAYMENT THANK YOU', null, 'LOAN_PAYMENTS', 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT');
+    }
+    if (have(24)) tx(cashback, d(24), -(38 + (13 - back) * 2.3 + rnd() * 6), 'PURCHASE INTEREST CHARGE', null, 'BANK_FEES', 'BANK_FEES_INTEREST_CHARGE');
+    if (back === 6 && have(3)) tx(travel, d(3), -95, 'ANNUAL MEMBERSHIP FEE', null, 'BANK_FEES', 'BANK_FEES_OTHER_BANK_FEES');
+  }
+  const loan = addManualEntry(db, { type: 'loan', date: iso(new Date(TODAY - 150 * 864e5)), amount: '2400', counterparty: 'Jordan', description: 'Car repair', category: 'TRANSPORTATION' });
+  addRepayment(db, loan.id, { amount: '900', date: iso(new Date(TODAY - 40 * 864e5)) });
+  addManualEntry(db, { type: 'gift', date: iso(new Date(TODAY - 60 * 864e5)), amount: '500', counterparty: 'Aunt Riley', description: 'Birthday gift', category: 'TRANSFER_IN' });
+}

@@ -17,3 +17,4 @@ logs/
 *.qfx
 *.ofx
 *.qbo
+demo/dist/

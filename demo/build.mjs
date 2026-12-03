@@ -1,0 +1,76 @@
+// Builds the live demo into demo/dist: the normal front end from public/,
+// plus one script that runs the app's routes in the browser on made-up data.
+// Run with: npm run demo:build   (then serve demo/dist with any static server)
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.dirname(here);
+const out = process.argv[2] ? path.resolve(process.argv[2]) : path.join(here, 'dist');
+const require = createRequire(import.meta.url);
+
+// Server-only modules are swapped for small browser stand-ins.
+const STUBS = {
+  express: { path: path.join(here, 'browser/express-shim.js') },
+  'node:crypto': { path: path.join(here, 'browser/crypto-shim.js') },
+  'node:path': { contents: 'export default { join: (...parts) => parts.join("/") };' },
+  plaid: { contents: 'export class Configuration {} export class PlaidApi {} export const PlaidEnvironments = {};' },
+};
+const swaps = {
+  name: 'demo-swaps',
+  setup(b) {
+    b.onResolve({ filter: /^(express|plaid|node:crypto|node:path)$/ }, (a) =>
+      STUBS[a.path].path ? { path: STUBS[a.path].path } : { path: a.path, namespace: 'demo-stub' }
+    );
+    b.onResolve({ filter: /\/config\.js$/ }, (a) =>
+      a.importer.endsWith(path.join('src', 'app.js')) ? { path: 'config', namespace: 'demo-stub' } : null
+    );
+    b.onResolve({ filter: /^demo:migrations$/ }, () => ({ path: 'migrations', namespace: 'demo-stub' }));
+    b.onLoad({ filter: /.*/, namespace: 'demo-stub' }, (a) => {
+      if (a.path === 'config') return { contents: 'export const ROOT_DIR = "";' };
+      if (a.path === 'migrations') {
+        const dir = path.join(root, 'src/db/migrations');
+        const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+        return { contents: `export default ${JSON.stringify(files.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')))};` };
+      }
+      return { contents: STUBS[a.path].contents };
+    });
+  },
+};
+
+fs.rmSync(out, { recursive: true, force: true });
+fs.cpSync(path.join(root, 'public'), out, { recursive: true });
+for (const f of ['login.html', 'login.js']) fs.rmSync(path.join(out, f), { force: true });
+
+await build({
+  entryPoints: [path.join(here, 'browser/entry.js')],
+  outfile: path.join(out, 'demo.js'),
+  bundle: true,
+  format: 'iife',
+  platform: 'browser',
+  target: 'es2022',
+  minify: true,
+  plugins: [swaps],
+  logLevel: 'warning',
+});
+
+const sqlDist = path.dirname(require.resolve('sql.js/dist/sql-wasm.js'));
+for (const f of ['sql-wasm.js', 'sql-wasm.wasm']) fs.copyFileSync(path.join(sqlDist, f), path.join(out, f));
+
+// The demo is served from a sub-folder (GitHub Pages), so local files must be
+// linked relatively, and the demo script has to load before the app's own.
+const rel = (text) => text.replace(/\b(src|href)="\/(?!\/)/g, '$1="').replace(/url\((['"]?)\/(?!\/)/g, 'url($1');
+const indexPath = path.join(out, 'index.html');
+let html = rel(fs.readFileSync(indexPath, 'utf8'));
+const tags = '<script src="sql-wasm.js"></script>\n  <script src="demo.js"></script>\n  ';
+const at = html.search(/<script\b[^>]*\bsrc="(?!https?:)[^"]*"/);
+if (at === -1) throw new Error('Could not find a local <script> tag in public/index.html.');
+html = html.slice(0, at) + tags + html.slice(at);
+fs.writeFileSync(indexPath, html.replace(/<title>([^<]*)<\/title>/, '<title>$1 (demo)</title>'));
+for (const f of fs.readdirSync(out).filter((n) => n.endsWith('.css'))) {
+  fs.writeFileSync(path.join(out, f), rel(fs.readFileSync(path.join(out, f), 'utf8')));
+}
+console.log(`Demo built in ${path.relative(process.cwd(), out) || '.'}`);
