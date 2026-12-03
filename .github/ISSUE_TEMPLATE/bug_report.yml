@@ -1,0 +1,41 @@
+name: Bug report
+description: Something is not working
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Do not paste real account numbers, balances, transactions, bank files, Plaid keys, your password or your `.env` file. Use made-up values.
+        For a security problem, do not file it here: see SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: run
+    attributes:
+      label: How are you running it?
+      options: [Docker, Node.js (npm start), Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: data
+    attributes:
+      label: Where does your data come from?
+      options: [Plaid Sandbox, Plaid Production, Bank files only, Not relevant]
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Computer and browser
+      placeholder: e.g. macOS 15, Chrome
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or log lines
+      description: Remove anything personal first.
+      render: text

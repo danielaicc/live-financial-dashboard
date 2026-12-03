@@ -181,9 +181,14 @@ when I say so. Do not expose the app to the internet unless I ask for it.
 - `src/mcp/` is the MCP server.
 - `src/db/migrations/` holds numbered SQL files applied once each at startup.
 
-Contributions are welcome. Please never include real bank files, account
-numbers or keys in issues, tests or pull requests; make up sample rows.
+## Contributing
+
+This project is free and open source, and contributions are welcome. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for how to report a problem or send a
+change, and [SECURITY.md](SECURITY.md) for reporting a security problem
+privately. Never include real bank files, account numbers or keys in issues,
+tests or pull requests; make up sample rows.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Free to use, change and share under the [MIT License](LICENSE).
