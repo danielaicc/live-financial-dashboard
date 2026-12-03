@@ -27,7 +27,7 @@ npm start
 Open http://localhost:3000. No password is asked, because only this computer
 can reach it. Stop with **Control C**. Your data is in the `data/` folder.
 
-To update later: `git pull && npm install`, then start again.
+To update later: `./update.sh` (see [UPDATING.md](UPDATING.md)).
 
 ## B. Docker
 
@@ -44,7 +44,7 @@ restarts by itself when the computer restarts.
 ```sh
 docker compose logs -f                        # see what it is doing
 docker compose down                           # stop (data is kept)
-git pull && docker compose up -d --build      # update
+./update.sh                                   # update (see UPDATING.md)
 docker compose exec dashboard npm run status  # balances and counts
 ```
 

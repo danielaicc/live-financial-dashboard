@@ -1,7 +1,7 @@
 # Start:   docker compose up -d --build
 # Stop:    docker compose down          (your data stays in the "finance-data" volume)
 # Logs:    docker compose logs -f
-# Update:  git pull && docker compose up -d --build
+# Update:  ./update.sh                  (see docs/UPDATING.md)
 #
 # Run ./setup.sh first: it creates the .env file this reads.
 services:

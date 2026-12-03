@@ -27,24 +27,59 @@ export function openDatabase(databasePath) {
     }
   }
 
-  migrate(db);
+  migrate(db, { backupOf: isFile ? databasePath : null });
   return db;
 }
 
-/** Applies migrations in src/db/migrations in filename order, once each. */
-export function migrate(db) {
+const BACKUPS_TO_KEEP = 5;
+
+/**
+ * Saves a full copy of the database next to it, in a "backups" folder, and
+ * keeps only the newest few. Returns the copy's path.
+ */
+export function backupDatabase(db, databasePath, label = 'backup') {
+  const dir = path.join(path.dirname(databasePath), 'backups');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const base = path.basename(databasePath, path.extname(databasePath));
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
+  const safe = String(label).replace(/[^\w.-]/g, '_');
+  let file = path.join(dir, `${base}-${stamp}-${safe}.db`);
+  for (let n = 2; fs.existsSync(file); n++) file = path.join(dir, `${base}-${stamp}-${safe}-${n}.db`);
+  db.prepare('VACUUM INTO ?').run(file);
+  fs.chmodSync(file, 0o600);
+
+  const old = fs
+    .readdirSync(dir)
+    .filter((f) => f.startsWith(`${base}-`) && f.endsWith('.db'))
+    .sort()
+    .slice(0, -BACKUPS_TO_KEEP);
+  for (const f of old) fs.rmSync(path.join(dir, f), { force: true });
+  return file;
+}
+
+/**
+ * Applies migrations in src/db/migrations in filename order, once each.
+ * When an existing database is about to change shape (after an update), a
+ * backup copy is saved first so the old version can be restored.
+ */
+export function migrate(db, { backupOf = null } = {}) {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     name TEXT PRIMARY KEY,
     applied_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
   const applied = new Set(db.prepare('SELECT name FROM schema_migrations').pluck().all());
-  const files = fs
+  const pending = fs
     .readdirSync(MIGRATIONS_DIR)
-    .filter((f) => f.endsWith('.sql'))
+    .filter((f) => f.endsWith('.sql') && !applied.has(f))
     .sort();
+  if (!pending.length) return;
 
-  for (const file of files) {
-    if (applied.has(file)) continue;
+  if (backupOf && applied.size > 0) {
+    const file = backupDatabase(db, backupOf, `before-${pending[0].replace(/\.sql$/, '')}`);
+    console.log(`Updating the database for this version. Backup saved first: ${file}`);
+  }
+
+  for (const file of pending) {
     const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
     db.transaction(() => {
       db.exec(sql);

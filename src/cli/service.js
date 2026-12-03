@@ -64,7 +64,14 @@ if (command === 'install') {
   launchctl('bootstrap', domain, PLIST);
   console.log('The app now runs in the background and starts whenever this Mac starts.');
   console.log(`Logs: ${path.join(LOG_DIR, 'app.log')}`);
-  console.log('After pulling updates, run `npm install` and then `npm run service:install` again to restart it.');
+  console.log('To update later, run ./update.sh: it restarts the app for you.');
+} else if (command === 'restart') {
+  if (!isLoaded()) {
+    console.log('Not installed as a background service. Start the app with `npm start`.');
+  } else {
+    launchctl('kickstart', '-k', `${domain}/${LABEL}`);
+    console.log('Restarted the background app.');
+  }
 } else if (command === 'uninstall') {
   if (isLoaded()) launchctl('bootout', `${domain}/${LABEL}`);
   if (fs.existsSync(PLIST)) fs.unlinkSync(PLIST);
@@ -77,6 +84,6 @@ if (command === 'install') {
     console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-15).join('\n'));
   }
 } else {
-  console.error('Usage: npm run service:install | service:uninstall | service:status');
+  console.error('Usage: npm run service:install | service:uninstall | service:restart | service:status');
   process.exit(1);
 }
