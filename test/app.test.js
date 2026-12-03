@@ -132,3 +132,15 @@ test('without Plaid keys: the app runs, says so, and explains how to link banks'
     server.close();
   }
 });
+
+test('ui settings: saved, read back, reset, and validated', async () => {
+  const { base, post } = ctx;
+  assert.deepEqual(await (await fetch(`${base}/api/ui-settings/overview-layout`)).json(), { value: null });
+  const layout = { widgets: [{ id: 'trend', size: 'wide' }] };
+  assert.equal((await post('/api/ui-settings/overview-layout', { value: layout })).status, 200);
+  assert.deepEqual((await (await fetch(`${base}/api/ui-settings/overview-layout`)).json()).value, layout);
+  await post('/api/ui-settings/overview-layout', { value: null });
+  assert.equal((await (await fetch(`${base}/api/ui-settings/overview-layout`)).json()).value, null);
+  assert.equal((await post('/api/ui-settings/Bad Key!', { value: 1 })).status, 400);
+  assert.equal((await post('/api/ui-settings/big', { value: 'x'.repeat(20_000) })).status, 400);
+});

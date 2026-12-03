@@ -2,329 +2,480 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#2563eb">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7f5f0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#14161d" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <title>Finance Dashboard</title>
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Finances</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="preload" href="/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/styles.css">
+  <!-- Plaid Link must be loaded from Plaid's own site. -->
 </head>
 <body>
-  <header>
-    <h1>Finances</h1>
-    <span id="env-badge" class="badge"></span>
-    <nav id="nav">
-      <a href="#/overview" data-view="overview">Overview</a>
-      <a href="#/reports" data-view="reports">Reports</a>
-      <a href="#/interest" data-view="interest">Interest &amp; fees</a>
-      <a href="#/cards" data-view="cards">Cards &amp; groups</a>
-      <a href="#/loans" data-view="loans">Loans &amp; gifts</a>
-      <a href="#/import" data-view="import">Import</a>
-      <a href="#/settings" data-view="settings">Settings</a>
-    </nav>
-    <button id="signout-btn" type="button" hidden>Sign out</button>
-  </header>
+  <!-- Icons: paths from Lucide (lucide.dev, ISC license), one stroke weight. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></symbol>
+      <symbol id="i-reports" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></symbol>
+      <symbol id="i-interest" viewBox="0 0 24 24"><line x1="19" x2="5" y1="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></symbol>
+      <symbol id="i-cards" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/></symbol>
+      <symbol id="i-loans" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+      <symbol id="i-import" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+      <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+      <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="i-sync" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+      <symbol id="i-system" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+      <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></symbol>
+      <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
+      <symbol id="i-undo" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+      <symbol id="i-mark" viewBox="0 0 24 24"><path d="M5 19v-4M10 19V10M15 19v-6M20 19V5"/></symbol>
+    </defs>
+  </svg>
 
-  <main>
-    <p id="env-note" class="note" hidden></p>
-    <p id="message" class="message" hidden></p>
+  <a class="skip" href="#main">Skip to content</a>
 
-    <!-- OVERVIEW -->
-    <div class="view" data-view="overview" hidden>
-      <div class="toolbar">
-        <label class="picker">Show <select id="ov-scope" class="scope-select"></select></label>
-        <div class="month-nav">
-          <button type="button" id="ov-prev" aria-label="Previous month">‹</button>
-          <strong id="ov-month"></strong>
-          <button type="button" id="ov-next" aria-label="Next month">›</button>
+  <div class="shell">
+    <!-- Sidebar (laptop) -->
+    <aside class="sidebar" aria-label="Main">
+      <div class="brand">
+        <span class="brand-mark"><svg class="icon"><use href="#i-mark"/></svg></span>
+        <span class="brand-name">Finances</span>
+      </div>
+      <button type="button" class="jump" data-open-palette>
+        <svg class="icon"><use href="#i-search"/></svg><span>Jump to…</span><kbd data-kbd>⌘K</kbd>
+      </button>
+      <nav id="nav" class="side-nav">
+        <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg>Overview</a>
+        <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
+        <a href="#/interest" data-view="interest"><svg class="icon"><use href="#i-interest"/></svg>Interest &amp; fees</a>
+        <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Cards &amp; groups</a>
+        <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
+        <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
+        <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
+      </nav>
+      <div class="side-foot">
+        <span id="env-badge" class="badge"></span>
+        <div class="theme-switch" role="radiogroup" aria-label="Theme">
+          <button type="button" role="radio" data-theme-set="system" aria-label="Match device"><svg class="icon"><use href="#i-system"/></svg></button>
+          <button type="button" role="radio" data-theme-set="light" aria-label="Light"><svg class="icon"><use href="#i-sun"/></svg></button>
+          <button type="button" role="radio" data-theme-set="dark" aria-label="Dark"><svg class="icon"><use href="#i-moon"/></svg></button>
+        </div>
+        <button id="signout-btn" type="button" class="ghost" hidden><svg class="icon"><use href="#i-logout"/></svg>Sign out</button>
+      </div>
+    </aside>
+
+    <!-- Top bar (phone) -->
+    <header class="topbar">
+      <span class="brand-mark"><svg class="icon"><use href="#i-mark"/></svg></span>
+      <strong id="topbar-title">Overview</strong>
+      <button type="button" class="icon-btn" data-open-palette aria-label="Jump to"><svg class="icon"><use href="#i-search"/></svg></button>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <p id="env-note" class="note" hidden></p>
+
+      <!-- OVERVIEW -->
+      <div class="view" data-view="overview" hidden>
+        <div class="page-head">
+          <div class="month-nav">
+            <button type="button" class="icon-btn" id="ov-prev" aria-label="Previous month"><svg class="icon"><use href="#i-left"/></svg></button>
+            <h1 id="ov-month" aria-live="polite">&nbsp;</h1>
+            <button type="button" class="icon-btn" id="ov-next" aria-label="Next month"><svg class="icon"><use href="#i-right"/></svg></button>
+          </div>
+          <div class="head-actions">
+            <label class="picker"><span class="sr-only">Show</span><select id="ov-scope" class="scope-select"></select></label>
+            <button type="button" id="ov-edit" class="ghost"><svg class="icon"><use href="#i-edit"/></svg><span>Customize</span></button>
+          </div>
+        </div>
+        <div id="ov-chips" class="chips" role="toolbar" aria-label="Quick filters"></div>
+        <div id="ov-welcome" class="note" hidden>
+          <strong>Welcome.</strong> There is nothing here yet. To get your money in:
+          <span id="ov-welcome-link"><a href="#/settings">link a bank</a> in Banks &amp; sync, or</span>
+          <a href="#/import">import a file</a> you downloaded from your bank.
+        </div>
+
+        <div id="ov-editbar" class="editbar" hidden>
+          <p><strong>Customize your overview.</strong> <span class="muted">Drag the handle to move a panel, pick its width, or hide it. Saved for your phone and laptop.</span></p>
+          <div class="actions">
+            <button type="button" id="ov-reset" class="ghost">Reset</button>
+            <button type="button" id="ov-done" class="primary">Done</button>
+          </div>
+          <div id="ov-tray" class="tray" aria-label="Hidden panels"></div>
+        </div>
+
+        <div id="ov-grid" class="widgets">
+          <section class="widget" data-widget="balance" data-title="Balances">
+            <div id="ov-balance" class="balance"><div class="skel skel-lg"></div><div class="skel"></div></div>
+          </section>
+          <section class="widget" data-widget="insights" data-title="Heads-up">
+            <h2>Heads-up</h2>
+            <ul id="ov-insights" class="insights"><li class="skel"></li><li class="skel"></li></ul>
+          </section>
+          <section class="widget" data-widget="month" data-title="This month">
+            <div id="ov-tiles" class="stats"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
+          </section>
+          <section class="widget" data-widget="trend" data-title="Last 12 months">
+            <div class="section-head"><h2>Last 12 months</h2><span class="muted hint">Tap a month to open it</span></div>
+            <div id="ov-trend" class="chart"></div>
+            <div class="legend"><span><span class="sw c-spend"></span>Spending</span><span><span class="sw c-interest"></span>Interest &amp; fees</span><span><span class="sw c-income"></span>Income</span></div>
+          </section>
+          <section class="widget" data-widget="categories" data-title="Spending by category">
+            <div class="section-head"><h2>Spending by category</h2><span class="muted hint"><span class="mark-key"></span>last month</span></div>
+            <div id="ov-categories" class="bars"></div>
+          </section>
+          <section class="widget" data-widget="merchants" data-title="Top merchants">
+            <div class="section-head"><h2>Top merchants</h2></div>
+            <div id="ov-merchants" class="bars"></div>
+          </section>
+          <section class="widget" data-widget="cards" data-title="Cards" id="ov-cards-section">
+            <div class="section-head"><h2>Cards</h2><span class="muted hint">Tap a card to focus on it</span></div>
+            <div id="ov-cards" class="card-list"></div>
+          </section>
+          <section class="widget" data-widget="upcoming" data-title="Upcoming payments">
+            <div class="section-head"><h2>Upcoming payments</h2></div>
+            <ul id="ov-upcoming" class="upcoming"></ul>
+          </section>
+          <section class="widget" data-widget="loans" data-title="Loans &amp; gifts">
+            <div class="section-head"><h2>Loans &amp; gifts</h2><a href="#/loans">Open</a></div>
+            <div id="ov-loans" class="mini-stats"></div>
+          </section>
+          <section class="widget" data-widget="recent" data-title="Recent transactions">
+            <div class="section-head"><h2>Recent transactions</h2><a id="ov-see-all" href="#/reports" class="link-arrow">See all<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+            <div class="table-wrap"><table class="tx">
+              <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th class="num">Amount</th></tr></thead>
+              <tbody id="ov-recent"></tbody>
+            </table></div>
+          </section>
         </div>
       </div>
-      <div id="ov-welcome" class="note" hidden>
-        <strong>Welcome.</strong> There is nothing here yet. To get your money in:
-        <span id="ov-welcome-link"><a href="#/settings">link a bank</a> in Settings, or</span>
-        <a href="#/import">import a file</a> you downloaded from your bank.
-      </div>
-      <div id="ov-chips" class="chips"></div>
-      <ul id="ov-insights" class="insights"></ul>
-      <div id="ov-tiles" class="tiles"></div>
-      <section>
-        <div class="section-head"><h2>Last 12 months</h2><span class="muted">Tap a month to see its report</span></div>
-        <div id="ov-trend" class="chart"></div>
-        <div class="legend"><span class="sw c-spend"></span>Spending <span class="sw c-income"></span>Income <span class="sw c-interest"></span>Interest &amp; fees</div>
-      </section>
-      <div class="two-col">
-        <section>
-          <div class="section-head"><h2>Spending by category</h2><span class="muted">vs last month</span></div>
-          <div id="ov-categories" class="bars"></div>
-        </section>
-        <section>
-          <h2>Top merchants this month</h2>
-          <div id="ov-merchants" class="bars"></div>
-        </section>
-      </div>
-      <section id="ov-cards-section">
-        <div class="section-head"><h2>Cards</h2><span class="muted">Tap a card to focus on it</span></div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Card</th><th class="num">Balance</th><th>Used</th><th class="num">APR</th><th class="num">Min. due</th><th>Due</th><th class="num">Interest this month</th><th class="num">Interest 12 mo</th></tr></thead>
-          <tbody id="ov-cards"></tbody>
-        </table></div>
-      </section>
-      <section>
-        <div class="section-head"><h2>Recent transactions</h2><a id="ov-see-all" href="#/reports">See all</a></div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th class="num">Amount</th></tr></thead>
-          <tbody id="ov-recent"></tbody>
-        </table></div>
-      </section>
-    </div>
 
-    <!-- REPORTS -->
-    <div class="view" data-view="reports" hidden>
-      <section class="filters">
-        <div class="filter-grid">
-          <label>Dates <select id="rp-range">
-            <option value="this_month">This month</option>
-            <option value="last_month">Last month</option>
-            <option value="last_30">Last 30 days</option>
-            <option value="last_90">Last 90 days</option>
-            <option value="ytd">This year</option>
-            <option value="last_year">Last year</option>
-            <option value="last_12m">Last 12 months</option>
-            <option value="all">All time</option>
-            <option value="custom">Custom…</option>
-          </select></label>
-          <label>From <input type="date" id="rp-from"></label>
-          <label>To <input type="date" id="rp-to"></label>
-          <label>Accounts <select id="rp-scope" class="scope-select"></select></label>
-          <label>Show <select id="rp-type"></select></label>
-          <label>Category <select id="rp-category"><option value="">All categories</option></select></label>
-          <label>Search <input type="search" id="rp-text" placeholder="Merchant or description"></label>
-          <label>Min $ <input id="rp-min" inputmode="decimal" placeholder="0"></label>
-          <label>Max $ <input id="rp-max" inputmode="decimal" placeholder="any"></label>
-          <label>Direction <select id="rp-direction"><option value="">In and out</option><option value="out">Money out</option><option value="in">Money in</option></select></label>
+      <!-- REPORTS -->
+      <div class="view" data-view="reports" hidden>
+        <div class="page-head"><h1>Reports</h1>
+          <div class="head-actions"><a id="rp-csv" class="button" href="#"><svg class="icon"><use href="#i-download"/></svg>CSV</a></div>
         </div>
-        <div class="actions">
-          <button type="button" id="rp-reset">Reset filters</button>
-          <a id="rp-csv" class="button" href="#">Download CSV</a>
-        </div>
-      </section>
-      <div id="rp-tiles" class="tiles"></div>
-      <section>
-        <h2>By month</h2>
-        <div id="rp-months" class="chart"></div>
-        <div class="legend"><span class="sw c-spend"></span>Spending <span class="sw c-income"></span>Income <span class="sw c-interest"></span>Interest &amp; fees</div>
-      </section>
-      <div class="two-col">
-        <section>
-          <div class="section-head"><h2>By category</h2><label class="muted inline"><input type="checkbox" id="rp-detailed"> detailed</label></div>
-          <div id="rp-categories" class="bars"></div>
+        <section class="filters panel">
+          <div class="filter-grid">
+            <label>Dates <select id="rp-range">
+              <option value="this_month">This month</option>
+              <option value="last_month">Last month</option>
+              <option value="last_30">Last 30 days</option>
+              <option value="last_90">Last 90 days</option>
+              <option value="ytd">This year</option>
+              <option value="last_year">Last year</option>
+              <option value="last_12m">Last 12 months</option>
+              <option value="all">All time</option>
+              <option value="custom">Custom…</option>
+            </select></label>
+            <label>From <input type="date" id="rp-from"></label>
+            <label>To <input type="date" id="rp-to"></label>
+            <label>Accounts <select id="rp-scope" class="scope-select"></select></label>
+            <label>Show <select id="rp-type"></select></label>
+            <label>Category <select id="rp-category"><option value="">All categories</option></select></label>
+            <label class="wide-2">Search <input type="search" id="rp-text" placeholder="Merchant or description"></label>
+            <label>Min $ <input id="rp-min" inputmode="decimal" placeholder="0"></label>
+            <label>Max $ <input id="rp-max" inputmode="decimal" placeholder="Any"></label>
+            <label>Direction <select id="rp-direction"><option value="">In and out</option><option value="out">Money out</option><option value="in">Money in</option></select></label>
+          </div>
+          <div class="actions"><button type="button" id="rp-reset" class="ghost"><svg class="icon"><use href="#i-undo"/></svg>Reset filters</button></div>
         </section>
-        <section>
-          <h2>By card or account</h2>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Account</th><th class="num">Spending</th><th class="num">Income</th><th class="num">Interest</th><th class="num">Fees</th></tr></thead>
-            <tbody id="rp-accounts"></tbody>
+        <div id="rp-tiles" class="stats panel"></div>
+        <section class="panel">
+          <h2>By month</h2>
+          <div id="rp-months" class="chart"></div>
+          <div class="legend"><span><span class="sw c-spend"></span>Spending</span><span><span class="sw c-interest"></span>Interest &amp; fees</span><span><span class="sw c-income"></span>Income</span></div>
+        </section>
+        <div class="two-col">
+          <section class="panel">
+            <div class="section-head"><h2>By category</h2><label class="switch"><input type="checkbox" id="rp-detailed"> Detailed</label></div>
+            <div id="rp-categories" class="bars"></div>
+          </section>
+          <section class="panel">
+            <h2>By card or account</h2>
+            <div class="table-wrap"><table class="stack">
+              <thead><tr><th>Account</th><th class="num">Spending</th><th class="num">Income</th><th class="num">Interest</th><th class="num">Fees</th></tr></thead>
+              <tbody id="rp-accounts"></tbody>
+            </table></div>
+          </section>
+        </div>
+        <section class="panel">
+          <h2>Top merchants</h2>
+          <div id="rp-merchants" class="bars"></div>
+        </section>
+        <section class="panel">
+          <div class="section-head">
+            <h2 id="rp-tx-title">Transactions</h2>
+            <label class="picker">Sort <select id="rp-sort">
+              <option value="date_desc">Newest first</option>
+              <option value="date_asc">Oldest first</option>
+              <option value="amount_desc">Largest first</option>
+              <option value="amount_asc">Smallest first</option>
+            </select></label>
+          </div>
+          <div class="table-wrap"><table class="tx">
+            <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th class="num">Amount</th></tr></thead>
+            <tbody id="rp-transactions"></tbody>
+          </table></div>
+          <button type="button" id="rp-more" class="ghost block" hidden>Show more</button>
+        </section>
+      </div>
+
+      <!-- INTEREST -->
+      <div class="view" data-view="interest" hidden>
+        <div class="page-head"><h1>Interest &amp; fees</h1>
+          <div class="head-actions">
+            <label class="picker"><span class="sr-only">Cards</span><select id="in-scope" class="scope-select"></select></label>
+            <label class="picker"><span class="sr-only">Dates</span><select id="in-range">
+              <option value="last_12m">Last 12 months</option>
+              <option value="ytd">This year</option>
+              <option value="last_year">Last year</option>
+              <option value="all">All time</option>
+            </select></label>
+          </div>
+        </div>
+        <p id="in-apr-note" class="note" hidden></p>
+        <div id="in-tiles" class="stats panel"></div>
+        <section class="panel">
+          <h2>Interest and fees by month</h2>
+          <div id="in-chart" class="chart"></div>
+          <div id="in-legend" class="legend"></div>
+        </section>
+        <section class="panel">
+          <h2>By card</h2>
+          <div class="table-wrap"><table class="stack">
+            <thead><tr><th>Card</th><th class="num">APR</th><th class="num">Balance</th><th class="num">Interest</th><th class="num">Fees</th><th class="num">Yearly pace</th><th class="num">Months charged</th></tr></thead>
+            <tbody id="in-cards"></tbody>
+          </table></div>
+          <p class="muted footnote">Yearly pace is the last 3 full months of interest × 4. Paying a card down lowers it.</p>
+        </section>
+        <section class="panel">
+          <h2>Every interest charge and fee</h2>
+          <div class="table-wrap"><table class="tx">
+            <thead><tr><th>Date</th><th>Description</th><th>Kind</th><th>Card</th><th class="num">Amount</th></tr></thead>
+            <tbody id="in-charges"></tbody>
           </table></div>
         </section>
       </div>
-      <section>
-        <h2>Top merchants</h2>
-        <div id="rp-merchants" class="bars"></div>
-      </section>
-      <section>
-        <div class="section-head">
-          <h2 id="rp-tx-title">Transactions</h2>
-          <label class="muted inline">Sort <select id="rp-sort">
-            <option value="date_desc">Newest first</option>
-            <option value="date_asc">Oldest first</option>
-            <option value="amount_desc">Largest first</option>
-            <option value="amount_asc">Smallest first</option>
-          </select></label>
-        </div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th class="num">Amount</th></tr></thead>
-          <tbody id="rp-transactions"></tbody>
-        </table></div>
-        <button type="button" id="rp-more" hidden>Show more</button>
-      </section>
-    </div>
 
-    <!-- INTEREST -->
-    <div class="view" data-view="interest" hidden>
-      <div class="toolbar">
-        <label class="picker">Cards <select id="in-scope" class="scope-select"></select></label>
-        <label class="picker">Dates <select id="in-range">
-          <option value="last_12m">Last 12 months</option>
-          <option value="ytd">This year</option>
-          <option value="last_year">Last year</option>
-          <option value="all">All time</option>
-        </select></label>
+      <!-- CARDS & GROUPS -->
+      <div class="view" data-view="cards" hidden>
+        <div class="page-head"><h1>Cards &amp; groups</h1></div>
+        <section class="panel">
+          <h2>Short names</h2>
+          <p class="muted lead">Give each card or account a short name. It's used everywhere: the dashboard, reports and your AI apps.</p>
+          <div class="table-wrap"><table class="stack">
+            <thead><tr><th>Bank</th><th>Account</th><th>Short name</th><th class="num">Balance</th><th class="num">Limit</th><th>Groups</th></tr></thead>
+            <tbody id="cd-accounts"></tbody>
+          </table></div>
+        </section>
+        <section class="panel">
+          <div class="section-head"><h2>Groups</h2></div>
+          <p class="muted lead">Group cards or accounts together, like "Business cards" or "Household". Each group shows up in every account picker.</p>
+          <div id="cd-groups" class="groups"></div>
+          <details id="cd-new-wrap" class="disclosure">
+            <summary><svg class="icon"><use href="#i-plus"/></svg>New group</summary>
+            <form id="cd-new" class="group-form">
+              <label class="field">Group name <input name="name" placeholder="Business cards" maxlength="40" required></label>
+              <div class="check-list" data-accounts></div>
+              <div><button type="submit" class="primary">Create group</button></div>
+            </form>
+          </details>
+        </section>
       </div>
-      <p id="in-apr-note" class="note" hidden></p>
-      <div id="in-tiles" class="tiles"></div>
-      <section>
-        <h2>Interest and fees by month</h2>
-        <div id="in-chart" class="chart"></div>
-        <div id="in-legend" class="legend"></div>
-      </section>
-      <section>
-        <h2>By card</h2>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Card</th><th class="num">APR</th><th class="num">Balance</th><th class="num">Interest</th><th class="num">Fees</th><th class="num">Yearly pace</th><th class="num">Months charged</th></tr></thead>
-          <tbody id="in-cards"></tbody>
-        </table></div>
-        <p class="muted">Yearly pace = the last 3 full months of interest × 4. Paying a card down lowers it.</p>
-      </section>
-      <section>
-        <h2>Every interest charge and fee</h2>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Date</th><th>Description</th><th>Kind</th><th>Card</th><th class="num">Amount</th></tr></thead>
-          <tbody id="in-charges"></tbody>
-        </table></div>
-      </section>
-    </div>
 
-    <!-- CARDS & GROUPS -->
-    <div class="view" data-view="cards" hidden>
-      <section>
-        <h2>Short names</h2>
-        <p class="muted small">Give each card or account a short name. It is used everywhere: the dashboard, reports and your AI apps.</p>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Bank</th><th>Account</th><th>Short name</th><th class="num">Balance</th><th class="num">Limit</th><th>Groups</th></tr></thead>
-          <tbody id="cd-accounts"></tbody>
-        </table></div>
-      </section>
-      <section>
-        <h2>Groups</h2>
-        <p class="muted small">Group cards or accounts together, like "Business cards" or "Household". Each group appears in every account picker.</p>
-        <div id="cd-groups" class="groups"></div>
-        <details id="cd-new-wrap">
-          <summary>New group</summary>
-          <form id="cd-new" class="group-form">
-            <input name="name" placeholder="Group name" maxlength="40" required>
-            <div class="check-list" data-accounts></div>
-            <button type="submit" class="primary">Create group</button>
-          </form>
-        </details>
-      </section>
-    </div>
-
-    <!-- LOANS -->
-    <div class="view" data-view="loans" hidden>
-<section>
-      <h2>Loans and gifts</h2>
-      <p class="muted small">Money that never went through your accounts, like a bill someone paid for you or cash a relative gave you. A <strong>loan</strong> is money you will pay back; a <strong>gift</strong> is not paid back.</p>
-      <div class="summary">
-        <div><span>Still owed on loans</span><strong id="me-owed">—</strong></div>
-        <div><span>Gifts received</span><strong id="me-gifts">—</strong></div>
-        <div><span>Net cash after loans owed</span><strong id="me-net">—</strong></div>
-      </div>
-      <ul id="me-people" class="people"></ul>
-
-      <details id="me-form-wrap">
-        <summary>Add a loan or gift</summary>
-        <form id="me-form" class="entry-form">
-          <fieldset class="type-pick">
-            <label><input type="radio" name="type" value="loan" checked> Loan (I'll pay it back)</label>
-            <label><input type="radio" name="type" value="gift"> Gift (not paid back)</label>
-          </fieldset>
-          <label>Who paid or gave it <input name="counterparty" list="me-people-list" required placeholder="Name" maxlength="100"></label>
-          <datalist id="me-people-list"></datalist>
-          <label>What it was for <input name="description" required placeholder="Car repair" maxlength="200"></label>
-          <label>Amount ($) <input name="amount" required inputmode="decimal" placeholder="5000"></label>
-          <label>Date <input name="date" type="date" required></label>
-          <label>Category
-            <select name="category">
-              <option value="OTHER">Other</option>
-              <option value="RENT_AND_UTILITIES">Rent and utilities</option>
-              <option value="EDUCATION">Education</option>
-              <option value="MEDICAL">Medical</option>
-              <option value="TRANSPORTATION">Transportation</option>
-              <option value="GENERAL_MERCHANDISE">Shopping</option>
-              <option value="LOAN_PAYMENTS">Loan payments</option>
-              <option value="TRANSFER_IN">Cash given to me</option>
-            </select>
-          </label>
-          <label class="wide">Notes (optional) <input name="notes" maxlength="1000"></label>
-          <div class="wide"><button type="submit" class="primary">Save entry</button></div>
-        </form>
-      </details>
-
-      <table>
-        <thead><tr><th>Date</th><th>Type</th><th>Who</th><th>What for</th><th class="num">Amount</th><th class="num">Still owed</th><th></th></tr></thead>
-        <tbody id="manual-entries"></tbody>
-      </table>
-    </section>
-
-    </div>
-
-    <!-- IMPORT -->
-    <div class="view" data-view="import" hidden>
-      <section>
-<h2>Add transactions from bank files</h2>
-        <p class="muted small">Download your activity from your bank's website and drop the files here. Use it for history older than a linked bank provides (about 2 years), for banks you have not linked, or instead of linking banks at all. Each file is checked first: you see what will be added before anything is saved. Re-uploading a file, or files with overlapping dates, never adds anything twice, and anything a linked bank already synced is skipped.</p>
-        <label class="drop" id="im-drop">
-          <input type="file" id="im-file" accept=".csv,.qfx,.ofx,.qbo,text/csv" multiple>
-          <strong>Choose files</strong> or drop them here
-          <span class="muted">CSV or QFX/OFX</span>
-        </label>
-        <div id="im-previews"></div>
-        <details>
-          <summary>Where to download the files</summary>
-          <div class="tips">
-<p>Sign in on your bank's website (not the phone app), open the card or account, and look for <em>Download</em> or <em>Export</em> near the list of transactions. Choose <em>CSV</em> (sometimes called Spreadsheet or Excel). <em>QFX</em>, <em>OFX</em> or <em>Quicken</em> files work for every bank and are the best choice when offered.</p>
-            <p>Recognized automatically: <strong>Chase</strong>, <strong>Bank of America</strong>, <strong>Wells Fargo</strong>, <strong>Capital One</strong>, <strong>American Express</strong>, <strong>Citi</strong>, <strong>Discover</strong>, <strong>Apple Card</strong> and <strong>U.S. Bank</strong>. Files from other banks usually work too, as long as they have a date, a description and an amount (or debit and credit columns).</p>
-            <p>Download each card and account separately, and go back as far as the bank allows. PDF statements can't be read.</p>
+      <!-- LOANS -->
+      <div class="view" data-view="loans" hidden>
+        <div class="page-head"><h1>Loans &amp; gifts</h1></div>
+        <section class="panel">
+          <p class="muted lead">Money that never went through your accounts, like a bill someone paid for you or cash a relative gave you. A <strong>loan</strong> is paid back; a <strong>gift</strong> isn't.</p>
+          <div class="stats">
+            <div class="stat"><span>Still owed on loans</span><strong id="me-owed">—</strong></div>
+            <div class="stat"><span>Gifts received</span><strong id="me-gifts">—</strong></div>
+            <div class="stat"><span>Cash after loans owed</span><strong id="me-net">—</strong></div>
           </div>
-        </details>
-      </section>
-      <section>
-        <h2>Your own accounts</h2>
-        <p class="muted small">A file goes into an account. Banks you linked in Settings already have theirs. For any other card or account, add it here first.</p>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Bank</th><th>Account</th><th>Kind</th><th class="num">Balance</th><th></th></tr></thead>
-          <tbody id="im-accounts"></tbody>
-        </table></div>
-        <details id="im-account-wrap">
-          <summary>Add an account</summary>
-          <form id="im-account-form" class="entry-form">
-            <label>Bank <input name="institution" placeholder="Capital One" maxlength="60"></label>
-            <label>Account name <input name="name" required placeholder="Travel card" maxlength="60"></label>
-            <label>Kind <select name="kind" id="im-account-kind"></select></label>
-            <label>Last 4 digits (optional) <input name="mask" inputmode="numeric" placeholder="1234" maxlength="6"></label>
-            <label>Balance today (optional; for a card, what you owe) <input name="balance" inputmode="decimal" placeholder="0.00"></label>
-            <div class="wide"><button type="submit" class="primary">Add account</button></div>
-          </form>
-        </details>
-      </section>
-      <section>
-        <h2>Imported files</h2>
-        <div class="table-wrap"><table>
-          <thead><tr><th>When</th><th>File</th><th>Account</th><th>Dates</th><th class="num">Added</th><th></th></tr></thead>
-          <tbody id="im-history"></tbody>
-        </table></div>
-      </section>
-    </div>
+          <ul id="me-people" class="people"></ul>
 
-    <!-- SETTINGS -->
-    <div class="view" data-view="settings" hidden>
-      <section>
-        <div class="section-head">
-          <h2>Bank connections</h2>
-          <div class="actions">
-            <button id="sync-btn" type="button">Sync now</button>
-            <button id="link-btn" type="button" class="primary">Add account</button>
+          <details id="me-form-wrap" class="disclosure">
+            <summary><svg class="icon"><use href="#i-plus"/></svg>Add a loan or gift</summary>
+            <form id="me-form" class="entry-form">
+              <fieldset class="segmented wide">
+                <legend class="sr-only">Type</legend>
+                <label><input type="radio" name="type" value="loan" checked><span>Loan · I'll pay it back</span></label>
+                <label><input type="radio" name="type" value="gift"><span>Gift · not paid back</span></label>
+              </fieldset>
+              <label class="field">Who paid or gave it <input name="counterparty" list="me-people-list" required placeholder="Name" maxlength="100"></label>
+              <datalist id="me-people-list"></datalist>
+              <label class="field">What it was for <input name="description" required placeholder="Car repair" maxlength="200"></label>
+              <label class="field">Amount ($) <input name="amount" required inputmode="decimal" placeholder="5000"></label>
+              <label class="field">Date <input name="date" type="date" required></label>
+              <label class="field">Category
+                <select name="category">
+                  <option value="OTHER">Other</option>
+                  <option value="EDUCATION">Education</option>
+                  <option value="RENT_AND_UTILITIES">Rent and utilities</option>
+                  <option value="MEDICAL">Medical</option>
+                  <option value="TRANSPORTATION">Transportation</option>
+                  <option value="GENERAL_MERCHANDISE">Shopping</option>
+                  <option value="LOAN_PAYMENTS">Loan payments</option>
+                  <option value="TRANSFER_IN">Cash given to me</option>
+                </select>
+              </label>
+              <label class="field wide">Notes (optional) <input name="notes" maxlength="1000"></label>
+              <div class="wide"><button type="submit" class="primary">Save entry</button></div>
+            </form>
+          </details>
+
+          <div class="table-wrap"><table class="stack">
+            <thead><tr><th>Entry</th><th>Date</th><th>Type</th><th>Category</th><th class="num">Amount</th><th class="num">Still owed</th><th></th></tr></thead>
+            <tbody id="manual-entries"></tbody>
+          </table></div>
+        </section>
+      </div>
+
+      <!-- IMPORT -->
+      <div class="view" data-view="import" hidden>
+        <div class="page-head"><h1>Import bank files</h1></div>
+        <section class="panel">
+          <p class="muted lead">Download your activity from your bank's website and drop the files here. Use it for history older than a linked bank provides (about 2 years), for banks you have not linked, or instead of linking banks at all. You see what will be added before anything is saved, and nothing is ever added twice.</p>
+          <label class="drop" id="im-drop">
+            <input type="file" id="im-file" accept=".csv,.qfx,.ofx,.qbo,text/csv" multiple>
+            <svg class="icon drop-icon"><use href="#i-file"/></svg>
+            <span><strong>Choose files</strong> or drop them here</span>
+            <span class="muted">CSV or QFX/OFX</span>
+          </label>
+          <div id="im-previews"></div>
+          <details class="disclosure">
+            <summary><svg class="icon"><use href="#i-info"/></svg>Where to download the files</summary>
+            <div class="tips">
+              <p>Sign in on your bank's website (not the phone app), open the card or account, and look for <em>Download</em> or <em>Export</em> near the list of transactions. Choose <em>CSV</em> (sometimes called Spreadsheet or Excel). <em>QFX</em>, <em>OFX</em> or <em>Quicken</em> files work for every bank and are the best choice when offered.</p>
+              <p>Recognized automatically: <strong>Chase</strong>, <strong>Bank of America</strong>, <strong>Wells Fargo</strong>, <strong>Capital One</strong>, <strong>American Express</strong>, <strong>Citi</strong>, <strong>Discover</strong>, <strong>Apple Card</strong> and <strong>U.S. Bank</strong>. Files from other banks usually work too, as long as they have a date, a description and an amount (or debit and credit columns).</p>
+              <p>Download each card and account separately, and go back as far as the bank allows. PDF statements can't be read.</p>
+            </div>
+          </details>
+        </section>
+        <section class="panel">
+          <h2>Your own accounts</h2>
+          <p class="muted lead">A file goes into an account. Banks you linked in Banks &amp; sync already have theirs. For any other card or account, add it here first.</p>
+          <div class="table-wrap"><table class="stack">
+            <thead><tr><th>Bank</th><th>Account</th><th>Kind</th><th class="num">Balance</th><th></th></tr></thead>
+            <tbody id="im-accounts"></tbody>
+          </table></div>
+          <details id="im-account-wrap" class="disclosure">
+            <summary><svg class="icon"><use href="#i-plus"/></svg>Add an account</summary>
+            <form id="im-account-form" class="entry-form">
+              <label class="field">Bank <input name="institution" placeholder="Capital One" maxlength="60"></label>
+              <label class="field">Account name <input name="name" required placeholder="Travel card" maxlength="60"></label>
+              <label class="field">Kind <select name="kind" id="im-account-kind"></select></label>
+              <label class="field">Last 4 digits (optional) <input name="mask" inputmode="numeric" placeholder="1234" maxlength="6"></label>
+              <label class="field wide">Balance today (optional; for a card, what you owe) <input name="balance" inputmode="decimal" placeholder="0.00"></label>
+              <div class="wide"><button type="submit" class="primary">Add account</button></div>
+            </form>
+          </details>
+        </section>
+        <section class="panel">
+          <h2>Imported files</h2>
+          <div class="table-wrap"><table class="stack">
+            <thead><tr><th>File</th><th>Imported</th><th>Account</th><th>Dates</th><th class="num">Added</th><th></th></tr></thead>
+            <tbody id="im-history"></tbody>
+          </table></div>
+        </section>
+      </div>
+
+      <!-- SETTINGS -->
+      <div class="view" data-view="settings" hidden>
+        <div class="page-head"><h1>Banks &amp; sync</h1>
+          <div class="head-actions">
+            <button id="sync-btn" type="button" class="ghost"><svg class="icon"><use href="#i-sync"/></svg>Sync now</button>
+            <button id="link-btn" type="button" class="primary"><svg class="icon"><use href="#i-plus"/></svg>Add account</button>
           </div>
         </div>
         <p id="plaid-off" class="note" hidden>Linking banks is off because no Plaid keys are set. To turn it on, get free keys at dashboard.plaid.com, put them in the <code>.env</code> file as <code>PLAID_CLIENT_ID</code> and <code>PLAID_SECRET</code>, and restart the app (see docs/PLAID.md). Until then, add transactions on the <a href="#/import">Import</a> page.</p>
-        <ul id="connections" class="connections"></ul>
-      </section>
-      <section id="apr-section">
-        <h2>Interest rates (APR)</h2>
-        <p class="muted small">Plaid can share each card's APR, last statement, minimum payment and due date. If a bank shows a button here, it needs a one-time OK: click it, approve in Plaid, done. It does <strong>not</strong> count as a new bank connection.</p>
-        <ul id="apr-connections" class="connections"></ul>
-      </section>
+        <section class="panel">
+          <h2>Bank connections</h2>
+          <ul id="connections" class="connections"></ul>
+        </section>
+        <section class="panel" id="apr-section">
+          <h2>Interest rates (APR)</h2>
+          <p class="muted lead">Plaid can share each card's APR, last statement, minimum payment and due date. If a bank shows a button here, it needs a one-time OK: click it, approve in Plaid, done. It does <strong>not</strong> count as a new bank connection.</p>
+          <ul id="apr-connections" class="connections"></ul>
+        </section>
+      </div>
+    </main>
+
+    <!-- Tab bar (phone) -->
+    <nav class="tabbar" aria-label="Main">
+      <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg><span>Overview</span></a>
+      <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg><span>Reports</span></a>
+      <a href="#/interest" data-view="interest"><svg class="icon"><use href="#i-interest"/></svg><span>Interest</span></a>
+      <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg><span>Cards</span></a>
+      <button type="button" popovertarget="more-sheet" data-more><svg class="icon"><use href="#i-more"/></svg><span>More</span></button>
+    </nav>
+  </div>
+
+  <div id="more-sheet" class="sheet" popover>
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <nav class="sheet-nav" aria-label="More">
+      <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
+      <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
+      <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
+    </nav>
+    <div class="sheet-row">
+      <span class="muted">Theme</span>
+      <div class="theme-switch" role="radiogroup" aria-label="Theme">
+        <button type="button" role="radio" data-theme-set="system" aria-label="Match device"><svg class="icon"><use href="#i-system"/></svg></button>
+        <button type="button" role="radio" data-theme-set="light" aria-label="Light"><svg class="icon"><use href="#i-sun"/></svg></button>
+        <button type="button" role="radio" data-theme-set="dark" aria-label="Dark"><svg class="icon"><use href="#i-moon"/></svg></button>
+      </div>
     </div>
-  </main>
+    <div class="sheet-row"><span id="env-badge-2" class="badge"></span><button type="button" class="ghost" id="signout-btn-2" hidden><svg class="icon"><use href="#i-logout"/></svg>Sign out</button></div>
+  </div>
+
+  <!-- Jump-to palette -->
+  <dialog id="palette" class="palette" aria-label="Jump to">
+    <div class="palette-input">
+      <svg class="icon"><use href="#i-search"/></svg>
+      <input id="palette-q" type="text" placeholder="Jump to a card, month, report or action…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list">
+      <kbd>esc</kbd>
+    </div>
+    <ul id="palette-list" role="listbox"></ul>
+  </dialog>
+
+  <!-- Confirm / ask dialog, filled in by app.js -->
+  <dialog id="ask" class="ask">
+    <form method="dialog">
+      <h2 id="ask-title"></h2>
+      <p id="ask-text" class="muted"></p>
+      <div id="ask-fields"></div>
+      <div class="actions">
+        <button type="submit" value="cancel" class="ghost" formnovalidate>Cancel</button>
+        <button type="submit" value="ok" class="primary" id="ask-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <div id="chart-tip" class="chart-tip" hidden></div>
 
   <script src="/charts.js"></script>
   <script src="/app.js"></script>

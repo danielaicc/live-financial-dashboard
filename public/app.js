@@ -1,11 +1,12 @@
 // The web dashboard: overview, reports, interest, cards and groups, loans and
-// gifts, and settings. Plain JavaScript, no build step. Views live in the URL
-// hash (e.g. #/reports?range=last_month&scope=acct:5), so any view can be
-// bookmarked or added to the phone's home screen.
+// gifts, import and bank connections. Plain JavaScript, no build step. Views
+// live in the URL hash (e.g. #/reports?range=last_month&scope=acct:5), so any
+// view can be bookmarked or added to the phone's home screen.
 
 const $ = (id) => document.getElementById(id);
 let status = null;
 let meta = { accounts: [], groups: [], categories: [], report_types: {} };
+const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ---------------------------------------------------------------------------
 // Formatting and small helpers
@@ -19,6 +20,17 @@ const category = (c) =>
   c ? c.toLowerCase().replace(/_/g, ' ').replace(/^\w/, (s) => s.toUpperCase()) : 'Uncategorized';
 const monthLabel = (m, long = false) =>
   new Date(`${m}-15T12:00:00`).toLocaleString('en-US', long ? { month: 'long', year: 'numeric' } : { month: 'short' });
+const shortDate = (d) => {
+  if (!d) return '—';
+  const date = new Date(`${d}T12:00:00`);
+  const sameYear = d.slice(0, 4) === today().slice(0, 4);
+  return date.toLocaleDateString('en-US', sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+};
+const daysUntil = (d) => Math.round((new Date(`${d}T12:00:00`) - new Date(`${today()}T12:00:00`)) / 86400000);
+const dueText = (d) => {
+  const n = daysUntil(d);
+  return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 0 ? `${-n} days ago` : `in ${n} days`;
+};
 
 function today() {
   const d = new Date();
@@ -39,28 +51,6 @@ const monthEnd = (m) => {
   return `${m}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, '0')}`;
 };
 
-function showMessage(text, isError = false) {
-  const el = $('message');
-  el.textContent = text;
-  el.className = isError ? 'message error' : 'message';
-  el.hidden = !text;
-}
-
-async function api(path, body) {
-  const res = await fetch(path, body === undefined ? {} : {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (res.status === 401) {
-    location.replace('/login.html');
-    throw new Error('Please sign in.');
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data;
-}
-
 function h(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -76,32 +66,186 @@ function h(tag, attrs = {}, ...children) {
   return e;
 }
 
-function cell(text, className) {
+function icon(name, cls = 'icon') {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', cls);
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function cell(content, className) {
   const td = document.createElement('td');
-  td.textContent = text;
+  if (content instanceof Node) td.append(content);
+  else td.textContent = content;
   if (className) td.className = className;
   return td;
 }
 
 function emptyRow(tbody, cols, text) {
-  const td = cell(text, 'muted');
+  const td = cell(text, 'empty');
   td.colSpan = cols;
   tbody.replaceChildren(h('tr', {}, td));
 }
 
-function tile(label, value, sub, className = '') {
-  return h('div', { class: `tile ${className}` },
-    h('span', { text: label }),
-    h('strong', { text: value }),
-    sub ? h('small', { class: 'muted', text: sub }) : null);
+// A stable color dot per spending category.
+const CAT_COLORS = ['--s0', '--s1', '--s2', '--s3', '--s4', '--s5'];
+const catColor = (c) => {
+  let n = 0;
+  for (const ch of c || '') n = (n * 31 + ch.charCodeAt(0)) >>> 0;
+  return `var(${CAT_COLORS[n % CAT_COLORS.length]})`;
+};
+
+// Big numbers roll from their last value to the new one.
+const lastShown = new Map();
+function rollNumber(el, key, cents, fmt = money0) {
+  const from = lastShown.get(key);
+  lastShown.set(key, cents);
+  if (from == null || from === cents || cents == null || reduceMotion()) {
+    el.textContent = fmt(cents);
+    return;
+  }
+  const start = performance.now();
+  const duration = 650;
+  const frame = (now) => {
+    const t = Math.min(1, (now - start) / duration);
+    const k = 1 - (1 - t) ** 4;
+    el.textContent = fmt(Math.round(from + (cents - from) * k));
+    if (t < 1 && el.isConnected) requestAnimationFrame(frame);
+  };
+  el.textContent = fmt(from);
+  requestAnimationFrame(frame);
+}
+
+function stat(key, label, cents, sub, className = '', fmt = money0) {
+  const value = h('strong');
+  rollNumber(value, key, cents, fmt);
+  return h('div', { class: `stat ${className}` }, h('span', { text: label }), value, sub ? h('small', {}, sub) : null);
 }
 
 function change(cur, prev) {
   if (!prev) return null;
   const c = (cur - prev) / Math.abs(prev);
   if (!Number.isFinite(c)) return null;
-  return { text: `${c > 0 ? '▲' : '▼'} ${Math.abs(Math.round(c * 100))}%`, bad: c > 0 };
+  return { text: `${c > 0 ? '↑' : '↓'} ${Math.abs(Math.round(c * 100))}%`, bad: c > 0 };
 }
+
+// ---------------------------------------------------------------------------
+// Talking to the server. GET answers are kept for a minute so going back and
+// forth (or something prefetched) shows instantly; any change clears them.
+
+const cache = new Map();
+const CACHE_MS = 60_000;
+
+async function request(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401) {
+    location.replace('/login.html');
+    throw new Error('Please sign in.');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function api(path, body) {
+  if (body !== undefined) {
+    cache.clear();
+    return request(path, body);
+  }
+  const hit = cache.get(path);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.promise;
+  const promise = request(path);
+  cache.set(path, { at: Date.now(), promise });
+  promise.catch(() => cache.delete(path));
+  return promise;
+}
+const prefetch = (path) => { api(path).catch(() => {}); };
+
+// ---------------------------------------------------------------------------
+// Toasts and dialogs (instead of the browser's alert/confirm/prompt)
+
+function showMessage(text, isError = false) {
+  if (!text) return;
+  const box = $('toasts');
+  const close = () => {
+    toast.classList.add('leaving');
+    setTimeout(() => toast.remove(), 200);
+  };
+  const toast = h('div', { class: `toast${isError ? ' error' : ''}`, role: isError ? 'alert' : null },
+    icon(isError ? 'alert' : 'check'), h('p', { text }),
+    h('button', { type: 'button', 'aria-label': 'Dismiss', onclick: close }, icon('x')));
+  box.append(toast);
+  while (box.children.length > 3) box.firstChild.remove();
+  setTimeout(close, isError ? 9000 : 4500);
+}
+
+/**
+ * Asks a question in a dialog. `fields`: [{ name, label, type, value,
+ * inputmode, placeholder }]. Resolves to the field values, true (no fields),
+ * or null when cancelled.
+ */
+function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
+  const dlg = $('ask');
+  $('ask-title').textContent = title;
+  $('ask-text').textContent = text;
+  $('ask-text').hidden = !text;
+  $('ask-ok').textContent = ok;
+  $('ask-ok').className = danger ? 'primary danger-fill' : 'primary';
+  $('ask-fields').replaceChildren(...fields.map((f) => h('label', { class: 'field' }, f.label,
+    h('input', { name: f.name, type: f.type || 'text', value: f.value ?? '', inputmode: f.inputmode, placeholder: f.placeholder, required: f.required !== false }))));
+  dlg.returnValue = '';
+  dlg.showModal();
+  (dlg.querySelector('#ask-fields input') || $('ask-ok')).focus();
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => {
+      if (dlg.returnValue !== 'ok') return resolve(null);
+      if (!fields.length) return resolve(true);
+      resolve(Object.fromEntries(fields.map((f) => [f.name, dlg.querySelector(`[name="${f.name}"]`).value])));
+    }, { once: true });
+  });
+}
+
+async function busy(button, fn) {
+  button.classList.add('busy');
+  button.disabled = true;
+  try {
+    return await fn();
+  } finally {
+    button.classList.remove('busy');
+    button.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Theme: match the device, or always light / dark.
+
+function applyThemeButtons() {
+  let t = 'system';
+  try { t = localStorage.getItem('theme') || 'system'; } catch { /* ignore */ }
+  for (const b of document.querySelectorAll('[data-theme-set]')) b.setAttribute('aria-checked', String(b.dataset.themeSet === t));
+}
+function setTheme(t) {
+  const apply = () => {
+    if (t === 'system') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = t;
+    try {
+      if (t === 'system') localStorage.removeItem('theme');
+      else localStorage.setItem('theme', t);
+    } catch { /* private mode */ }
+    applyThemeButtons();
+  };
+  if (document.startViewTransition && !reduceMotion()) document.startViewTransition(apply).ready.catch(() => {});
+  else apply();
+}
+for (const b of document.querySelectorAll('[data-theme-set]')) b.onclick = () => setTheme(b.dataset.themeSet);
+applyThemeButtons();
 
 // ---------------------------------------------------------------------------
 // Account pickers (all, all cards, a group, or one account)
@@ -117,6 +261,15 @@ function scopeQuery(scope, params = new URLSearchParams()) {
     if (kind === 'acct') params.set('accounts', id);
   }
   return params;
+}
+
+function scopeLabel(scope) {
+  if (!scope || scope === 'all') return 'All accounts';
+  if (scope === 'cards') return 'All cards';
+  if (scope === 'cash') return 'Bank accounts';
+  const [kind, id] = scope.split(':');
+  if (kind === 'group') return meta.groups.find((g) => g.id === Number(id))?.name ?? 'Group';
+  return accountName(id);
 }
 
 function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
@@ -144,16 +297,25 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 // ---------------------------------------------------------------------------
 // Routing
 
+const VIEW_TITLES = {
+  overview: 'Overview', reports: 'Reports', interest: 'Interest & fees', cards: 'Cards & groups',
+  loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync',
+};
+
 function parseHash() {
   const raw = location.hash.replace(/^#\/?/, '');
   const [view, query = ''] = raw.split('?');
   return { view: view || 'overview', params: new URLSearchParams(query) };
 }
 
-function go(view, params = {}, { replace = false } = {}) {
+function hashFor(view, params = {}) {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v != null && v !== '' && v !== false) q.set(k, v);
-  const hash = `#/${view}${q.toString() ? `?${q}` : ''}`;
+  return `#/${view}${q.toString() ? `?${q}` : ''}`;
+}
+
+function go(view, params = {}, { replace = false } = {}) {
+  const hash = hashFor(view, params);
   if (replace) {
     history.replaceState(null, '', hash);
     route();
@@ -172,34 +334,332 @@ const VIEWS = {
   settings: renderSettings,
 };
 
+let currentView = null;
+let routeToken = 0;
+
 async function route() {
   const { view, params } = parseHash();
   const name = VIEWS[view] ? view : 'overview';
-  for (const v of document.querySelectorAll('.view')) v.hidden = v.dataset.view !== name;
-  for (const a of document.querySelectorAll('#nav a')) a.classList.toggle('active', a.dataset.view === name);
-  $('env-note').hidden = name !== 'settings';
+  const token = ++routeToken;
+  const switching = currentView !== name;
+  const show = () => {
+    for (const v of document.querySelectorAll('.view')) v.hidden = v.dataset.view !== name;
+    for (const a of document.querySelectorAll('[data-view]')) {
+      if (a.tagName !== 'A') continue;
+      a.classList.toggle('active', a.dataset.view === name);
+      if (a.dataset.view === name) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
+    }
+    document.querySelector('[data-more]').classList.toggle('active', ['loans', 'import', 'settings'].includes(name));
+    $('topbar-title').textContent = VIEW_TITLES[name];
+    document.title = `${VIEW_TITLES[name]} · Finances`;
+    $('env-note').hidden = name !== 'settings';
+    if (name !== 'overview') setEditing(false);
+  };
+  if (switching && document.startViewTransition && !reduceMotion() && currentView) {
+    const vt = document.startViewTransition(show);
+    vt.ready.catch(() => {});
+    vt.finished.catch(() => {});
+    await vt.updateCallbackDone.catch(show);
+  } else show();
+  if (switching) window.scrollTo({ top: 0 });
+  currentView = name;
+  const viewEl = document.querySelector(`.view[data-view="${name}"]`);
+  viewEl.classList.add('loading');
+  viewEl.setAttribute('aria-busy', 'true');
   try {
     await VIEWS[name](params);
   } catch (err) {
-    showMessage(err.message, true);
+    if (token === routeToken) showMessage(err.message, true);
+  } finally {
+    if (token === routeToken) {
+      viewEl.classList.remove('loading');
+      viewEl.removeAttribute('aria-busy');
+    }
   }
 }
 
 async function loadMeta() {
+  cache.delete('/api/meta');
   meta = await api('/api/meta');
 }
 
+// Phone tables: label each cell with its column name so rows can stack.
+new MutationObserver((mutations) => {
+  const bodies = new Set();
+  for (const m of mutations) {
+    const tb = m.target.closest?.('tbody') ?? (m.target.tagName === 'TBODY' ? m.target : null);
+    if (tb) bodies.add(tb);
+  }
+  for (const tb of bodies) {
+    const heads = [...(tb.closest('table')?.querySelectorAll('thead th') ?? [])].map((th) => th.textContent.trim());
+    for (const tr of tb.rows) [...tr.cells].forEach((td, i) => { if (!td.dataset.label) td.dataset.label = heads[i] ?? ''; });
+  }
+}).observe(document.querySelector('main'), { childList: true, subtree: true });
+
 // ---------------------------------------------------------------------------
-// Overview
+// Overview: a grid of panels you can reorder, resize, hide and add back.
+
+const WIDGETS = {
+  balance: 'Balances', insights: 'Heads-up', month: 'This month', trend: 'Last 12 months',
+  categories: 'Spending by category', merchants: 'Top merchants', cards: 'Cards',
+  upcoming: 'Upcoming payments', loans: 'Loans & gifts', recent: 'Recent transactions',
+};
+const DEFAULT_LAYOUT = [
+  { id: 'balance', size: 'two-thirds' },
+  { id: 'insights', size: 'third' },
+  { id: 'month', size: 'full' },
+  { id: 'trend', size: 'full' },
+  { id: 'categories', size: 'half' },
+  { id: 'merchants', size: 'half' },
+  { id: 'cards', size: 'full' },
+  { id: 'upcoming', size: 'half', hidden: true },
+  { id: 'loans', size: 'half', hidden: true },
+  { id: 'recent', size: 'full' },
+];
+const SIZES = [['third', '⅓'], ['half', '½'], ['two-thirds', '⅔'], ['full', 'Full']];
+let layout = structuredClone(DEFAULT_LAYOUT);
+let editing = false;
+
+function normalizeLayout(saved) {
+  if (!Array.isArray(saved?.widgets)) return structuredClone(DEFAULT_LAYOUT);
+  const seen = new Set();
+  const out = [];
+  for (const w of saved.widgets) {
+    if (!WIDGETS[w?.id] || seen.has(w.id)) continue;
+    seen.add(w.id);
+    out.push({ id: w.id, size: SIZES.some(([s]) => s === w.size) ? w.size : 'full', hidden: Boolean(w.hidden) });
+  }
+  // Panels added in a later version show up at the end.
+  for (const w of DEFAULT_LAYOUT) if (!seen.has(w.id)) out.push({ ...w });
+  return out;
+}
+
+async function loadLayout() {
+  try {
+    const { value } = await request('/api/ui-settings/overview-layout');
+    layout = normalizeLayout(value);
+  } catch {
+    layout = structuredClone(DEFAULT_LAYOUT);
+  }
+  applyLayout();
+}
+
+let saveTimer;
+function saveLayout() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    request('/api/ui-settings/overview-layout', { value: { widgets: layout } })
+      .catch((err) => showMessage(`Couldn't save the layout: ${err.message}`, true));
+  }, 400);
+}
+
+const widgetEl = (id) => document.querySelector(`#ov-grid > [data-widget="${id}"]`);
+
+function applyLayout() {
+  const grid = $('ov-grid');
+  for (const w of layout) {
+    const el = widgetEl(w.id);
+    if (!el) continue;
+    el.dataset.size = w.size;
+    el.hidden = w.hidden || (w.id === 'cards' && el.dataset.empty === 'true' && !editing);
+    grid.append(el);
+  }
+  renderTray();
+}
+
+// Animates every panel from where it was to where it is now (FLIP).
+function flip(change) {
+  const els = [...$('ov-grid').children];
+  const before = new Map(els.map((el) => [el, el.getBoundingClientRect()]));
+  change();
+  if (reduceMotion()) return;
+  for (const el of $('ov-grid').children) {
+    const a = before.get(el);
+    if (!a || el.hidden || el.classList.contains('dragging')) continue;
+    const b = el.getBoundingClientRect();
+    const dx = a.left - b.left;
+    const dy = a.top - b.top;
+    const sx = a.width / (b.width || 1);
+    if (!dx && !dy && sx === 1) continue;
+    el.animate([
+      { transformOrigin: 'top left', transform: `translate(${dx}px, ${dy}px) scaleX(${sx})` },
+      { transformOrigin: 'top left', transform: 'none' },
+    ], { duration: 360, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+  }
+}
+
+function setEditing(on) {
+  if (editing === on) return;
+  editing = on;
+  const grid = $('ov-grid');
+  $('ov-editbar').hidden = !on;
+  $('ov-edit').hidden = on;
+  grid.classList.toggle('editing', on);
+  for (const el of grid.querySelectorAll(':scope > .widget')) {
+    el.querySelector(':scope > .widget-tools')?.remove();
+    if (on) el.prepend(widgetTools(el));
+  }
+  applyLayout();
+}
+
+function widgetTools(el) {
+  const id = el.dataset.widget;
+  const entry = () => layout.find((w) => w.id === id);
+  const grip = h('button', { type: 'button', class: 'grip', 'aria-label': `Move ${WIDGETS[id]}. Use arrow keys to move.`, title: 'Drag to move' }, icon('grip'));
+  grip.addEventListener('pointerdown', (e) => startDrag(el, e));
+  grip.addEventListener('keydown', (e) => {
+    const dir = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[e.key];
+    if (!dir) return;
+    e.preventDefault();
+    moveBy(id, dir);
+    grip.focus();
+  });
+  const sizes = h('div', { class: 'size-pick', role: 'group', 'aria-label': 'Width' }, SIZES.map(([size, label]) =>
+    h('button', { type: 'button', 'aria-pressed': String(entry().size === size), 'aria-label': `Width ${size.replace('-', ' ')}`, text: label,
+      onclick: (e) => {
+        flip(() => { entry().size = size; el.dataset.size = size; });
+        for (const b of e.currentTarget.parentElement.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
+        saveLayout();
+      } })));
+  const remove = h('button', { type: 'button', class: 'remove', 'aria-label': `Hide ${WIDGETS[id]}`, title: 'Hide' }, icon('eye-off'));
+  remove.onclick = () => {
+    flip(() => { entry().hidden = true; el.hidden = true; });
+    renderTray();
+    saveLayout();
+  };
+  return h('div', { class: 'widget-tools' }, grip, h('span', { class: 'title', text: WIDGETS[id] }), sizes, remove);
+}
+
+function renderTray() {
+  const hidden = layout.filter((w) => w.hidden);
+  $('ov-tray').replaceChildren(...hidden.map((w) => h('button', { type: 'button', class: 'ghost', onclick: () => {
+    flip(() => {
+      w.hidden = false;
+      const el = widgetEl(w.id);
+      el.hidden = false;
+      // A panel you add back goes to the top, where you'll see it.
+      layout = [w, ...layout.filter((x) => x !== w)];
+      $('ov-grid').prepend(el);
+    });
+    renderTray();
+    saveLayout();
+    route();
+  } }, icon('plus'), WIDGETS[w.id])));
+  if (hidden.length) $('ov-tray').prepend(h('span', { class: 'muted', text: 'Add back:', style: 'align-self:center;font-size:13px' }));
+}
+
+function syncLayoutFromDom() {
+  const order = [...$('ov-grid').querySelectorAll(':scope > .widget')].map((el) => el.dataset.widget);
+  layout.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  saveLayout();
+}
+
+function moveBy(id, dir) {
+  const visible = [...$('ov-grid').querySelectorAll(':scope > .widget:not([hidden])')];
+  const i = visible.findIndex((el) => el.dataset.widget === id);
+  const target = visible[i + dir];
+  if (!target) return;
+  flip(() => (dir < 0 ? target.before(visible[i]) : target.after(visible[i])));
+  syncLayoutFromDom();
+}
+
+function startDrag(el, e) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const grid = $('ov-grid');
+  const rect = el.getBoundingClientRect();
+  const slot = h('div', { class: 'drop-slot', 'data-size': el.dataset.size, style: `height:${rect.height}px` });
+  const off = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  el.before(slot);
+  Object.assign(el.style, { position: 'fixed', left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, margin: '0' });
+  el.classList.add('dragging');
+  if (!reduceMotion()) el.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.015)' }], { duration: 160, fill: 'forwards' });
+  let last = { x: e.clientX, y: e.clientY };
+  let scrollRaf = null;
+
+  const place = (x, y) => {
+    el.style.left = `${x - off.x}px`;
+    el.style.top = `${y - off.y}px`;
+    const under = document.elementFromPoint(x, y)?.closest('#ov-grid > .widget:not(.dragging)');
+    if (!under) return;
+    const r = under.getBoundingClientRect();
+    const sameRow = r.width < grid.clientWidth * 0.9;
+    const after = sameRow ? x > r.left + r.width / 2 : y > r.top + r.height / 2;
+    const ref = after ? under.nextElementSibling : under;
+    if (ref === slot || (after ? under.nextElementSibling === slot : under.previousElementSibling === slot)) return;
+    flip(() => grid.insertBefore(slot, ref));
+  };
+  const autoscroll = () => {
+    const edge = 70;
+    const v = last.y < edge ? -12 : last.y > window.innerHeight - edge ? 12 : 0;
+    if (v) {
+      window.scrollBy(0, v);
+      place(last.x, last.y);
+    }
+    scrollRaf = requestAnimationFrame(autoscroll);
+  };
+  scrollRaf = requestAnimationFrame(autoscroll);
+
+  const move = (ev) => {
+    last = { x: ev.clientX, y: ev.clientY };
+    place(ev.clientX, ev.clientY);
+  };
+  const end = () => {
+    cancelAnimationFrame(scrollRaf);
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', end);
+    window.removeEventListener('pointercancel', end);
+    const from = el.getBoundingClientRect();
+    el.getAnimations().forEach((a) => a.cancel());
+    el.classList.remove('dragging');
+    el.removeAttribute('style');
+    slot.replaceWith(el);
+    const to = el.getBoundingClientRect();
+    if (!reduceMotion()) {
+      el.animate([
+        { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(1.015)` },
+        { transform: 'none' },
+      ], { duration: 320, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+    }
+    syncLayoutFromDom();
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+}
+
+$('ov-edit').onclick = () => setEditing(true);
+$('ov-done').onclick = () => setEditing(false);
+$('ov-reset').onclick = async () => {
+  const ok = await ask({ title: 'Reset the layout?', text: 'Puts every panel back where it started, on your phone and laptop.', ok: 'Reset' });
+  if (!ok) return;
+  flip(() => {
+    layout = structuredClone(DEFAULT_LAYOUT);
+    applyLayout();
+  });
+  for (const el of $('ov-grid').querySelectorAll(':scope > .widget')) {
+    el.querySelector(':scope > .widget-tools')?.remove();
+    el.prepend(widgetTools(el));
+  }
+  saveLayout();
+};
+
+const overviewUrl = (scope, month) => {
+  const q = scopeQuery(scope);
+  q.set('month', month);
+  return `/api/overview?${q}`;
+};
 
 async function renderOverview(params) {
   const scope = params.get('scope') || 'all';
   const month = params.get('month') || today().slice(0, 7);
+  const isCurrent = month === today().slice(0, 7);
   fillScopeSelect($('ov-scope'), scope);
   $('ov-scope').onchange = (e) => go('overview', { scope: e.target.value, month: params.get('month') });
   $('ov-month').textContent = monthLabel(month, true);
   $('ov-prev').onclick = () => go('overview', { scope, month: shiftMonth(month, -1) });
-  $('ov-next').disabled = month >= today().slice(0, 7);
+  $('ov-next').disabled = isCurrent;
   $('ov-next').onclick = () => go('overview', { scope, month: shiftMonth(month, 1) });
 
   // First run: nothing to show yet, so say how to get data in.
@@ -212,52 +672,102 @@ async function renderOverview(params) {
     ...meta.groups.map((g) => [`group:${g.id}`, g.name]),
     ...meta.accounts.filter((a) => a.is_card).map((a) => [`acct:${a.id}`, a.display_name]),
   ];
-  $('ov-chips').replaceChildren(...chips.map(([value, label]) =>
-    h('button', { type: 'button', class: `chip${value === scope ? ' active' : ''}`, text: label,
-      onclick: () => go('overview', { scope: value, month: params.get('month') }) })));
+  $('ov-chips').replaceChildren(...chips.map(([value, label]) => {
+    const b = h('button', { type: 'button', class: `chip${value === scope ? ' active' : ''}`, text: label, 'aria-pressed': String(value === scope),
+      onclick: () => go('overview', { scope: value, month: params.get('month') }) });
+    const warm = () => prefetch(overviewUrl(value, month));
+    b.addEventListener('pointerenter', warm);
+    b.addEventListener('focus', warm);
+    return b;
+  }));
 
-  const q = scopeQuery(scope);
-  q.set('month', month);
-  const o = await api(`/api/overview?${q}`);
+  const o = await api(overviewUrl(scope, month));
+  // Make the next tap instant: the months either side, same accounts.
+  prefetch(overviewUrl(scope, shiftMonth(month, -1)));
+  if (!isCurrent) prefetch(overviewUrl(scope, shiftMonth(month, 1)));
+
   const tm = o.this_month;
-  const isCurrent = month === today().slice(0, 7);
   const cmp = isCurrent ? tm.last_month_same_point : tm.last_month;
+  const k = (name) => `ov:${name}`;
 
-  $('ov-insights').replaceChildren(...o.insights.map((i) => h('li', { class: `insight ${i.level}`, text: i.text })));
-
-  const spendChange = change(tm.spending_cents, cmp.spending_cents);
-  const tiles = [];
+  // Balances
+  const bs = o.balance_sheet;
+  const sel = o.selection;
+  const balance = $('ov-balance');
   if (scope === 'all') {
-    tiles.push(tile('Net worth', money0(o.balance_sheet.net_worth_cents),
-      `Assets ${money0(o.balance_sheet.total_assets_cents)} · Debt ${money0(o.balance_sheet.total_debt_cents)}`));
+    const figure = h('div', { class: 'balance-figure' });
+    rollNumber(figure, k('net'), bs.net_worth_cents);
+    const parts = [
+      ['assets', 'Cash & savings', bs.total_assets_cents, 'c-income'],
+      ['debt', 'Card balances', bs.credit_cards_cents + (bs.loans_cents || 0), 'c-interest'],
+      ['owed', 'Owed to people', bs.owed_to_people_cents, 'c-s1'],
+    ].filter(([, , v], i) => i === 0 || v > 0);
+    const total = parts.reduce((s, [, , v]) => s + Math.max(0, v), 0) || 1;
+    const bar = h('div', { class: 'sheet-bar', role: 'img', 'aria-label': parts.map(([, l, v]) => `${l} ${money0(v)}`).join(', ') },
+      parts.map(([cls, , v]) => h('span', { class: cls, style: `flex-grow:${Math.max(0, v) / total}` })));
+    const legend = h('div', { class: 'sheet-legend' }, parts.map(([, label, v, sw]) => {
+      const s = h('strong');
+      rollNumber(s, k(label), v);
+      return h('div', {}, h('span', {}, h('span', { class: `sw ${sw}` }), label), s);
+    }));
+    const paidOff = sel.cards > 0 && sel.card_debt_cents === 0;
+    balance.replaceChildren(...[
+      h('div', {}, h('div', { class: 'balance-label', text: 'Net worth' }), figure),
+      bar, legend,
+      sel.cards && sel.utilization != null ? h('div', { class: 'balance-foot' },
+        h('span', { class: 'balance-label', text: 'Card limits used' }),
+        h('div', { class: 'util-wrap' },
+          h('div', { class: 'util' }, h('div', { class: `util-fill${sel.utilization >= 0.9 ? ' bad' : sel.utilization >= 0.3 ? ' warn' : ''}`, style: `transform:scaleX(${Math.min(1, sel.utilization)})` })),
+          `${pct(sel.utilization)} of ${money0(sel.credit_limit_cents)}`)) : null,
+      paidOff ? h('div', { class: 'paid-off' }, icon('check'), 'Every card is paid off. No interest is building.') : null].filter(Boolean));
+  } else {
+    const isCards = sel.cards > 0 && !sel.cash_cents;
+    const figure = h('div', { class: 'balance-figure' });
+    rollNumber(figure, k(`sel:${isCards}`), isCards ? sel.card_debt_cents : sel.cash_cents);
+    const util = sel.utilization;
+    balance.replaceChildren(...[
+      h('div', {}, h('div', { class: 'balance-label', text: `${scopeLabel(scope)} · ${isCards ? 'owed on cards' : 'cash'}` }), figure),
+      isCards && util != null ? h('div', { class: 'util-wrap' },
+        h('div', { class: 'util' }, h('div', { class: `util-fill${util >= 0.9 ? ' bad' : util >= 0.3 ? ' warn' : ''}`, style: `transform:scaleX(${Math.min(1, util)})` })),
+        `${pct(util)} of ${money0(sel.credit_limit_cents)} limit`) : null,
+      !isCards && sel.cards ? h('div', { class: 'balance-sub', text: `Card balances ${money0(sel.card_debt_cents)}` }) : null,
+      isCards && sel.card_debt_cents === 0 ? h('div', { class: 'paid-off' }, icon('check'), 'Paid off.') : null].filter(Boolean));
   }
-  if (scope === 'all' || scope === 'cash' || o.selection.cash_cents) tiles.push(tile('Cash', money0(o.selection.cash_cents)));
-  if (o.selection.cards) {
-    tiles.push(tile('Card balances', money0(o.selection.card_debt_cents),
-      o.selection.utilization != null ? `${pct(o.selection.utilization)} of ${money0(o.selection.credit_limit_cents)} limit used` : null,
-      o.selection.utilization >= 0.7 ? 'bad' : ''));
-  }
-  tiles.push(tile(isCurrent ? 'Spent so far' : 'Spent', money0(tm.spending_cents),
-    spendChange ? `${spendChange.text} vs ${isCurrent ? 'same point last month' : 'last month'}` : `Last month ${money0(tm.last_month.spending_cents)}`,
-    spendChange?.bad ? 'bad' : spendChange ? 'good' : ''));
-  tiles.push(tile('Income', money0(tm.income_cents), `Net ${money0(tm.net_cents)}`));
-  tiles.push(tile('Interest & fees', money0(tm.interest_and_fees_cents),
-    `This year ${money0(o.year_to_date.interest_and_fees_cents)} · 12 mo ${money0(o.last_12_months.interest_and_fees_cents)}`,
-    tm.interest_and_fees_cents > 0 ? 'bad' : ''));
-  $('ov-tiles').replaceChildren(...tiles);
 
+  // Heads-up
+  const insightIcon = { warning: 'alert', good: 'check', info: 'info' };
+  $('ov-insights').replaceChildren(...(o.insights.length
+    ? o.insights.map((i) => h('li', { class: `insight ${i.level}` }, icon(insightIcon[i.level] || 'info'), h('span', { text: i.text })))
+    : [h('li', { class: 'insight empty', text: 'Nothing needs your attention right now.' })]));
+
+  // This month
+  const spendChange = change(tm.spending_cents, cmp.spending_cents);
+  $('ov-tiles').replaceChildren(
+    stat(k('spent'), isCurrent ? 'Spent so far' : 'Spent', tm.spending_cents,
+      spendChange ? [h('span', { class: `delta ${spendChange.bad ? 'bad' : 'good'}`, text: spendChange.text }), ` vs ${isCurrent ? 'this point last month' : 'last month'}`]
+        : `Last month ${money0(tm.last_month.spending_cents)}`),
+    stat(k('income'), 'Income', tm.income_cents, null),
+    stat(k('netflow'), 'Left over', tm.net_cents, null, tm.net_cents < 0 ? 'bad' : ''),
+    stat(k('interest'), 'Interest & fees', tm.interest_and_fees_cents,
+      `${money0(o.last_12_months.interest_and_fees_cents)} in 12 months`, tm.interest_and_fees_cents > 0 ? 'bad' : ''),
+  );
+
+  // Trend
+  const selIndex = o.months.findIndex((m) => m.month === month);
   Charts.bars($('ov-trend'), {
     labels: o.months.map((m) => monthLabel(m.month)),
+    selected: selIndex >= 0 ? selIndex : undefined,
+    ariaLabel: 'Spending, interest and income for the last 12 months',
     series: [
       { name: 'Spending', stack: 'out', className: 'c-spend', values: o.months.map((m) => m.spending_cents - m.interest_cents - m.fees_cents) },
       { name: 'Interest & fees', stack: 'out', className: 'c-interest', values: o.months.map((m) => m.interest_cents + m.fees_cents) },
       { name: 'Income', stack: 'in', className: 'c-income', values: o.months.map((m) => m.income_cents) },
     ],
-    onClick: (i) => go('reports', { range: 'custom', from: `${o.months[i].month}-01`, to: monthEnd(o.months[i].month), scope }),
+    onClick: (i) => go('overview', { scope, month: o.months[i].month }),
   });
 
   Charts.hbars($('ov-categories'), o.categories.filter((c) => c.spending_cents > 0).map((c) => ({
-    label: c.label, value: c.spending_cents, compare: c.last_month_cents,
+    label: c.label, value: c.spending_cents, compare: c.last_month_cents, tone: c.category === 'CARD_INTEREST' ? 'interest' : null,
     onClick: () => go('reports', { range: 'custom', from: `${month}-01`, to: monthEnd(month), scope, category: c.category, type: 'spending' }),
   })));
   Charts.hbars($('ov-merchants'), o.top_merchants.filter((m) => m.spending_cents > 0).map((m) => ({
@@ -265,22 +775,49 @@ async function renderOverview(params) {
     onClick: () => go('reports', { range: 'custom', from: `${month}-01`, to: monthEnd(month), scope, text: m.merchant }),
   })));
 
-  $('ov-cards-section').hidden = !o.cards.length;
+  // Cards
+  const cardsWidget = widgetEl('cards');
+  cardsWidget.dataset.empty = String(!o.cards.length);
   $('ov-cards').replaceChildren(...o.cards.map((c) => {
     const d = c.card_details || {};
-    const used = h('td', {}, c.utilization == null ? '—' : h('div', { class: 'util' },
-      h('div', { class: `util-fill${c.utilization >= 0.9 ? ' bad' : c.utilization >= 0.7 ? ' warn' : ''}`, style: `width:${Math.min(100, c.utilization * 100)}%` }),
-      h('span', { text: pct(c.utilization) })));
-    return h('tr', { class: 'clickable', title: 'Focus on this card', onclick: () => go('overview', { scope: `acct:${c.id}`, month: params.get('month') }) },
-      cell(c.display_name),
-      cell(money(c.balance_cents), 'num'),
-      used,
-      cell(d.purchase_apr != null ? `${d.purchase_apr.toFixed(2)}%` : '—', 'num'),
-      cell(money(d.minimum_payment_cents), 'num'),
-      cell(d.next_payment_due_date ?? '—'),
-      cell(money(c.interest_this_month_cents), c.interest_this_month_cents > 0 ? 'num neg' : 'num'),
-      cell(money(c.interest_12m_cents), c.interest_12m_cents > 0 ? 'num neg' : 'num'));
+    const u = c.utilization;
+    const due = d.next_payment_due_date;
+    const paid = c.balance_cents === 0;
+    return h('button', { type: 'button', class: 'card-row', onclick: () => go('overview', { scope: `acct:${c.id}`, month: params.get('month') }),
+      'aria-label': `${c.display_name}, balance ${money(c.balance_cents)}. Focus on this card.` },
+    h('span', { class: 'name' }, c.display_name,
+      h('small', { text: [d.purchase_apr != null ? `${d.purchase_apr.toFixed(2)}% APR` : null, c.interest_12m_cents > 0 ? `${money0(c.interest_12m_cents)} interest in 12 mo` : null].filter(Boolean).join(' · ') || ' ' })),
+    h('span', { class: 'util-wrap' }, u == null ? '' : [
+      h('span', { class: 'util' }, h('span', { class: `util-fill${u >= 0.9 ? ' bad' : u >= 0.3 ? ' warn' : ''}`, style: `transform:scaleX(${Math.min(1, u)})` })),
+      h('span', { text: `${pct(u)} used` })]),
+    h('span', { class: `due${due && daysUntil(due) <= 7 && !paid ? ' soon' : ''}` },
+      paid ? h('span', { class: 'paid-off' }, icon('check'), 'Paid off')
+        : due ? [h('strong', { text: `${money(d.minimum_payment_cents)} min` }), ` due ${shortDate(due)}`] : ''),
+    h('span', { class: `bal${c.balance_cents > 0 ? '' : ' pos'}`, text: money(c.balance_cents) }));
   }));
+  // Keep the order: name, usage, due, balance on laptops; balance next to the name on phones.
+  for (const row of $('ov-cards').children) row.insertBefore(row.querySelector('.bal'), row.children[1]);
+  if (!editing) cardsWidget.hidden = layout.find((w) => w.id === 'cards')?.hidden || !o.cards.length;
+
+  // Upcoming payments
+  const upcoming = o.upcoming_payments ?? [];
+  $('ov-upcoming').replaceChildren(...(upcoming.length ? upcoming.map((p) => {
+    const d = new Date(`${p.due_date}T12:00:00`);
+    const soon = daysUntil(p.due_date) <= 7;
+    return h('li', {},
+      h('span', { class: `date-chip${soon ? ' soon' : ''}` }, d.toLocaleString('en-US', { month: 'short' }), h('strong', { text: String(d.getDate()) })),
+      h('span', {}, h('strong', { text: p.display_name }), h('div', { class: 'muted', style: 'font-size:12.5px', text: `Due ${dueText(p.due_date)}${p.statement_balance_cents ? ` · statement ${money0(p.statement_balance_cents)}` : ''}` })),
+      h('strong', { class: 'num', text: `${money(p.minimum_payment_cents)} min` }));
+  }) : [h('li', { class: 'muted', text: 'No card payments due. Nice.' })]));
+
+  // Loans & gifts (only fetched when the panel is showing)
+  if (!layout.find((w) => w.id === 'loans')?.hidden) {
+    api('/api/manual-entries').then(({ summary }) => {
+      $('ov-loans').replaceChildren(
+        h('div', {}, h('span', { text: 'Still owed' }), h('strong', { text: money0(summary.loansOutstandingCents) })),
+        h('div', {}, h('span', { text: 'Gifts received' }), h('strong', { text: money0(summary.giftsTotalCents) })));
+    }).catch(() => {});
+  }
 
   renderTxRows($('ov-recent'), o.recent_transactions, 5, 'No transactions this month yet.');
   $('ov-see-all').href = `#/reports?${new URLSearchParams({ range: 'custom', from: `${month}-01`, to: monthEnd(month), scope })}`;
@@ -292,12 +829,13 @@ function renderTxRows(tbody, transactions, cols, emptyText, { append = false } =
     const kind = t.kind === 'interest' ? 'Interest'
       : t.kind === 'fee' ? `Fee · ${category((t.category_detailed || '').replace('BANK_FEES_', ''))}`
         : category(t.category_primary);
+    const isIn = t.amount_cents > 0;
     const tr = h('tr', { class: t.pending ? 'pending' : '' },
-      cell(t.date),
-      cell(`${t.merchant_name || t.description}${t.pending ? ' (pending)' : ''}`, 'desc'),
-      cell(kind),
+      cell(shortDate(t.date)),
+      cell(h('span', {}, h('span', { class: 'merchant', text: t.merchant_name || t.description }), t.pending ? h('span', { class: 'pending-tag', text: 'Pending' }) : null), 'desc'),
+      cell(h('span', { class: 'cat', style: `--cat-color:${t.kind === 'interest' || t.kind === 'fee' ? 'var(--c-interest)' : catColor(t.category_primary)}`, text: kind })),
       cell(t.account_name),
-      cell(money(t.amount_cents, t.currency), t.amount_cents > 0 ? 'num pos' : 'num'));
+      cell(`${isIn ? '+' : ''}${money(t.amount_cents, t.currency)}`, isIn ? 'num pos' : 'num'));
     tr.title = t.description;
     return tr;
   });
@@ -338,6 +876,7 @@ function reportQuery(s, extra = {}) {
   for (const [k, v] of Object.entries(extra)) q.set(k, v);
   return q;
 }
+const reportUrl = (params) => `/api/report?${reportQuery(reportState(params), { limit: 100 })}`;
 
 function setupReportControls(s) {
   $('rp-range').value = s.range;
@@ -351,9 +890,10 @@ function setupReportControls(s) {
       h('option', { value: c.category, text: c.detailed.length ? `All ${c.label.toLowerCase()}` : c.label }),
       c.detailed.length ? c.detailed.map((d) => h('option', { value: d.category, text: d.label })) : null)));
   $('rp-category').value = s.category;
-  $('rp-text').value = s.text;
-  $('rp-min').value = s.min;
-  $('rp-max').value = s.max;
+  // Don't overwrite what you're typing while the report reloads.
+  for (const [id, key] of [['rp-text', 'text'], ['rp-min', 'min'], ['rp-max', 'max']]) {
+    if (document.activeElement !== $(id)) $(id).value = s[key];
+  }
   $('rp-direction').value = s.direction;
   $('rp-sort').value = s.sort;
   $('rp-detailed').checked = Boolean(s.detailed);
@@ -374,7 +914,7 @@ function setupReportControls(s) {
   let timer;
   const typed = (key) => (e) => {
     clearTimeout(timer);
-    timer = setTimeout(() => update({ [key]: e.target.value.trim() }), 600);
+    timer = setTimeout(() => update({ [key]: e.target.value.trim() }), 450);
   };
   $('rp-text').oninput = typed('text');
   $('rp-min').oninput = typed('min');
@@ -390,18 +930,20 @@ async function renderReports(params) {
   $('rp-csv').href = `/api/report.csv?${reportQuery(s)}`;
   const sum = r.summary;
   const typeName = meta.report_types[s.type] || 'Transactions';
+  const k = (n) => `rp:${n}`;
   $('rp-tiles').replaceChildren(
-    tile('Spending', money0(sum.spending_cents), sum.months ? `${money0(sum.avg_monthly_spending_cents)} a month on average` : null),
-    tile('Income', money0(sum.income_cents)),
-    tile('Net', money0(sum.net_cents), null, sum.net_cents < 0 ? 'bad' : 'good'),
-    tile('Interest', money0(sum.interest_cents), null, sum.interest_cents > 0 ? 'bad' : ''),
-    tile('Fees', money0(sum.fees_cents), null, sum.fees_cents > 0 ? 'bad' : ''),
-    tile('Transactions', sum.transaction_count.toLocaleString(),
-      sum.first_date ? `${sum.first_date} to ${sum.last_date}` : 'None match'),
+    stat(k('spend'), 'Spending', sum.spending_cents, sum.months ? `${money0(sum.avg_monthly_spending_cents)} a month on average` : null),
+    stat(k('income'), 'Income', sum.income_cents),
+    stat(k('net'), 'Left over', sum.net_cents, null, sum.net_cents < 0 ? 'bad' : 'good'),
+    stat(k('interest'), 'Interest', sum.interest_cents, null, sum.interest_cents > 0 ? 'bad' : ''),
+    stat(k('fees'), 'Fees', sum.fees_cents, null, sum.fees_cents > 0 ? 'bad' : ''),
+    stat(k('count'), 'Transactions', sum.transaction_count,
+      sum.first_date ? `${shortDate(sum.first_date)} – ${shortDate(sum.last_date)}` : 'None match', '', (n) => n.toLocaleString()),
   );
 
   Charts.bars($('rp-months'), {
-    labels: r.by_month.map((m) => monthLabel(m.month) + (r.by_month.length > 12 ? ` ${m.month.slice(2, 4)}` : '')),
+    labels: r.by_month.map((m) => monthLabel(m.month) + (r.by_month.length > 12 ? ` ’${m.month.slice(2, 4)}` : '')),
+    ariaLabel: 'Spending, interest and income by month',
     series: [
       { name: 'Spending', stack: 'out', className: 'c-spend', values: r.by_month.map((m) => m.spending_cents - m.interest_cents - m.fees_cents) },
       { name: 'Interest & fees', stack: 'out', className: 'c-interest', values: r.by_month.map((m) => m.interest_cents + m.fees_cents) },
@@ -411,7 +953,7 @@ async function renderReports(params) {
   });
 
   Charts.hbars($('rp-categories'), r.by_category.filter((c) => c.spending_cents > 0).map((c) => ({
-    label: c.label, value: c.spending_cents,
+    label: c.label, value: c.spending_cents, tone: c.category === 'CARD_INTEREST' ? 'interest' : null,
     note: `${Math.round(c.share * 100)}% · ${c.transaction_count} transactions`,
     onClick: () => go('reports', { ...s, category: c.category }),
   })));
@@ -433,16 +975,16 @@ async function renderReports(params) {
     onClick: () => go('reports', { ...s, text: m.merchant }),
   })));
 
-  $('rp-tx-title').textContent = `${typeName} (${sum.transaction_count.toLocaleString()})`;
-  renderTxRows($('rp-transactions'), r.transactions, 5, 'No transactions match these filters.');
+  $('rp-tx-title').textContent = `${typeName} · ${sum.transaction_count.toLocaleString()}`;
+  renderTxRows($('rp-transactions'), r.transactions, 5, 'No transactions match these filters. Try a wider date range or Reset filters.');
   reportOffset = r.transactions.length;
   $('rp-more').hidden = reportOffset >= sum.transaction_count;
-  $('rp-more').onclick = async () => {
+  $('rp-more').onclick = (e) => busy(e.currentTarget, async () => {
     const more = await api(`/api/report?${reportQuery(s, { limit: 200, offset: reportOffset })}`);
     renderTxRows($('rp-transactions'), more.transactions, 5, '', { append: true });
     reportOffset += more.transactions.length;
     $('rp-more').hidden = reportOffset >= sum.transaction_count || !more.transactions.length;
-  };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -469,18 +1011,20 @@ async function renderInterest(params) {
   const needsOk = meta.accounts.some((a) => a.is_card && a.card_details?.status === 'consent_required');
   $('in-apr-note').hidden = !needsOk;
   $('in-apr-note').replaceChildren('Interest rates (APR), minimum payments and due dates are not turned on yet for some cards. ',
-    h('a', { href: '#/settings', text: 'Turn them on in Settings' }), ' (a one-time OK in Plaid; it does not use a new connection).');
+    h('a', { href: '#/settings', text: 'Turn them on in Banks & sync' }), ' (a one-time OK in Plaid; it does not use a new connection).');
 
+  const k = (n) => `in:${n}`;
   $('in-tiles').replaceChildren(
-    tile('Interest paid', money0(r.totals.interest_cents), `${r.from} to ${r.to}`, r.totals.interest_cents > 0 ? 'bad' : ''),
-    tile('Fees', money0(r.totals.fees_cents), null, r.totals.fees_cents > 0 ? 'bad' : ''),
-    tile('Average a month', money0(r.totals.avg_monthly_interest_cents), 'interest'),
-    tile('Yearly pace', money0(r.totals.pace_per_year_cents), 'if the last 3 full months continue', r.totals.pace_per_year_cents > 0 ? 'bad' : ''),
+    stat(k('interest'), 'Interest paid', r.totals.interest_cents, `${shortDate(r.from)} – ${shortDate(r.to)}`, r.totals.interest_cents > 0 ? 'bad' : 'good'),
+    stat(k('fees'), 'Fees', r.totals.fees_cents, null, r.totals.fees_cents > 0 ? 'bad' : ''),
+    stat(k('avg'), 'Average a month', r.totals.avg_monthly_interest_cents, 'interest'),
+    stat(k('pace'), 'Yearly pace', r.totals.pace_per_year_cents, 'if the last 3 full months continue', r.totals.pace_per_year_cents > 0 ? 'bad' : 'good'),
   );
 
   const cardsWithCharges = r.by_card.filter((c) => c.total_cents > 0);
   Charts.bars($('in-chart'), {
-    labels: r.by_month.map((m) => monthLabel(m.month) + (r.by_month.length > 12 ? ` ${m.month.slice(2, 4)}` : '')),
+    labels: r.by_month.map((m) => monthLabel(m.month) + (r.by_month.length > 12 ? ` ’${m.month.slice(2, 4)}` : '')),
+    ariaLabel: 'Interest and fees by month, per card',
     series: cardsWithCharges.map((c, i) => ({
       name: c.display_name, stack: 'all', className: `c-s${i % 6}`,
       values: c.series.map((x) => x.interest_cents + x.fees_cents),
@@ -503,10 +1047,10 @@ async function renderInterest(params) {
     cell(String(c.months_with_interest), 'num'))));
   }
 
-  if (!r.charges.length) emptyRow($('in-charges'), 5, 'No interest or fees in this period.');
+  if (!r.charges.length) emptyRow($('in-charges'), 5, 'No interest or fees in this period. That\'s the goal.');
   else {
     $('in-charges').replaceChildren(...r.charges.map((t) => h('tr', {},
-      cell(t.date), cell(t.description, 'desc'), cell(t.kind === 'interest' ? 'Interest' : 'Fee'), cell(t.account_name),
+      cell(shortDate(t.date)), cell(t.description, 'desc'), cell(t.kind === 'interest' ? 'Interest' : 'Fee'), cell(t.account_name),
       cell(money(t.amount_cents), t.amount_cents < 0 ? 'num neg' : 'num pos'))));
   }
 }
@@ -516,30 +1060,33 @@ async function renderInterest(params) {
 
 async function renderCards() {
   await loadMeta();
-  $('cd-accounts').replaceChildren(...meta.accounts.map((a) => {
-    const input = h('input', { value: a.nickname ?? '', placeholder: a.display_name, maxlength: 40, class: 'nickname', 'aria-label': `Short name for ${a.name}` });
-    input.onchange = async () => {
-      try {
-        await api(`/api/accounts/${a.id}/nickname`, { nickname: input.value });
-        showMessage(input.value.trim() ? `Saved "${input.value.trim()}".` : 'Short name removed.');
-        await loadMeta();
-        renderCards();
-      } catch (err) {
-        showMessage(err.message, true);
-      }
-    };
-    input.onkeydown = (e) => { if (e.key === 'Enter') input.blur(); };
-    return h('tr', {},
-      cell(a.institution),
-      cell(`${a.name}${a.mask ? ` ••${a.mask}` : ''}`),
-      h('td', {}, input),
-      cell(money(a.balance_cents), 'num'),
-      cell(a.credit_limit_cents != null ? money(a.credit_limit_cents) : '', 'num'),
-      cell(a.groups.map((g) => g.name).join(', ')));
-  }));
+  if (!meta.accounts.length) emptyRow($('cd-accounts'), 6, 'No accounts yet. Add a bank in Banks & sync.');
+  else {
+    $('cd-accounts').replaceChildren(...meta.accounts.map((a) => {
+      const input = h('input', { value: a.nickname ?? '', placeholder: a.display_name, maxlength: 40, class: 'nickname', 'aria-label': `Short name for ${a.name}` });
+      input.onchange = async () => {
+        try {
+          await api(`/api/accounts/${a.id}/nickname`, { nickname: input.value });
+          showMessage(input.value.trim() ? `Saved "${input.value.trim()}".` : 'Short name removed.');
+          await loadMeta();
+          renderCards();
+        } catch (err) {
+          showMessage(err.message, true);
+        }
+      };
+      input.onkeydown = (e) => { if (e.key === 'Enter') input.blur(); };
+      return h('tr', {},
+        cell(a.institution),
+        cell(`${a.name}${a.mask ? ` ••${a.mask}` : ''}`),
+        h('td', {}, input),
+        cell(money(a.balance_cents), 'num'),
+        cell(a.credit_limit_cents != null ? money(a.credit_limit_cents) : '—', 'num'),
+        cell(a.groups.map((g) => g.name).join(', ') || '—'));
+    }));
+  }
 
   const checkList = (selected = []) => h('div', { class: 'check-list' }, meta.accounts.map((a) =>
-    h('label', {}, h('input', { type: 'checkbox', value: String(a.id), checked: selected.includes(a.id) }), ` ${a.display_name}`)));
+    h('label', {}, h('input', { type: 'checkbox', value: String(a.id), checked: selected.includes(a.id) }), a.display_name)));
   const chosen = (root) => [...root.querySelectorAll('input[type=checkbox]:checked')].map((x) => Number(x.value));
 
   $('cd-groups').replaceChildren(...(meta.groups.length ? meta.groups.map((g) => {
@@ -548,22 +1095,25 @@ async function renderCards() {
     return h('div', { class: 'group-card' },
       name, list,
       h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'primary', text: 'Save', onclick: async () => {
+        h('button', { type: 'button', class: 'primary small', text: 'Save', onclick: (e) => busy(e.currentTarget, async () => {
           try {
             await api(`/api/groups/${g.id}/update`, { name: name.value, accountIds: chosen(list) });
             showMessage(`Saved group "${name.value.trim()}".`);
+            await loadMeta();
             renderCards();
           } catch (err) { showMessage(err.message, true); }
-        } }),
-        h('button', { type: 'button', text: 'Delete', onclick: async () => {
-          if (!confirm(`Delete the group "${g.name}"? The accounts themselves stay as they are.`)) return;
+        }) }),
+        h('button', { type: 'button', class: 'ghost small danger', text: 'Delete', onclick: async () => {
+          const ok = await ask({ title: `Delete "${g.name}"?`, text: 'The accounts themselves stay as they are.', ok: 'Delete group', danger: true });
+          if (!ok) return;
           try {
             await api(`/api/groups/${g.id}/delete`, {});
             showMessage('Group deleted.');
+            await loadMeta();
             renderCards();
           } catch (err) { showMessage(err.message, true); }
         } })));
-  }) : [h('p', { class: 'muted', text: 'No groups yet. Create one below.' })]));
+  }) : [h('p', { class: 'muted', text: 'No groups yet. Make one below, like "Business cards".' })]));
 
   const form = $('cd-new');
   form.querySelector('[data-accounts]').replaceChildren(checkList([]));
@@ -574,6 +1124,7 @@ async function renderCards() {
       showMessage(`Created group "${form.elements.name.value.trim()}".`);
       form.reset();
       $('cd-new-wrap').open = false;
+      await loadMeta();
       renderCards();
     } catch (err) {
       showMessage(err.message, true);
@@ -591,44 +1142,50 @@ async function renderLoans() {
 
 async function renderManualEntries(netCashCents) {
   const { summary, entries } = await api('/api/manual-entries');
-  $('me-owed').textContent = money(summary.loansOutstandingCents);
-  $('me-gifts').textContent = money(summary.giftsTotalCents);
-  $('me-net').textContent = money(netCashCents - summary.loansOutstandingCents);
+  rollNumber($('me-owed'), 'me:owed', summary.loansOutstandingCents, money);
+  rollNumber($('me-gifts'), 'me:gifts', summary.giftsTotalCents, money);
+  rollNumber($('me-net'), 'me:net', netCashCents - summary.loansOutstandingCents, money);
 
   $('me-people').replaceChildren(...summary.byCounterparty.map((p) => {
     const parts = [];
     if (p.outstandingCents) parts.push(`owe ${money(p.outstandingCents)}`);
     if (p.repaidCents) parts.push(`repaid ${money(p.repaidCents)}`);
     if (p.giftsCents) parts.push(`gifts ${money(p.giftsCents)}`);
-    return h('li', { text: `${p.counterparty}: ${parts.join(', ') || 'nothing owed'}` });
+    return h('li', {}, h('strong', { text: p.counterparty }), `: ${parts.join(', ') || 'nothing owed'}`);
   }));
   $('me-people-list').replaceChildren(...summary.byCounterparty.map((p) => h('option', { value: p.counterparty })));
 
   if (entries.length === 0) return emptyRow($('manual-entries'), 7, 'No loans or gifts yet. Use "Add a loan or gift" above.');
   $('manual-entries').replaceChildren(...entries.map((e) => {
-    const actions = h('td', { class: 'row-actions' });
+    const actions = h('div');
     if (e.type === 'loan' && e.outstanding_cents > 0) {
-      actions.append(h('button', { type: 'button', text: 'Record repayment', onclick: () => recordRepayment(e) }));
+      actions.append(h('button', { type: 'button', class: 'small', text: 'Record repayment', onclick: () => recordRepayment(e) }));
     }
-    actions.append(h('button', { type: 'button', text: 'Delete', onclick: () => deleteEntry(e) }));
+    actions.append(h('button', { type: 'button', class: 'small ghost danger', text: 'Delete', onclick: () => deleteEntry(e) }));
     return h('tr', {},
-      cell(e.date),
+      cell(`${e.counterparty} · ${e.description}`),
+      cell(shortDate(e.date)),
       h('td', {}, h('span', { class: `tag ${e.type}`, text: e.type === 'loan' ? 'Loan' : 'Gift' })),
-      cell(e.counterparty),
-      cell(`${e.description}${e.category ? ` · ${category(e.category)}` : ''}`),
+      cell(e.category ? category(e.category) : '—'),
       cell(money(e.amount_cents, e.currency), 'num'),
-      cell(e.type === 'loan' ? money(e.outstanding_cents, e.currency) : '', 'num'),
-      actions);
+      cell(e.type === 'loan' ? money(e.outstanding_cents, e.currency) : '—', 'num'),
+      h('td', { class: 'row-actions' }, actions));
   }));
 }
 
 async function recordRepayment(entry) {
-  const amount = prompt(`How much did you pay back to ${entry.counterparty}? Still owed: ${money(entry.outstanding_cents)}`);
-  if (!amount) return;
-  const date = prompt('Date of the repayment (YYYY-MM-DD)', today());
-  if (!date) return;
+  const v = await ask({
+    title: `Repayment to ${entry.counterparty}`,
+    text: `Still owed: ${money(entry.outstanding_cents)}`,
+    fields: [
+      { name: 'amount', label: 'Amount ($)', inputmode: 'decimal', placeholder: '500' },
+      { name: 'date', label: 'Date', type: 'date', value: today() },
+    ],
+    ok: 'Save repayment',
+  });
+  if (!v) return;
   try {
-    await api(`/api/manual-entries/${entry.id}/repayments`, { amount, date });
+    await api(`/api/manual-entries/${entry.id}/repayments`, v);
     showMessage('Repayment saved.');
     renderLoans();
   } catch (err) {
@@ -637,7 +1194,8 @@ async function recordRepayment(entry) {
 }
 
 async function deleteEntry(entry) {
-  if (!confirm(`Delete "${entry.description}" (${money(entry.amount_cents)} from ${entry.counterparty})? This also removes its repayments.`)) return;
+  const ok = await ask({ title: `Delete "${entry.description}"?`, text: `${money(entry.amount_cents)} from ${entry.counterparty}. This also removes its repayments.`, ok: 'Delete', danger: true });
+  if (!ok) return;
   try {
     await api(`/api/manual-entries/${entry.id}/delete`, {});
     showMessage('Entry deleted.');
@@ -652,19 +1210,22 @@ $('me-form').onsubmit = async (event) => {
   event.preventDefault();
   const form = event.target;
   const body = Object.fromEntries(new FormData(form));
-  try {
-    await api('/api/manual-entries', body);
-    showMessage(`Saved ${body.type} from ${body.counterparty}.`);
-    form.reset();
-    form.date.value = today();
-    renderLoans();
-  } catch (err) {
-    showMessage(err.message, true);
-  }
+  await busy(form.querySelector('[type=submit]'), async () => {
+    try {
+      await api('/api/manual-entries', body);
+      showMessage(`Saved ${body.type} from ${body.counterparty}.`);
+      form.reset();
+      form.date.value = today();
+      $('me-form-wrap').open = false;
+      renderLoans();
+    } catch (err) {
+      showMessage(err.message, true);
+    }
+  });
 };
 
 // ---------------------------------------------------------------------------
-// Import older history from bank files
+// Import transactions from bank files
 
 const FORMAT_NAMES = {
   chase_card_csv: 'Chase credit card CSV',
@@ -687,32 +1248,38 @@ const FORMAT_NAMES = {
 function renderOwnAccounts() {
   const own = meta.accounts.filter((a) => a.connection_id == null);
   const kinds = meta.account_kinds || [];
-  if (!own.length) emptyRow($('im-accounts'), 5, 'None yet. Use "Add an account" below if your bank is not linked in Settings.');
+  if (!own.length) emptyRow($('im-accounts'), 5, 'None yet. Use "Add an account" below if your bank is not linked in Banks & sync.');
   else {
     $('im-accounts').replaceChildren(...own.map((a) => h('tr', {},
       cell(a.institution),
       cell(a.display_name),
       cell(a.is_card ? 'Credit card' : category(a.subtype || a.type)),
       cell(money(a.balance_cents), 'num'),
-      h('td', { class: 'row-actions' },
-        h('button', { type: 'button', text: 'Set balance', onclick: async () => {
-          const balance = prompt(`Balance today for ${a.display_name}${a.kind === 'liability' ? ' (what you owe)' : ''}`);
-          if (!balance) return;
+      h('td', { class: 'row-actions' }, h('div', {},
+        h('button', { type: 'button', class: 'small ghost', text: 'Set balance', onclick: async () => {
+          const v = await ask({
+            title: `Balance today for ${a.display_name}`,
+            text: a.kind === 'liability' ? 'For a card, enter what you owe.' : '',
+            fields: [{ name: 'balance', label: 'Balance ($)', inputmode: 'decimal', placeholder: '0.00' }],
+            ok: 'Save',
+          });
+          if (!v?.balance) return;
           try {
-            await api(`/api/accounts/${a.id}/balance`, { balance });
+            await api(`/api/accounts/${a.id}/balance`, { balance: v.balance });
             await loadMeta();
             renderOwnAccounts();
           } catch (err) { showMessage(err.message, true); }
         } }),
-        h('button', { type: 'button', text: 'Delete', onclick: async () => {
-          if (!confirm(`Delete ${a.display_name} and every transaction imported into it?`)) return;
+        h('button', { type: 'button', class: 'small ghost', text: 'Delete', onclick: async () => {
+          const ok = await ask({ title: `Delete ${a.display_name}?`, text: 'This also deletes every transaction imported into it.', ok: 'Delete account', danger: true });
+          if (!ok) return;
           try {
             const r = await api(`/api/accounts/${a.id}/delete`, {});
             showMessage(`Deleted, along with ${r.transactions} transactions.`);
             await loadMeta();
             renderImport();
           } catch (err) { showMessage(err.message, true); }
-        } })))));
+        } }))))));
   }
   const kind = $('im-account-kind');
   if (!kind.options.length) kind.replaceChildren(...kinds.map((k) => h('option', { value: k.value, text: k.label })));
@@ -738,19 +1305,20 @@ async function renderImport() {
   if (!imports.length) emptyRow($('im-history'), 6, 'Nothing imported yet.');
   else {
     $('im-history').replaceChildren(...imports.map((b) => h('tr', {},
-      cell(new Date(`${b.created_at}Z`).toLocaleDateString()),
       cell(b.filename, 'desc'),
+      cell(new Date(`${b.created_at}Z`).toLocaleDateString()),
       cell(accountName(b.account_id)),
-      cell(b.first_date ? `${b.first_date} to ${b.last_date}` : ''),
+      cell(b.first_date ? `${shortDate(b.first_date)} – ${shortDate(b.last_date)}` : '—'),
       cell(String(b.still_present), 'num'),
-      h('td', { class: 'row-actions' }, h('button', { type: 'button', text: 'Undo', onclick: async () => {
-        if (!confirm(`Remove the ${b.still_present} transactions added from "${b.filename}"?`)) return;
+      h('td', { class: 'row-actions' }, h('button', { type: 'button', class: 'small ghost', onclick: async () => {
+        const ok = await ask({ title: 'Undo this import?', text: `Removes the ${b.still_present} transactions added from "${b.filename}".`, ok: 'Undo import', danger: true });
+        if (!ok) return;
         try {
           const r = await api(`/api/imports/${b.id}/undo`, {});
           showMessage(`Removed ${r.removed} transactions.`);
           renderImport();
         } catch (err) { showMessage(err.message, true); }
-      } })))));
+      } }, icon('undo'), 'Undo')))));
   }
   $('im-file').onchange = (e) => {
     for (const f of e.target.files) previewFile(f);
@@ -767,7 +1335,7 @@ async function renderImport() {
 }
 
 async function previewFile(file) {
-  const box = h('div', { class: 'import-card' }, h('strong', { text: file.name }), h('p', { class: 'muted', text: 'Reading…' }));
+  const box = h('div', { class: 'import-card' }, h('strong', { text: file.name }), h('div', { class: 'skel' }), h('div', { class: 'skel', style: 'width:60%' }));
   $('im-previews').prepend(box);
   if (file.size > 12 * 1024 * 1024) {
     box.replaceChildren(h('strong', { text: file.name }), h('p', { class: 'error', text: 'That file is too big. Download a shorter date range.' }));
@@ -784,54 +1352,54 @@ async function previewFile(file) {
       select.onchange = () => show(select.value || null);
       const lines = [];
       lines.push(`${FORMAT_NAMES[p.format] || p.format}${p.bank && p.format === 'ofx' ? ` from ${p.bank}` : ''} · ${p.rows_in_file} transactions` +
-        (p.first_date ? ` from ${p.first_date} to ${p.last_date}` : ''));
+        (p.first_date ? ` from ${shortDate(p.first_date)} to ${shortDate(p.last_date)}` : ''));
       if (p.account_id != null && p.suggested_account_id === p.account_id) lines.push(`Matched to this account by ${p.suggestion_reason}.`);
       else if (p.account_id == null && !meta.accounts.length) lines.push('Add the account this file belongs to first, under "Your own accounts" below, then drop the file again.');
       else if (p.account_id == null) lines.push(`Which account is this? (${p.suggestion_reason}) If it is not in the list, add it under "Your own accounts" below.`);
       const counts = p.account_id == null ? null : h('ul', { class: 'import-counts' },
         h('li', {}, h('strong', { text: String(p.new_count) }), ' new, will be added'),
-        h('li', {}, h('strong', { text: String(p.already_synced) }), ` already synced from the bank${p.plaid_history_starts ? ` (bank history starts ${p.plaid_history_starts})` : ''}`),
+        h('li', {}, h('strong', { text: String(p.already_synced) }), ` already synced from the bank${p.plaid_history_starts ? ` (bank history starts ${shortDate(p.plaid_history_starts)})` : ''}`),
         h('li', {}, h('strong', { text: String(p.already_imported) }), ' already imported before'));
-      const sample = p.sample?.length ? h('div', { class: 'table-wrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, h('th', { text: 'Date' }), h('th', { text: 'Description' }), h('th', { text: 'Category' }), h('th', { class: 'num', text: 'Amount' }))),
-        h('tbody', {}, p.sample.map((r) => h('tr', {}, cell(r.date), cell(r.description, 'desc'),
-          cell(r.category_detailed === 'BANK_FEES_INTEREST_CHARGE' ? 'Interest' : category(r.category_primary)),
+      const sample = p.sample?.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tx' },
+        h('thead', {}, h('tr', {}, h('th', { text: 'Date' }), h('th', { text: 'Description' }), h('th', { text: 'Category' }), h('th', { text: '' }), h('th', { class: 'num', text: 'Amount' }))),
+        h('tbody', {}, p.sample.map((r) => h('tr', {}, cell(shortDate(r.date)), cell(r.description, 'desc'),
+          cell(r.category_detailed === 'BANK_FEES_INTEREST_CHARGE' ? 'Interest' : category(r.category_primary)), cell(''),
           cell(money(r.amount_cents), r.amount_cents > 0 ? 'num pos' : 'num')))))) : null;
-      const go = h('button', { type: 'button', class: 'primary', text: p.new_count ? `Import ${p.new_count} transactions` : 'Nothing new to import',
+      const goBtn = h('button', { type: 'button', class: 'primary', text: p.new_count ? `Import ${p.new_count} transactions` : 'Nothing new to import',
         disabled: !p.new_count || p.account_id == null,
-        onclick: async () => {
-          go.disabled = true;
+        onclick: () => busy(goBtn, async () => {
           try {
             const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value });
             box.replaceChildren(h('strong', { text: file.name }),
-              h('p', { class: 'pos', text: `Added ${r.added} transactions to ${accountName(r.account_id)}.` }));
+              h('p', { class: 'paid-off' }, icon('check'), `Added ${r.added} transactions to ${accountName(r.account_id)}.`));
             renderImport();
           } catch (err) {
             showMessage(err.message, true);
-            go.disabled = false;
           }
-        } });
+        }) });
       box.replaceChildren(...[h('strong', { text: file.name }), ...lines.map((t) => h('p', { class: 'muted', text: t })),
         h('label', { class: 'picker' }, 'Account ', select), counts, sample,
         p.skipped_lines?.length ? h('p', { class: 'muted', text: `Skipped unreadable lines: ${p.skipped_lines.join(', ')}` }) : null,
-        h('div', { class: 'actions' }, go, h('button', { type: 'button', text: 'Remove', onclick: () => box.remove() }))].filter(Boolean));
+        h('div', { class: 'actions' }, goBtn, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: () => box.remove() }))].filter(Boolean));
     } catch (err) {
       box.replaceChildren(h('strong', { text: file.name }), h('p', { class: 'error', text: err.message }),
-        h('button', { type: 'button', text: 'Remove', onclick: () => box.remove() }));
+        h('div', {}, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: () => box.remove() })));
     }
   };
   show(null);
 }
 
 // ---------------------------------------------------------------------------
-// Settings: bank connections and interest-rate permission
+// Banks & sync: bank connections and interest-rate permission
 
 async function loadStatus() {
+  cache.delete('/api/status');
   status = await api('/api/status');
-  const badge = $('env-badge');
   const isProd = status.environment === 'production';
-  badge.textContent = !status.plaidEnabled ? 'Bank files only' : isProd ? 'Real accounts' : 'Sandbox: test data';
-  badge.className = isProd ? 'badge production' : 'badge';
+  for (const badge of [$('env-badge'), $('env-badge-2')]) {
+    badge.textContent = !status.plaidEnabled ? 'Bank files only' : isProd ? 'Real accounts' : 'Sandbox · test data';
+    badge.className = isProd ? 'badge production' : 'badge';
+  }
   $('env-note').textContent = !status.plaidEnabled
     ? ''
     : !isProd
@@ -843,57 +1411,67 @@ async function loadStatus() {
 
 async function renderSettings() {
   await loadStatus();
-  const syncedText = (c) => `${c.account_count} accounts · last synced ${c.last_synced_at ? new Date(`${c.last_synced_at}Z`).toLocaleString() : 'never'}`;
+  const syncedText = (c) => `${c.account_count} accounts · synced ${c.last_synced_at ? new Date(`${c.last_synced_at}Z`).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}`;
   $('plaid-off').hidden = status.plaidEnabled;
   $('link-btn').hidden = !status.plaidEnabled;
   $('sync-btn').hidden = !status.plaidEnabled && !status.connections.length;
   $('apr-section').hidden = !status.connections.length;
-  if (!status.connections.length) {
-    $('connections').replaceChildren(...(status.plaidEnabled ? [h('li', { class: 'muted', text: 'No banks linked yet. Click "Add account".' })] : []));
+  if (!status.connections.length && !status.plaidEnabled) {
+    $('connections').replaceChildren(h('li', { class: 'empty' },
+      h('strong', { text: 'No banks linked.' }),
+      h('span', { text: 'Add transactions from files your bank lets you download.' }),
+      h('button', { type: 'button', class: 'primary', onclick: () => go('import') }, icon('file'), 'Import bank files')));
+  } else if (!status.connections.length) {
+    $('connections').replaceChildren(h('li', { class: 'empty' },
+      h('strong', { text: 'No banks linked yet.' }),
+      h('span', { text: 'Add your first account to see balances, spending and interest here.' }),
+      h('button', { type: 'button', class: 'primary', onclick: () => openLink() }, icon('plus'), 'Add account')));
   } else {
     $('connections').replaceChildren(...status.connections.map((c) => {
-      const right = h('div');
+      const right = h('div', { class: 'conn-right' });
       if (c.status !== 'active') {
-        right.append(h('span', { class: `status-${c.status}`, text: c.status === 'needs_reauth' ? 'Needs login ' : `Error: ${c.last_error_code || c.last_error_message} ` }));
-        if (c.status === 'needs_reauth') right.append(h('button', { type: 'button', text: 'Reconnect', onclick: () => openLink(c.id) }));
+        right.append(h('span', { class: 'status-pill bad', text: c.status === 'needs_reauth' ? 'Needs login' : `Error: ${c.last_error_code || c.last_error_message}` }));
+        if (c.status === 'needs_reauth') right.append(h('button', { type: 'button', class: 'small', text: 'Reconnect', onclick: () => openLink(c.id) }));
       } else {
-        right.append(h('span', { class: 'pos', text: 'Working' }));
+        right.append(h('span', { class: 'status-pill', text: 'Working' }));
       }
-      return h('li', {}, h('div', {}, h('strong', { text: c.institution_name || 'Unknown bank' }), h('div', { class: 'muted', text: syncedText(c) })), right);
+      return h('li', {}, h('div', {}, h('strong', { text: c.institution_name || 'Unknown bank' }), h('div', { class: 'muted', style: 'font-size:13px', text: syncedText(c) })), right);
     }));
   }
   $('sync-btn').disabled = status.connections.length === 0;
 
-  $('apr-connections').replaceChildren(...status.connections.map((c) => {
-    const right = h('div');
-    if (c.liabilities_status === 'ok') right.append(h('span', { class: 'pos', text: 'On' }));
-    else if (c.liabilities_status === 'unavailable' || c.liabilities_status === 'not_enabled') right.append(h('span', { class: 'muted', text: 'Not available' }));
+  $('apr-connections').replaceChildren(...(status.connections.length ? status.connections.map((c) => {
+    const right = h('div', { class: 'conn-right' });
+    if (c.liabilities_status === 'ok') right.append(h('span', { class: 'status-pill', text: 'On' }));
+    else if (c.liabilities_status === 'unavailable' || c.liabilities_status === 'not_enabled') right.append(h('span', { class: 'status-pill off', text: 'Not available' }));
     else {
-      right.append(h('button', { type: 'button', class: 'primary', text: 'Turn on interest rates',
+      right.append(h('button', { type: 'button', class: 'primary small', text: 'Turn on interest rates',
         onclick: () => openLink(c.id, { addProducts: ['liabilities'] }) }));
     }
     return h('li', {}, h('div', {}, h('strong', { text: c.institution_name || 'Unknown bank' }),
-      h('div', { class: 'muted', text: c.liabilities_status_text || 'Not checked yet. It is checked on the next sync.' })), right);
-  }));
+      h('div', { class: 'muted', style: 'font-size:13px', text: c.liabilities_status_text || 'Not checked yet. It is checked on the next sync.' })), right);
+  }) : [h('li', { class: 'muted', text: 'Link a bank first.' })]));
 }
 
-$('sync-btn').onclick = async () => {
-  $('sync-btn').disabled = true;
-  showMessage('Syncing…');
-  try {
-    const { results } = await api('/api/sync', {});
-    const failed = results.filter((r) => !r.ok);
-    const added = results.reduce((n, r) => n + (r.added || 0), 0);
-    showMessage(failed.length
-      ? `${failed.length} connection(s) had a problem; see the list above.`
-      : `Synced. ${added} new transactions.`, failed.length > 0);
-  } catch (err) {
-    showMessage(err.message, true);
-  } finally {
-    await loadMeta();
-    route();
-  }
-};
+async function syncNow(button) {
+  const run = async () => {
+    try {
+      const { results } = await api('/api/sync', {});
+      const failed = results.filter((r) => !r.ok);
+      const added = results.reduce((n, r) => n + (r.added || 0), 0);
+      showMessage(failed.length
+        ? `${failed.length} connection(s) had a problem; see Banks & sync.`
+        : `Synced. ${added} new transaction${added === 1 ? '' : 's'}.`, failed.length > 0);
+    } catch (err) {
+      showMessage(err.message, true);
+    } finally {
+      await loadMeta();
+      route();
+    }
+  };
+  return button ? busy(button, run) : run();
+}
+$('sync-btn').onclick = (e) => syncNow(e.currentTarget);
 $('link-btn').onclick = () => openLink();
 
 // Opens Plaid Link. With connectionId it repairs that connection (or, with
@@ -902,13 +1480,15 @@ async function openLink(connectionId, { addProducts } = {}) {
   const repairing = connectionId != null;
   if (!repairing && status.environment === 'production') {
     const linked = status.connections.map((c) => c.institution_name).filter(Boolean);
-    const ok = confirm(
-      (status.connectionLimit
-        ? `This links a REAL bank login and uses 1 of your ${status.connectionLimit} lifetime Plaid connections (${status.productionConnectionsUsed} used so far).\n\n`
-        : 'This links a REAL bank login. Depending on your Plaid plan, each linked bank may count toward a limit or a fee.\n\n') +
-      (linked.length ? `Already linked: ${linked.join(', ')}.\n\n` : '') +
-      'Tip: one login can include several accounts (e.g. checking and a credit card at the same bank). Continue?'
-    );
+    const ok = await ask({
+      title: 'Link a real bank login?',
+      text: (status.connectionLimit
+        ? `This uses 1 of your ${status.connectionLimit} lifetime Plaid connections (${status.productionConnectionsUsed} used so far). `
+        : 'Depending on your Plaid plan, each linked bank may count toward a limit or a fee. ') +
+        (linked.length ? `Already linked: ${linked.join(', ')}. ` : '') +
+        'One login can include several accounts, like checking and a credit card at the same bank.',
+      ok: 'Continue to Plaid',
+    });
     if (!ok) return;
   }
 
@@ -954,7 +1534,7 @@ async function startLink(linkToken, connectionId, receivedRedirectUri) {
         const s = result.sync;
         const apr = s.liabilities?.status === 'ok' ? ' Interest rates are on.' : '';
         showMessage(s.ok
-          ? `Done: ${s.accounts} accounts, ${s.added} new transactions.${apr} Older history can take a few minutes to arrive; it syncs again automatically.`
+          ? `Linked: ${s.accounts} accounts, ${s.added} new transactions.${apr} Older history can take a few minutes; it syncs again on its own.`
           : `Linked, but the sync failed: ${s.error}`, !s.ok);
       } catch (err) {
         showMessage(err.message, true);
@@ -967,29 +1547,159 @@ async function startLink(linkToken, connectionId, receivedRedirectUri) {
     },
     onExit: (err) => {
       localStorage.removeItem('plaidLink');
-      showMessage(err ? `Plaid closed: ${err.display_message || err.error_message || err.error_code}` : '', Boolean(err));
+      if (err) showMessage(`Plaid closed: ${err.display_message || err.error_message || err.error_code}`, true);
     },
   });
   handler.open();
 }
 
 // ---------------------------------------------------------------------------
+// Jump-to palette (⌘K / Ctrl+K, or "/")
+
+const palette = $('palette');
+let paletteItems = [];
+let paletteIndex = 0;
+
+function paletteSource() {
+  const items = [];
+  const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
+  for (const [view, title] of Object.entries(VIEW_TITLES)) {
+    add('Go to', title, { overview: 'overview', reports: 'reports', interest: 'interest', cards: 'cards', loans: 'loans', import: 'import', settings: 'settings' }[view],
+      () => go(view), { warm: view === 'overview' ? overviewUrl('all', today().slice(0, 7)) : null });
+  }
+  const month = parseHash().view === 'overview' ? (parseHash().params.get('month') || today().slice(0, 7)) : today().slice(0, 7);
+  for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`, month) });
+  for (const a of meta.accounts) {
+    add('Accounts', a.display_name, a.is_card ? 'cards' : 'settings', () => go('overview', { scope: `acct:${a.id}` }),
+      { hint: a.institution, keywords: `${a.name} ${a.mask ?? ''}`, warm: overviewUrl(`acct:${a.id}`, month) });
+  }
+  for (let i = 0; i < 12; i++) {
+    const m = shiftMonth(today().slice(0, 7), -i);
+    add('Months', monthLabel(m, true), 'calendar', () => go('overview', { month: m }), { hint: i === 0 ? 'This month' : null, warm: overviewUrl('all', m) });
+  }
+  const report = (label, params) => add('Reports', label, 'reports', () => go('reports', params), { warm: reportUrl(new URLSearchParams(params)) });
+  report('Spending last month', { range: 'last_month', type: 'spending' });
+  report('Spending this year', { range: 'ytd', type: 'spending' });
+  report('Last 12 months', { range: 'last_12m' });
+  report('Every interest charge and fee', { range: 'last_12m', type: 'interest_fees' });
+  report('Income this year', { range: 'ytd', type: 'income' });
+  add('Actions', 'Sync now', 'sync', () => syncNow());
+  if (status?.plaidEnabled) add('Actions', 'Add a bank account', 'plus', () => { go('settings'); setTimeout(() => openLink(), 50); });
+  add('Actions', 'Add a loan or gift', 'loans', () => { go('loans'); setTimeout(() => { $('me-form-wrap').open = true; }, 50); });
+  add('Actions', 'Customize the overview', 'edit', () => { go('overview'); setTimeout(() => setEditing(true), 50); });
+  add('Actions', 'Light theme', 'sun', () => setTheme('light'));
+  add('Actions', 'Dark theme', 'moon', () => setTheme('dark'));
+  add('Actions', 'Match device theme', 'system', () => setTheme('system'));
+  return items;
+}
+
+function renderPalette() {
+  const q = $('palette-q').value.trim().toLowerCase();
+  const words = q.split(/\s+/).filter(Boolean);
+  const all = paletteSource();
+  paletteItems = all.filter((it) => {
+    const hay = `${it.label} ${it.group} ${it.hint ?? ''} ${it.keywords ?? ''}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+  if (!q) paletteItems = paletteItems.filter((it) => it.group !== 'Months' || it.hint).slice(0, 30);
+  paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
+  const list = $('palette-list');
+  const out = [];
+  let group = null;
+  paletteItems.forEach((it, i) => {
+    if (it.group !== group) {
+      group = it.group;
+      out.push(h('li', { class: 'group', role: 'presentation', text: group }));
+    }
+    const li = h('li', { role: 'option', id: `pal-${i}`, 'aria-selected': String(i === paletteIndex) },
+      icon(it.icon), h('span', { text: it.label }), it.hint ? h('small', { text: it.hint }) : null);
+    li.onclick = () => runPalette(i);
+    li.onpointermove = () => { if (paletteIndex !== i) { paletteIndex = i; highlight(); } };
+    out.push(li);
+  });
+  if (!paletteItems.length) out.push(h('li', { class: 'none', text: `Nothing matches "${q}".` }));
+  list.replaceChildren(...out);
+  highlight();
+}
+
+function highlight() {
+  for (const li of $('palette-list').querySelectorAll('[role=option]')) li.setAttribute('aria-selected', String(li.id === `pal-${paletteIndex}`));
+  const active = $(`pal-${paletteIndex}`);
+  $('palette-q').setAttribute('aria-activedescendant', active ? active.id : '');
+  active?.scrollIntoView({ block: 'nearest' });
+  // Start loading what you're about to open.
+  const warm = paletteItems[paletteIndex]?.warm;
+  if (warm) prefetch(warm);
+}
+
+function runPalette(i) {
+  const it = paletteItems[i];
+  if (!it) return;
+  palette.close();
+  it.run();
+}
+
+function openPalette() {
+  if (palette.open) return;
+  $('palette-q').value = '';
+  paletteIndex = 0;
+  renderPalette();
+  palette.showModal();
+  $('palette-q').focus();
+}
+
+$('palette-q').oninput = () => { paletteIndex = 0; renderPalette(); };
+$('palette-q').onkeydown = (e) => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); paletteIndex = Math.min(paletteItems.length - 1, paletteIndex + 1); highlight(); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); paletteIndex = Math.max(0, paletteIndex - 1); highlight(); }
+  if (e.key === 'Enter') { e.preventDefault(); runPalette(paletteIndex); }
+};
+palette.addEventListener('click', (e) => { if (e.target === palette) palette.close(); });
+for (const b of document.querySelectorAll('[data-open-palette]')) b.onclick = openPalette;
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+for (const k of document.querySelectorAll('[data-kbd]')) k.textContent = isMac ? '⌘K' : 'Ctrl K';
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if (palette.open) palette.close();
+    else openPalette();
+    return;
+  }
+  const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName);
+  if (typing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]')) return;
+  if (e.key === '/') { e.preventDefault(); openPalette(); }
+  if (e.key === 'Escape' && editing) setEditing(false);
+  // On the overview, [ and ] step through months.
+  if (currentView === 'overview' && (e.key === '[' || e.key === ']')) {
+    const btn = e.key === '[' ? $('ov-prev') : $('ov-next');
+    if (!btn.disabled) btn.click();
+  }
+});
+
+// Hovering a menu item starts loading that page.
+for (const a of document.querySelectorAll('a[data-view]')) {
+  a.addEventListener('pointerenter', () => {
+    if (a.dataset.view === 'overview') prefetch(overviewUrl('all', today().slice(0, 7)));
+    if (a.dataset.view === 'reports') prefetch(reportUrl(new URLSearchParams()));
+  });
+}
+for (const a of $('more-sheet').querySelectorAll('a')) a.addEventListener('click', () => $('more-sheet').hidePopover());
+
+// ---------------------------------------------------------------------------
 // Start
 
 // Opened from another device: show a sign-out button.
 fetch('/api/session').then((r) => r.json()).then(({ remote }) => {
-  const btn = $('signout-btn');
-  btn.hidden = !remote;
-  btn.onclick = async () => {
-    await fetch('/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    location.replace('/login.html');
-  };
+  for (const btn of [$('signout-btn'), $('signout-btn-2')]) {
+    btn.hidden = !remote;
+    btn.onclick = async () => {
+      await fetch('/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      location.replace('/login.html');
+    };
+  }
 }).catch(() => {});
 
-window.addEventListener('hashchange', () => {
-  showMessage('');
-  route();
-});
+window.addEventListener('hashchange', () => route());
 let resizeTimer;
 let lastWidth = window.innerWidth;
 window.addEventListener('resize', () => {
@@ -997,13 +1707,13 @@ window.addEventListener('resize', () => {
   lastWidth = window.innerWidth;
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    if (['overview', 'reports', 'interest'].includes(parseHash().view)) route();
+    if (['overview', 'reports', 'interest'].includes(parseHash().view) && !editing) route();
   }, 300);
 });
 
 (async () => {
   try {
-    await Promise.all([loadStatus(), loadMeta()]);
+    await Promise.all([loadStatus(), loadMeta(), loadLayout()]);
     // Returning from a bank's own login page (OAuth redirect, only used when
     // PLAID_REDIRECT_URI is set): resume the Link session we started.
     const saved = JSON.parse(localStorage.getItem('plaidLink') || 'null');

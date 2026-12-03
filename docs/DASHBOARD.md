@@ -5,6 +5,13 @@ phone or laptop at your own https address (see [HOSTING.md](HOSTING.md)).
 Every view has its own link, so you can bookmark one or add it to your
 phone's home screen.
 
+## Try it with made-up data
+
+`npm run demo` starts the dashboard at http://localhost:3300 with fake
+accounts and transactions in memory. It never calls Plaid and never touches
+your real database; stop it and the data is gone. Handy for trying the design
+or taking screenshots.
+
 ## The pages
 
 **Overview.** The big picture for this month, for everything or for just
@@ -24,7 +31,23 @@ of buttons or the "Show" menu). It shows:
   interest this month and over 12 months. Tap a card to focus on it.
 - Recent transactions.
 
-Use ‹ › at the top to look at an earlier month.
+Use ‹ › at the top (or the `[` and `]` keys) to look at an earlier month.
+Charts and totals glide to the new numbers, so you can see what changed.
+
+**Customize the overview.** Click **Customize** (the pencil on a phone). Drag
+a panel by its handle to move it (or focus the handle and use the arrow
+keys), pick its width (⅓, ½, ⅔ or full), or hide it with the eye button.
+Hidden panels, plus extra ones like **Upcoming payments** and **Loans &
+gifts**, wait under "Add back". The layout is saved on the Mac, so your phone
+and laptop share it. **Reset** puts everything back.
+
+**Jump anywhere.** Press ⌘K (Ctrl K on Windows) or `/`, or tap the search
+icon on a phone, then type a card, group, month, report or action ("travel",
+"october", "interest", "sync") and press Enter. Pages you are about to open
+start loading as you hover or highlight them, so switching feels instant.
+
+**Theme.** Light, dark or match your device, at the bottom of the sidebar (or
+under More on a phone).
 
 **Reports.** The digging-in page. Choose dates (this month, last month, last
 30 or 90 days, this year, last year, last 12 months, all time, or your own
@@ -51,7 +74,7 @@ is not.
 **Import.** Add transactions from files you download from your bank, and
 add accounts for banks you have not linked ([IMPORT.md](IMPORT.md)).
 
-**Settings.** Bank connections, Sync now, Add account, and the switch for
+**Banks & sync** (was Settings). Bank connections, Sync now, Add account, and the switch for
 interest rates.
 
 ## Interest rates (APR), minimum payment and due date
@@ -61,7 +84,7 @@ transactions. The APR, last statement, minimum payment and due date come from
 the bank through Plaid's "Liabilities" data, which needs your OK once per
 bank login:
 
-1. Open **Settings** and click **Turn on interest rates** next to the bank.
+1. Open **Banks & sync** and click **Turn on interest rates** next to the bank.
 2. Plaid opens. Approve sharing the extra information (log in to the bank if
    it asks).
 3. Done. It does **not** count as a new Plaid connection; it updates the

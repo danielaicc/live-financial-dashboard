@@ -2,21 +2,35 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sign in · Finance Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Sign in · Finances</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <main class="login">
-    <section>
-      <h1>Finance Dashboard</h1>
-      <p class="muted">Enter your dashboard password to continue.</p>
+  <main class="login-page">
+    <div class="login-card">
+      <span class="brand-mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-4M10 19V10M15 19v-6M20 19V5"/></svg></span>
+      <div>
+        <h1>Welcome back</h1>
+        <p class="muted">Enter your dashboard password to continue.</p>
+      </div>
       <form id="login-form">
-        <input id="password" type="password" autocomplete="current-password" placeholder="Password" required autofocus>
-        <button type="submit" class="primary">Sign in</button>
+        <label class="sr-only" for="password">Password</label>
+        <div class="pw">
+          <input id="password" type="password" autocomplete="current-password" placeholder="Password" required autofocus>
+          <button type="button" id="pw-toggle" aria-label="Show password" aria-pressed="false">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+        <button type="submit" class="primary" id="login-btn">Sign in</button>
+        <p id="login-error" class="login-error" role="alert" hidden></p>
       </form>
-      <p id="login-error" class="message error" hidden></p>
-    </section>
+      <p class="login-foot">You stay signed in on this device for 30 days.</p>
+    </div>
   </main>
   <script src="/login.js"></script>
 </body>

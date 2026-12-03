@@ -41,6 +41,7 @@ import {
 } from './services/reports.js';
 import * as manualEntries from './services/manualEntries.js';
 import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance } from './services/accounts.js';
+import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
 
 const MONEY_RE = /^\d+(\.\d{1,2})?$/;
@@ -270,6 +271,14 @@ export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, 
     res.json(interestReport(db, env, { from: req.query.from || undefined, to: req.query.to || undefined, accountIds }));
   });
 
+  app.get('/api/ui-settings/:key', (req, res) => {
+    res.json({ value: getUiSetting(db, req.params.key) });
+  });
+
+  app.post('/api/ui-settings/:key', (req, res) => {
+    res.json({ value: setUiSetting(db, req.params.key, req.body?.value ?? null) });
+  });
+
   app.get('/api/meta', (req, res) => {
     res.json({
       accounts: accountsDetailed(db, env),
@@ -376,7 +385,8 @@ export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, 
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
     if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big. Download a shorter date range.' });
-    if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError) {
+    if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
+      || err instanceof UiSettingsError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {

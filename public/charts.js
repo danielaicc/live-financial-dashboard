@@ -1,7 +1,10 @@
-// Small SVG charts with no outside libraries. Colors come from CSS classes
-// so they follow light and dark mode.
+// Small SVG/HTML charts with no outside libraries. Colors come from CSS classes
+// so they follow light and dark mode. When a chart is drawn again in the same
+// place (a new month, a different card), bars morph from where they were
+// instead of being replaced, so you can see what changed.
 (function () {
   const NS = 'http://www.w3.org/2000/svg';
+  const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const el = (name, attrs = {}, text) => {
     const e = document.createElementNS(NS, name);
     for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
@@ -13,86 +16,153 @@
     const s = d >= 1e6 ? `${(d / 1e6).toFixed(1)}M` : d >= 1e3 ? `${(d / 1e3).toFixed(d >= 1e4 ? 0 : 1)}k` : d.toFixed(0);
     return `${cents < 0 ? '-' : ''}$${s}`;
   };
+  const full = (cents) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   const niceMax = (v) => {
     if (v <= 0) return 100;
     const p = 10 ** Math.floor(Math.log10(v));
     for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
     return 10 * p;
   };
+  const easeOut = (t) => 1 - (1 - t) ** 4;
+
+  // Remembered bar geometry per chart container, keyed by "label|series".
+  const memory = new WeakMap();
+
+  // One tooltip shared by every chart.
+  const tip = () => document.getElementById('chart-tip');
+  function showTip(evt, html) {
+    const t = tip();
+    if (!t) return;
+    t.innerHTML = html;
+    t.hidden = false;
+    const r = t.getBoundingClientRect();
+    let x = evt.clientX + 14;
+    let y = evt.clientY - r.height - 10;
+    if (x + r.width > window.innerWidth - 8) x = evt.clientX - r.width - 14;
+    if (y < 8) y = evt.clientY + 18;
+    t.style.left = `${x}px`;
+    t.style.top = `${y}px`;
+  }
+  const hideTip = () => { const t = tip(); if (t) t.hidden = true; };
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
   /**
    * Bars per label. `series`: [{ name, values, className, stack }]. Series
    * with the same `stack` key stack on top of each other; different keys sit
-   * side by side. `onClick(index)` makes each label tappable.
+   * side by side. `onClick(index)` makes each column tappable. `selected` is
+   * the index to highlight (e.g. the month you're looking at).
    */
-  function bars(container, { labels, series, onClick, height = 220, format = compact }) {
-    container.replaceChildren();
-    if (!labels.length) {
-      container.textContent = 'No data for this selection.';
-      container.className = 'chart muted';
+  function bars(container, { labels, series, onClick, height = 220, format = compact, selected, ariaLabel = 'Bar chart' }) {
+    hideTip();
+    if (!labels.length || !series.length) {
+      container.replaceChildren(Object.assign(document.createElement('p'), { className: 'chart-empty', textContent: 'No data for this selection yet.' }));
+      memory.delete(container);
       return;
     }
-    container.className = 'chart';
-    const W = Math.max(320, container.clientWidth || 640);
+    const W = Math.max(300, container.clientWidth || 640);
     const H = height;
-    const pad = { l: 48, r: 8, t: 10, b: 26 };
+    const pad = { l: 44, r: 4, t: 8, b: 26 };
     const stacks = [...new Set(series.map((s) => s.stack ?? s.name))];
     const totals = labels.map((_, i) => stacks.map((k) =>
       series.filter((s) => (s.stack ?? s.name) === k).reduce((sum, s) => sum + Math.max(0, s.values[i] || 0), 0)));
     const max = niceMax(Math.max(...totals.flat(), 1));
-    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', height: H, role: 'img' });
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', height: H, role: 'group', 'aria-label': ariaLabel });
     const y = (v) => pad.t + (H - pad.t - pad.b) * (1 - v / max);
 
     for (let g = 0; g <= 4; g++) {
       const v = (max / 4) * g;
-      svg.append(el('line', { x1: pad.l, x2: W - pad.r, y1: y(v), y2: y(v), class: 'grid' }));
-      svg.append(el('text', { x: pad.l - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'axis' }, format(v)));
+      svg.append(el('line', { x1: pad.l, x2: W - pad.r, y1: y(v), y2: y(v), class: g === 0 ? 'grid zero' : 'grid' }));
+      svg.append(el('text', { x: pad.l - 8, y: y(v) + 4, 'text-anchor': 'end', class: 'axis' }, format(v)));
     }
     const slot = (W - pad.l - pad.r) / labels.length;
-    const barW = Math.max(3, Math.min(28, (slot * 0.8) / stacks.length));
-    const every = Math.max(1, Math.ceil(labels.length / Math.max(1, Math.floor((W - pad.l) / 46))));
+    const barW = Math.max(3, Math.min(22, (slot * 0.72) / stacks.length));
+    const gap = stacks.length > 1 ? 2 : 0;
+    const every = Math.max(1, Math.ceil(labels.length / Math.max(1, Math.floor((W - pad.l) / 44))));
+    const prev = memory.get(container) ?? new Map();
+    const next = new Map();
+    const tweens = [];
+
     labels.forEach((label, i) => {
-      const x0 = pad.l + slot * i + (slot - barW * stacks.length) / 2;
-      const group = el('g', { class: onClick ? 'clickable' : '' });
+      const x0 = pad.l + slot * i + (slot - (barW + gap) * stacks.length + gap) / 2;
+      const col = el('g', { class: `col${i === selected ? ' selected' : ''}` });
+      col.append(el('rect', { x: pad.l + slot * i + 1, y: pad.t, width: slot - 2, height: H - pad.t - pad.b, rx: 6, class: 'col-bg' }));
+      const lines = [];
       stacks.forEach((k, si) => {
         let base = 0;
         for (const s of series.filter((x) => (x.stack ?? x.name) === k)) {
           const v = Math.max(0, s.values[i] || 0);
-          if (!v) continue;
-          const r = el('rect', {
-            x: x0 + si * barW, y: y(base + v), width: Math.max(1, barW - 1), height: Math.max(0.5, y(base) - y(base + v)),
-            class: `bar ${s.className || ''}`, rx: 2,
-          });
-          r.append(el('title', {}, `${label} · ${s.name}: ${format(s.values[i])}`));
-          group.append(r);
+          lines.push([s, s.values[i] || 0]);
+          const top = y(base + v);
+          const h = Math.max(0, y(base) - top);
+          const key = `${label}|${s.name}`;
+          const from = prev.get(key) ?? { y: y(0), h: 0 };
+          const r = el('rect', { x: x0 + si * (barW + gap), y: from.y, width: barW, height: from.h, class: `bar ${s.className || ''}`, rx: Math.min(4, barW / 3) });
+          col.append(r);
+          next.set(key, { y: top, h });
+          tweens.push({ r, from, to: { y: top, h } });
           base += v;
         }
       });
-      if (i % every === 0) {
-        group.append(el('text', { x: pad.l + slot * i + slot / 2, y: H - 8, 'text-anchor': 'middle', class: 'axis' }, label));
+      if (i % every === 0 || i === selected) {
+        col.append(el('text', { x: pad.l + slot * i + slot / 2, y: H - 7, 'text-anchor': 'middle', class: `axis${i === selected ? ' current' : ''}` }, label));
       }
+      const summary = lines.filter(([, v]) => v).map(([s, v]) => `${s.name} ${full(v)}`).join(', ') || 'nothing';
+      col.setAttribute('aria-label', `${label}: ${summary}`);
+      const tipHtml = `<strong>${esc(label)}</strong>${lines.map(([s, v]) =>
+        `<div><span><i class="sw ${s.className || ''}"></i>${esc(s.name)}</span><span>${full(v)}</span></div>`).join('')}`;
+      col.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') showTip(e, tipHtml); });
+      col.addEventListener('pointerleave', hideTip);
       if (onClick) {
-        const hit = el('rect', { x: pad.l + slot * i, y: pad.t, width: slot, height: H - pad.t - pad.b, class: 'hit' });
-        hit.append(el('title', {}, `${label}: open report`));
-        hit.addEventListener('click', () => onClick(i));
-        group.append(hit);
+        col.setAttribute('tabindex', '0');
+        col.setAttribute('role', 'button');
+        col.addEventListener('click', () => { hideTip(); onClick(i); });
+        col.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(i); }
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const cols = [...svg.querySelectorAll('.col')];
+            cols[(i + (e.key === 'ArrowRight' ? 1 : cols.length - 1)) % cols.length]?.focus();
+          }
+        });
+      } else {
+        col.setAttribute('role', 'img');
       }
-      svg.append(group);
+      svg.append(col);
     });
-    container.append(svg);
+    container.replaceChildren(svg);
+    memory.set(container, next);
+
+    const finish = () => tweens.forEach(({ r, to }) => { r.setAttribute('y', to.y); r.setAttribute('height', to.h); });
+    if (reduceMotion()) return finish();
+    const start = performance.now();
+    const duration = prev.size ? 520 : 640;
+    const frame = (now) => {
+      const t = Math.min(1, (now - start) / duration);
+      const k = easeOut(t);
+      for (const { r, from, to } of tweens) {
+        r.setAttribute('y', from.y + (to.y - from.y) * k);
+        r.setAttribute('height', Math.max(0, from.h + (to.h - from.h) * k));
+      }
+      if (t < 1) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
   }
 
-  /** Horizontal bars as HTML rows: [{ label, value, compare, onClick, note }]. */
+  /** Horizontal bars as HTML rows: [{ label, value, compare, onClick, note, tone }]. */
   function hbars(container, rows, { format = compact, compareLabel = 'last month' } = {}) {
+    const prev = memory.get(container) ?? new Map();
+    const next = new Map();
     container.replaceChildren();
     if (!rows.length) {
       const p = document.createElement('p');
-      p.className = 'muted';
-      p.textContent = 'Nothing here for this selection.';
+      p.className = 'bars-empty';
+      p.textContent = 'Nothing here for this selection yet.';
       container.append(p);
+      memory.delete(container);
       return;
     }
     const max = Math.max(...rows.map((r) => Math.max(r.value, r.compare ?? 0)), 1);
+    const fills = [];
     for (const r of rows) {
       const row = document.createElement(r.onClick ? 'button' : 'div');
       row.className = 'hbar';
@@ -110,8 +180,11 @@
       const track = document.createElement('div');
       track.className = 'hbar-track';
       const fill = document.createElement('div');
-      fill.className = 'hbar-fill';
-      fill.style.width = `${Math.max(0, (r.value / max) * 100)}%`;
+      fill.className = `hbar-fill${r.tone ? ` ${r.tone}` : ''}`;
+      const target = Math.max(0, r.value / max);
+      fill.style.transform = `scaleX(${prev.get(r.label) ?? 0})`;
+      next.set(r.label, target);
+      fills.push([fill, target]);
       track.append(fill);
       if (r.compare != null) {
         const mark = document.createElement('div');
@@ -121,15 +194,21 @@
         track.append(mark);
       }
       row.append(head, track);
+      row.setAttribute('aria-label', `${r.label}: ${format(r.value)}${r.compare != null ? `, ${compareLabel} ${format(r.compare)}` : ''}`);
       if (r.note) {
         const n = document.createElement('div');
-        n.className = 'muted hbar-note';
+        n.className = 'hbar-note';
         n.textContent = r.note;
         row.append(n);
       }
       container.append(row);
     }
+    memory.set(container, next);
+    // Next frame: let the fills grow (or shrink) to their new size.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      for (const [fill, target] of fills) fill.style.transform = `scaleX(${target})`;
+    }));
   }
 
-  window.Charts = { bars, hbars, compact };
+  window.Charts = { bars, hbars, compact, hideTip };
 })();

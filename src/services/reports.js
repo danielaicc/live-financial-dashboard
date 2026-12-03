@@ -538,10 +538,10 @@ export function insights(o) {
     out.push({ level: 'info', text: `Biggest category this month: ${top.label}, ${dollars(top.spending_cents)}.` });
   }
   if (o.connections.some((c) => c.status !== 'active')) {
-    out.push({ level: 'warning', text: 'A bank connection needs a fresh login. Open Settings to reconnect it.' });
+    out.push({ level: 'warning', text: 'A bank connection needs a fresh login. Open Banks & sync to reconnect it.' });
   }
   if (o.cards.length && o.connections.some((c) => c.liabilities_status === 'consent_required')) {
-    out.push({ level: 'info', text: 'Turn on interest rates in Settings to see each card\'s APR, minimum payment and due date.' });
+    out.push({ level: 'info', text: 'Turn on interest rates in Banks & sync to see each card\'s APR, minimum payment and due date.' });
   }
   return out;
 }
