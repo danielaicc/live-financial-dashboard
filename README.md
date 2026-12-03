@@ -25,27 +25,29 @@ keys; nobody else ever sees your data.
 
 ## What it looks like
 
-All screens below use made-up sample data.
+**[Try the live demo](https://danielaicc.github.io/live-financial-dashboard/)** in your browser. It is filled with
+made-up data, nothing to install, and nothing you change is saved.
 
-**Overview:** net worth, cash, card balances, this month against last, and the last 12 months.
+[![A tour of the dashboard: overview, reports, interest and fees, cards, import and settings](docs/screenshots/tour.gif)](https://danielaicc.github.io/live-financial-dashboard/)
 
-![Overview](docs/screenshots/overview.png)
+<details>
+<summary><b>See each screen</b> (click a picture to enlarge)</summary>
+<br>
 
-**Reports:** any dates, filtered by account, category, merchant or amount, with a CSV download.
+| | | |
+| :---: | :---: | :---: |
+| [<img src="docs/screenshots/overview.png" width="260" alt="Overview">](docs/screenshots/overview.png) | [<img src="docs/screenshots/reports.png" width="260" alt="Reports">](docs/screenshots/reports.png) | [<img src="docs/screenshots/interest.png" width="260" alt="Interest and fees">](docs/screenshots/interest.png) |
+| **Overview:** net worth, cash, card balances, this month against last | **Reports:** any dates, filtered by account, category, merchant or amount, with a CSV download | **Interest & fees:** what each card costs you, month by month |
+| [<img src="docs/screenshots/cards.png" width="260" alt="Cards and groups">](docs/screenshots/cards.png) | [<img src="docs/screenshots/import.png" width="260" alt="Import">](docs/screenshots/import.png) | [<img src="docs/screenshots/settings.png" width="260" alt="Settings">](docs/screenshots/settings.png) |
+| **Cards & groups:** your own short names and groups of accounts | **Import:** drop in bank files and preview them before anything is saved | **Settings:** bank connections and card interest rates |
 
-![Reports](docs/screenshots/reports.png)
+It also fits a phone:
 
-**Interest & fees:** what each card is costing you, month by month.
+<img src="docs/screenshots/phone.png" alt="Overview on a phone" width="240">
 
-![Interest and fees](docs/screenshots/interest.png)
+</details>
 
-**Import:** drop in files from your bank and preview them before anything is saved.
-
-![Import](docs/screenshots/import.png)
-
-**On your phone:**
-
-<img src="docs/screenshots/phone.png" alt="Overview on a phone" width="320">
+All pictures use made-up sample data.
 
 ## Quick start
 
@@ -180,6 +182,10 @@ when I say so. Do not expose the app to the internet unless I ask for it.
 - `src/services/reports.js` holds the dashboard's numbers.
 - `src/mcp/` is the MCP server.
 - `src/db/migrations/` holds numbered SQL files applied once each at startup.
+- `demo/` builds the live demo: the same front end and routes running in the
+  browser on made-up data (`npm run demo:build`, output in `demo/dist`). After
+  changing how a screen looks, run `npm run screenshots` to retake the README
+  pictures (needs Playwright, and ffmpeg for the animated tour).
 
 ## Contributing
 

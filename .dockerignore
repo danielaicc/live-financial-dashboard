@@ -9,3 +9,4 @@ logs
 *.db-shm
 test
 docs
+demo
