@@ -38,8 +38,8 @@ made-up data, nothing to install, and nothing you change is saved.
 | :---: | :---: | :---: |
 | [<img src="docs/screenshots/overview.png" width="260" alt="Overview">](docs/screenshots/overview.png) | [<img src="docs/screenshots/reports.png" width="260" alt="Reports">](docs/screenshots/reports.png) | [<img src="docs/screenshots/interest.png" width="260" alt="Interest and fees">](docs/screenshots/interest.png) |
 | **Overview:** net worth, cash, card balances, this month against last | **Reports:** any dates, filtered by account, category, merchant or amount, with a CSV download | **Interest & fees:** what each card costs you, month by month |
-| [<img src="docs/screenshots/cards.png" width="260" alt="Cards and groups">](docs/screenshots/cards.png) | [<img src="docs/screenshots/import.png" width="260" alt="Import">](docs/screenshots/import.png) | [<img src="docs/screenshots/settings.png" width="260" alt="Settings">](docs/screenshots/settings.png) |
-| **Cards & groups:** your own short names and groups of accounts | **Import:** drop in bank files and preview them before anything is saved | **Settings:** bank connections and card interest rates |
+| [<img src="docs/screenshots/cards.png" width="260" alt="Cards and groups">](docs/screenshots/cards.png) | [<img src="docs/screenshots/import.png" width="260" alt="Import">](docs/screenshots/import.png) | [<img src="docs/screenshots/settings.png" width="260" alt="Banks and sync">](docs/screenshots/settings.png) |
+| **Cards & groups:** your own short names and groups of accounts | **Import:** drop in bank files and preview them before anything is saved | **Banks & sync:** bank connections and card interest rates |
 
 It also fits a phone:
 
@@ -109,7 +109,7 @@ Repository: https://github.com/danielaicc/live-financial-dashboard
    have me enter them into ./setup.sh or the .env file myself.
 6. Start the app (docker compose up -d --build, or npm install && npm start),
    confirm http://localhost:3000 opens, and show me where to link a bank in
-   Settings or import a file on the Import page.
+   Banks & sync or import a file on the Import page.
 7. Ask whether I want it to keep running in the background and whether I want
    to open it from my phone. If so, follow docs/HOSTING.md and explain the
    options before changing anything.
@@ -126,7 +126,7 @@ when I say so. Do not expose the app to the internet unless I ask for it.
    accounts", and drop in a file downloaded from your bank.
    Details: [docs/IMPORT.md](docs/IMPORT.md).
 2. **With Plaid keys:** the app starts in **Sandbox**, with Plaid's fake test
-   banks, so you can try everything safely. Open **Settings → Add account**,
+   banks, so you can try everything safely. Open **Banks & sync → Add account**,
    pick any bank and log in with `user_good` / `pass_good`. When you're
    ready for your real banks, see [docs/PLAID.md](docs/PLAID.md).
 

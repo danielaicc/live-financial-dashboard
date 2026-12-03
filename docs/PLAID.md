@@ -35,7 +35,7 @@ Sandbox uses Plaid's fake banks. It is free, unlimited, and never touches
 real accounts or any plan limit.
 
 1. Open the app. The badge at the top says **Sandbox: test data**.
-2. Go to **Settings → Add account**, pick any bank, and log in with
+2. Go to **Banks & sync → Add account**, pick any bank, and log in with
    username `user_good` and password `pass_good`.
 3. Test accounts and transactions appear within a minute.
 
@@ -52,7 +52,7 @@ real accounts or any plan limit.
 
 3. Restart. The badge now says **Real accounts**. Sandbox data stays in its
    own database file and does not appear here.
-4. **Settings → Add account**, find your bank, and log in.
+4. **Banks & sync → Add account**, find your bank, and log in.
 
 After that the app pulls new data every 6 hours (change with
 `SYNC_INTERVAL_HOURS`), and **Sync now** does it on demand. Plaid provides up
@@ -86,7 +86,7 @@ Tips:
 
 These come from Plaid's "Liabilities" data. New links ask for it up front. If
 it is not enabled for your Plaid account, turn on the Liabilities product in
-the Plaid dashboard; the app shows "Turn on interest rates" in Settings when
+the Plaid dashboard; the app shows "Turn on interest rates" in Banks & sync when
 a bank needs a one-time OK. Interest you were actually charged is always
 shown either way, because it comes from your transactions.
 

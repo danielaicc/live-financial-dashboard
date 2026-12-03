@@ -17,6 +17,9 @@
 import crypto from 'node:crypto';
 import { secretsEqual } from './mcp/auth.js';
 
+// What the sign-in page itself needs before anyone is signed in.
+const PUBLIC_FILES = ['/login.html', '/login.js', '/styles.css', '/theme.js', '/icon.svg', '/fonts/geist-latin.woff2'];
+
 export const SESSION_COOKIE = 'pfd_session';
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
 const MAX_FAILURES_PER_WINDOW = 10;
@@ -108,7 +111,7 @@ export function createWebLogin({ db, password, publicPort, always = false }) {
   /** Blocks everything on the public port unless signed in. */
   function guard(req, res, next) {
     if (!isRemote(req) || validSession(req)) return next();
-    if (['/login.html', '/login.js', '/styles.css'].includes(req.path)) return next();
+    if (PUBLIC_FILES.includes(req.path)) return next();
     if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'Please sign in.' });
     if (req.method === 'GET' || req.method === 'HEAD') return res.redirect(302, '/login.html');
     res.status(401).json({ error: 'Please sign in.' });

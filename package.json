@@ -20,7 +20,8 @@
     "service:uninstall": "node src/cli/service.js uninstall",
     "service:status": "node src/cli/service.js status",
     "demo:build": "node demo/build.mjs",
-    "screenshots": "node demo/screenshots.mjs"
+    "screenshots": "node demo/screenshots.mjs",
+    "demo": "node src/cli/demo.js"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",
