@@ -1,0 +1,28 @@
+# One-click setup for Render (https://render.com). See docs/CLOUD.md.
+# Used by the "Deploy to Render" button in the README.
+services:
+  - type: web
+    name: finance-dashboard
+    runtime: docker
+    # The smallest paid plan: a saved disk is not available on the free one.
+    plan: starter
+    healthCheckPath: /login.html
+    # New versions are installed when you choose (Manual Deploy), not by themselves.
+    autoDeployTrigger: "off"
+    disk:
+      name: finance-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: PORT
+        value: "10000"
+      # Your sign-in password. Render makes a long random one; find it under
+      # Environment in the Render dashboard.
+      - key: APP_PASSWORD
+        generateValue: true
+      # Optional: your own Plaid keys, to link banks. Leave both empty to use
+      # bank files only. You can add them later under Environment.
+      - key: PLAID_CLIENT_ID
+        sync: false
+      - key: PLAID_SECRET
+        sync: false

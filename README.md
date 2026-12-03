@@ -120,6 +120,19 @@ the data folder. Start in Plaid Sandbox mode and only switch to real banks
 when I say so. Do not expose the app to the internet unless I ask for it.
 ```
 
+## Or host it in the cloud
+
+No computer to leave running? A cloud host can run it for you, with an https
+address that works from any device and the password always on.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/danielaicc/live-financial-dashboard)
+
+That button sets everything up on Render in one click. Railway, Fly.io and
+any server that runs Docker work too. [docs/CLOUD.md](docs/CLOUD.md) has the
+steps, what it costs (a few dollars a month; free plans have no saved disk),
+and why hosts like Vercel cannot run it. Your data then lives on that
+company's servers, so pick this only if you are comfortable with that.
+
 ## First steps in the app
 
 1. **No Plaid yet?** Open **Import**, add an account under "Your own
@@ -137,6 +150,7 @@ when I say so. Do not expose the app to the internet unless I ask for it.
 | [docs/PLAID.md](docs/PLAID.md) | Getting your own Plaid keys, Sandbox, going live, connection limits, banks that log in on their own site |
 | [docs/IMPORT.md](docs/IMPORT.md) | Bank files: where to download them, which banks are recognized, how duplicates are avoided |
 | [docs/HOSTING.md](docs/HOSTING.md) | Every way to run it: your computer, Docker, a home server, a cloud server, and opening it from your phone with Tailscale, Cloudflare Tunnel or a reverse proxy |
+| [docs/CLOUD.md](docs/CLOUD.md) | Running it on a cloud host instead: one-click Render, Railway, Fly.io, and what any host needs |
 | [docs/DASHBOARD.md](docs/DASHBOARD.md) | What each page shows and how the numbers are worked out |
 | [docs/MCP.md](docs/MCP.md) | Connecting Claude, ChatGPT and other AI apps |
 | [docs/DATA_MODEL.md](docs/DATA_MODEL.md) | How the data is stored (for developers) |

@@ -10,3 +10,6 @@ logs
 test
 docs
 demo
+render.yaml
+railway.json
+fly.toml

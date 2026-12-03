@@ -56,3 +56,13 @@ test('MCP server is off until it is turned on, and checks its settings', () => {
   assert.throws(() => load({ ...keys, MCP_PUBLIC_URL: 'https://finance.example.com/mcp' }), /no path/);
   assert.throws(() => load({ ...keys, MCP_API_TOKEN: 'abc' }), /32 characters/);
 });
+
+test('cloud hosts: the address the host assigns is accepted without extra settings', () => {
+  const base = { HOST: '0.0.0.0', APP_PASSWORD: 'a-long-test-password' };
+  assert.ok(load({ ...base, RENDER_EXTERNAL_HOSTNAME: 'my-app.onrender.com' }).allowedHosts.includes('my-app.onrender.com'));
+  assert.ok(load({ ...base, RAILWAY_PUBLIC_DOMAIN: 'my-app.up.railway.app' }).allowedHosts.includes('my-app.up.railway.app'));
+  assert.ok(load({ ...base, FLY_APP_NAME: 'my-app' }).allowedHosts.includes('my-app.fly.dev'));
+  assert.deepEqual(load(base).allowedHosts, []);
+  // Reachable from the internet, so the password is required on every page.
+  assert.equal(load({ ...base, RENDER_EXTERNAL_HOSTNAME: 'my-app.onrender.com' }).web.loginOnMainPort, true);
+});

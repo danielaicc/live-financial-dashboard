@@ -14,10 +14,12 @@ COPY --from=build /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
 COPY public ./public
+COPY docker-entrypoint.sh ./
 
-# The database lives in /app/data (a volume), owned by the unprivileged user.
+# The database lives in /app/data (a volume, or a cloud host's disk). The
+# container starts as root only so docker-entrypoint.sh can hand that folder
+# to the unprivileged "node" user; the app itself then runs as "node".
 RUN mkdir -p /app/data && chown -R node:node /app/data
-USER node
 VOLUME /app/data
 
 # Inside a container the app must listen on every interface; the password is
@@ -28,4 +30,5 @@ EXPOSE 3000 3200 3100
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/login.html').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
 CMD ["node", "src/server.js"]

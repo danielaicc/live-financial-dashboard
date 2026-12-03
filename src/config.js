@@ -80,6 +80,10 @@ export function loadConfig(env = process.env, { loadDotenv = true } = {}) {
     allowedHosts: [
       ...(env.ALLOWED_HOSTS || '').split(','),
       web.publicUrl ? new URL(web.publicUrl).hostname : '',
+      // Cloud hosts say which address they gave the app (docs/CLOUD.md).
+      env.RENDER_EXTERNAL_HOSTNAME || '',
+      env.RAILWAY_PUBLIC_DOMAIN || '',
+      env.FLY_APP_NAME ? `${env.FLY_APP_NAME}.fly.dev` : '',
     ]
       .map((h) => h.trim().toLowerCase())
       .filter(Boolean),

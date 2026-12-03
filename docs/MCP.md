@@ -147,7 +147,7 @@ npm run mcp:revoke -- --all   # sign all of them out
 npm run mcp:setup -- --new-password     # replace the dashboard password
 ```
 
-With Docker, run these as `docker compose exec dashboard npm run mcp:revoke`.
+With Docker, run these as `docker compose exec -u node dashboard npm run mcp:revoke`.
 To take it off the internet, remove the tunnel or proxy entry you added, or
 set `MCP_ENABLED=false` and restart.
 

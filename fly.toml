@@ -1,0 +1,26 @@
+# Setup for Fly.io (https://fly.io). See docs/CLOUD.md.
+# "fly launch --copy-config" picks an app name and a region for you.
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "3000"
+
+# Where the database is saved. Created on first launch.
+[mounts]
+  source = "finance_data"
+  destination = "/app/data"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  # Kept running so your banks keep syncing on schedule.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

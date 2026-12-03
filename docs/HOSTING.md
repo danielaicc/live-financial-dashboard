@@ -45,7 +45,7 @@ restarts by itself when the computer restarts.
 docker compose logs -f                        # see what it is doing
 docker compose down                           # stop (data is kept)
 git pull && docker compose up -d --build      # update
-docker compose exec dashboard npm run status  # balances and counts
+docker compose exec -u node dashboard npm run status  # balances and counts
 ```
 
 Your data is in the Docker volume `finance-data`. After changing `.env`, run
@@ -155,6 +155,9 @@ Restart, then open `http://192.168.1.20:3000` from another device.
 Point tunnels and proxies at **3200**, never at 3000.
 
 ## E. A cloud server (VPS)
+
+Want a host that sets everything up for you instead (Render, Railway,
+Fly.io)? See [CLOUD.md](CLOUD.md). This part is for a server you manage.
 
 Any small Linux server works. Remember your bank data will live on that
 server: keep it updated, use SSH keys, and turn on its firewall.
