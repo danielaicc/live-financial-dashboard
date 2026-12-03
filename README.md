@@ -82,6 +82,42 @@ On Windows, run these in WSL or Git Bash, or use Docker Desktop. No `bash`?
 Copy `.env.example` to `.env` and set `APP_PASSWORD` to 12 or more
 characters by hand.
 
+## Or let your AI agent set it up
+
+Prefer not to type commands? Paste this into an AI coding agent that can run
+commands on your computer (Claude Code, Cursor, Codex and similar). It will
+install the dashboard and walk you through each choice.
+
+```text
+Please set up the self-hosted Personal Finance Dashboard on this computer and
+walk me through it step by step. I am not a programmer, so explain each step
+in plain language and wait for my answer when you need a choice from me.
+
+Repository: https://github.com/danielaicc/live-financial-dashboard
+
+1. Read README.md, docs/HOSTING.md and docs/PLAID.md in that repository first
+   and follow them; do not guess at steps they already describe.
+2. Check whether I have Docker or Node.js 20 or newer. If I have neither,
+   tell me which one you recommend for my computer and help me install it.
+3. Ask me where to put the folder, then clone the repository there.
+4. Run ./setup.sh from that folder. It creates my private .env file and a
+   dashboard password. Tell me to save that password in my password manager.
+5. Ask whether I want to link banks with Plaid now or start with bank files
+   (CSV) only. If Plaid: point me to docs/PLAID.md to get my own keys, and
+   have me enter them into ./setup.sh or the .env file myself.
+6. Start the app (docker compose up -d --build, or npm install && npm start),
+   confirm http://localhost:3000 opens, and show me where to link a bank in
+   Settings or import a file on the Import page.
+7. Ask whether I want it to keep running in the background and whether I want
+   to open it from my phone. If so, follow docs/HOSTING.md and explain the
+   options before changing anything.
+
+Rules: never ask me to paste my Plaid keys, my dashboard password or my bank
+logins into this chat, and never print, log or commit the contents of .env or
+the data folder. Start in Plaid Sandbox mode and only switch to real banks
+when I say so. Do not expose the app to the internet unless I ask for it.
+```
+
 ## First steps in the app
 
 1. **No Plaid yet?** Open **Import**, add an account under "Your own
