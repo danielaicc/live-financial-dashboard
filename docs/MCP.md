@@ -159,7 +159,7 @@ set `MCP_ENABLED=false` and restart.
 | The connector says it can't reach the server | Check the app is running and the host computer is awake, and that `https://<your address>/` opens in a phone browser on mobile data. |
 | `Host not allowed` | `MCP_PUBLIC_URL` in `.env` doesn't match the address you used. Run `npm run mcp:setup -- <your https address>` and restart. |
 | "Wrong password" | Copy it again from your password manager. After 10 wrong tries, wait 15 minutes. |
-| Numbers look stale | Ask "check my data status". A bank marked as needing login must be reconnected in the web app under Settings. |
+| Numbers look stale | Ask "check my data status". A bank marked as needing login must be reconnected in the web app under Banks & sync. |
 | The card doesn't appear, only text | That AI app doesn't support MCP Apps yet. The text has the same numbers. |
 
 ## For developers: adding a tool
