@@ -16,7 +16,7 @@ anywhere else, every page asks for your password (`APP_PASSWORD` in `.env`).
 
 ## A. On your computer (Node.js)
 
-Needs [Node.js 20+](https://nodejs.org).
+Needs [Node.js 22+](https://nodejs.org).
 
 ```sh
 ./setup.sh

@@ -5,7 +5,7 @@
   "description": "Self-hosted personal finance dashboard. Link banks with your own Plaid keys or import bank CSV/QFX files; everything stays in a local SQLite database.",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "start": "node src/server.js",

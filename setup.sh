@@ -73,7 +73,7 @@ if command -v node >/dev/null 2>&1; then
   say "  With Node.js:    npm install && npm start"
 fi
 if ! command -v docker >/dev/null 2>&1 && ! command -v node >/dev/null 2>&1; then
-  say "  First install Docker (https://docs.docker.com/get-docker/) or Node.js 20+ (https://nodejs.org)."
+  say "  First install Docker (https://docs.docker.com/get-docker/) or Node.js 22+ (https://nodejs.org)."
   say "  Then:  docker compose up -d --build     or     npm install && npm start"
 fi
 say ""

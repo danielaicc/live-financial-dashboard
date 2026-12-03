@@ -50,7 +50,7 @@ All screens below use made-up sample data.
 ## Quick start
 
 You need [Docker](https://docs.docker.com/get-docker/) **or**
-[Node.js 20 or newer](https://nodejs.org). Then, in a terminal:
+[Node.js 22 or newer](https://nodejs.org). Then, in a terminal:
 
 ```sh
 git clone https://github.com/danielaicc/live-financial-dashboard.git
@@ -97,7 +97,7 @@ Repository: https://github.com/danielaicc/live-financial-dashboard
 
 1. Read README.md, docs/HOSTING.md and docs/PLAID.md in that repository first
    and follow them; do not guess at steps they already describe.
-2. Check whether I have Docker or Node.js 20 or newer. If I have neither,
+2. Check whether I have Docker or Node.js 22 or newer. If I have neither,
    tell me which one you recommend for my computer and help me install it.
 3. Ask me where to put the folder, then clone the repository there.
 4. Run ./setup.sh from that folder. It creates my private .env file and a
@@ -171,7 +171,7 @@ when I say so. Do not expose the app to the internet unless I ask for it.
 
 ## For developers
 
-- Node.js 20+, Express, SQLite (`better-sqlite3`), the official `plaid` SDK.
+- Node.js 22+, Express, SQLite (`better-sqlite3`), the official `plaid` SDK.
   Plain JavaScript, no build step. `npm test` runs everything offline.
 - `src/plaid/client.js` is the only file that talks to Plaid.
 - `src/services/sync.js` syncs with `/accounts/get` and `/transactions/sync`.

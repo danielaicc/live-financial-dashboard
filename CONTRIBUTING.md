@@ -38,7 +38,7 @@ maintainer's approval.
 
 ## Guidelines
 
-- Plain JavaScript (Node.js 20+), no build step, and as few dependencies as
+- Plain JavaScript (Node.js 22+), no build step, and as few dependencies as
   possible. Please ask before adding a dependency.
 - Keep it easy for non-programmers to run: anything a user sees (messages,
   docs, setup steps) should be in plain language.
