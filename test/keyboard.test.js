@@ -124,6 +124,7 @@ async function createCdpClient(chromePath) {
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   await send('Page.enable', {}, sessionId);
   await send('Runtime.enable', {}, sessionId);
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, sessionId);
 
   const evalJs = async (expression) => {
     const res = await send(
@@ -138,9 +139,11 @@ async function createCdpClient(chromePath) {
   };
 
   const pressKey = async (key, code = key, keyCode = 0) => {
-    const text = key === 'Enter' ? '\r' : '';
-    await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: keyCode, text }, sessionId);
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode }, sessionId);
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode }, sessionId);
+    if (key === 'Enter') {
+      await send('Input.dispatchKeyEvent', { type: 'char', key, code, text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: keyCode }, sessionId);
+    }
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode }, sessionId);
   };
 
   const waitFor = async (predicateExpr, timeoutMs = 5000) => {
@@ -238,7 +241,7 @@ test('Issue #33 browser: Enter saves dialogs, skip link stays on page, file choo
       inp.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await cdp.pressKey('Enter', 'Enter', 13);
-    await cdp.waitFor(`document.getElementById('ask')?.open === false && document.getElementById('me-owed')?.textContent?.includes('800')`);
+    await cdp.waitFor(`document.getElementById('ask')?.open === false && document.getElementById('manual-entries')?.textContent?.includes('800')`);
     const focusedAfterSave = await cdp.evalJs(`document.activeElement?.getAttribute('data-focus-key')`);
     assert.match(String(focusedAfterSave), /^repay-/, 'saving dialog must return focus to opener button instead of top of page');
 
