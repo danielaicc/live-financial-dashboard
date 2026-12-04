@@ -153,6 +153,15 @@ installer from nodejs.org and click through it with the default options.
   `Start Dashboard.command` again later opens your browser to the running
   dashboard.
 
+  If macOS will not open the file, open **Terminal** (press **Command + Space**,
+  type `Terminal`, press Return), type `cd ` (with a space), drag the unzipped
+  folder onto the Terminal window, press Return, and run:
+
+  ```sh
+  npm ci --omit=dev
+  npm start
+  ```
+
 - **On Linux:** double-click `Start Dashboard.command`, or open a terminal in
   the unzipped folder that contains `package.json` and run
   `node src/cli/launch.js`.

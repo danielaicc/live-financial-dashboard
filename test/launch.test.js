@@ -17,6 +17,7 @@ import {
   checkNodeVersion,
   checkPort,
   ensureDependencies,
+  findPortOwner,
   isDashboardProcess,
   isProcessAlive,
   launch,
@@ -139,14 +140,15 @@ test('launcher .env parsing strips inline comments and rejects non-numeric PORT 
       ].join('\n')
     );
 
-    const parsed = parseDotenvFile(envPath);
-    assert.equal(parsed.HOST, '127.0.0.1');
-    assert.equal(parsed.PORT, '3001');
-    assert.equal(parsed.QUOTED, 'hello # keep hash');
+    fs.writeFileSync(envPath, 'export PORT=3005 # exported\nHOST=127.0.0.1 # note\nQUOTED="hello # keep hash"\n');
+    const parsedExport = parseDotenvFile(envPath);
+    assert.equal(parsedExport.PORT, '3005');
+    assert.equal(parsedExport.HOST, '127.0.0.1');
+    assert.equal(parsedExport.QUOTED, 'hello # keep hash');
 
     const paths = resolveLaunchPaths({ rootDir: dir, env: {}, readDotenv: true });
     assert.equal(paths.host, '127.0.0.1');
-    assert.equal(paths.port, 3001);
+    assert.equal(paths.port, 3005);
 
     fs.writeFileSync(envPath, 'PORT=not-a-port # bad\n');
     assert.throws(
@@ -154,6 +156,17 @@ test('launcher .env parsing strips inline comments and rejects non-numeric PORT 
       (err) => {
         assertOneProblemOneAction(err, 'INVALID_PORT');
         assert.match(err.problem, /not-a-port/);
+        assert.match(err.action, /\.env/);
+        return true;
+      }
+    );
+
+    // Bad PORT from environment must not blame .env.
+    assert.throws(
+      () => resolveLaunchPaths({ rootDir: dir, env: { PORT: 'abc' }, readDotenv: false }),
+      (err) => {
+        assertOneProblemOneAction(err, 'INVALID_PORT');
+        assert.doesNotMatch(err.action, /\.env/);
         return true;
       }
     );
@@ -162,11 +175,19 @@ test('launcher .env parsing strips inline comments and rejects non-numeric PORT 
   }
 });
 
-test('launcher checks: port in use by another program vs already ours vs free', async () => {
+test('launcher checks: port in use names the owning program when known or suggests restarting computer', async () => {
+  // findPortOwner parses lsof -F c output cleanly.
+  assert.equal(
+    findPortOwner(3000, { platform: 'darwin', run: () => ({ status: 0, stdout: 'p1234\ncPython\n' }) }),
+    'Python'
+  );
+  assert.equal(findPortOwner(3000, { platform: 'win32' }), null);
+
   const blocker = net.createServer();
   await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
   const busyPort = blocker.address().port;
   try {
+    // Named owner.
     await assert.rejects(
       () =>
         checkPort({
@@ -176,11 +197,33 @@ test('launcher checks: port in use by another program vs already ours vs free', 
           fetchImpl: async () => {
             throw new Error('not HTTP');
           },
+          lookupPortOwner: () => 'Python',
         }),
       (err) => {
         assertOneProblemOneAction(err, 'PORT_IN_USE');
         assert.match(err.problem, new RegExp(String(busyPort)));
+        assert.match(err.problem, /Python/);
+        assert.match(err.action, /Close Python/);
         assert.doesNotMatch(err.action, /\.env/, 'action must not tell user to edit .env');
+        return true;
+      }
+    );
+
+    // Unknown owner -> restart computer fallback.
+    await assert.rejects(
+      () =>
+        checkPort({
+          port: busyPort,
+          host: '127.0.0.1',
+          healthUrl: `http://127.0.0.1:${busyPort}/healthz`,
+          fetchImpl: async () => {
+            throw new Error('not HTTP');
+          },
+          lookupPortOwner: () => null,
+        }),
+      (err) => {
+        assertOneProblemOneAction(err, 'PORT_IN_USE');
+        assert.match(err.action, /Restart your computer/);
         return true;
       }
     );
@@ -254,13 +297,15 @@ test('launcher checks: real verifySqliteWorks opens a database and fails when th
       () =>
         ensureDependencies({
           rootDir: dir,
+          logFile: path.join(dir, 'data', 'dashboard.log'),
           runNpmCi: () => ({ ok: true, output: '' }),
           log: () => {},
         }),
       (err) => {
         assertOneProblemOneAction(err, 'SQLITE_INSTALL_FAILED');
         assert.match(err.problem, /better-sqlite3/i);
-        assert.match(err.action, /Node\.js 22 or newer/);
+        assert.match(err.action, /dashboard\.log/);
+        assert.doesNotMatch(err.action, /Install Node\.js 22/i, 'must not tell a Node 22+ user to install Node 22');
         return true;
       }
     );
@@ -303,12 +348,13 @@ test('launch serializes concurrent starts with a lock so only one server is spaw
   let spawns = 0;
   let healthy = false;
 
+  const logs = [];
   const opts = {
     env: { PORT: '3457', DATABASE_PATH: dbPath },
     readDotenv: false,
     open: true,
     openUrl: (u) => opened.push(u),
-    log: () => {},
+    log: (line) => logs.push(line),
     probePort: async () => !healthy,
     fetchImpl: async () => {
       if (!healthy) throw new Error('ECONNREFUSED');
@@ -333,7 +379,48 @@ test('launch serializes concurrent starts with a lock so only one server is spaw
     assert.equal(spawns, 1, 'concurrent starts must spawn the server exactly once');
     assert.deepEqual([a.status, b.status].sort(), ['already_running', 'started']);
     assert.deepEqual(opened, ['http://localhost:3457', 'http://localhost:3457']);
+    assert.ok(
+      logs.some((l) => /waiting for it/i.test(l)),
+      'second start waiting on an active lock must print a waiting message'
+    );
     assert.equal(fs.existsSync(path.join(dir, 'launcher.lock')), false, 'lock file must be released');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('launch recovers from an old empty or unreadable launcher.lock instead of blocking forever', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-empty-lock-'));
+  const dbPath = path.join(dir, 'finance-production.db');
+  const lockFile = path.join(dir, 'launcher.lock');
+  fs.writeFileSync(lockFile, '', { mode: 0o600 });
+  const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  fs.utimesSync(lockFile, twoDaysAgo, twoDaysAgo);
+
+  let healthy = false;
+  try {
+    const res = await launch({
+      env: { PORT: '3460', DATABASE_PATH: dbPath },
+      readDotenv: false,
+      open: false,
+      log: () => {},
+      probePort: async () => !healthy,
+      fetchImpl: async () => {
+        if (!healthy) throw new Error('ECONNREFUSED');
+        return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) };
+      },
+      runNpmCi: () => ({ ok: true, output: '' }),
+      verifySqlite: () => true,
+      spawnServer: () => {
+        healthy = true;
+        return process.pid;
+      },
+      isAlive: () => true,
+      intervalMs: 20,
+      timeoutMs: 2000,
+    });
+    assert.equal(res.status, 'started');
+    assert.equal(fs.existsSync(lockFile), false, 'empty stale lock must be cleared');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -402,7 +489,7 @@ test('launch takes over a stale lock atomically via rename so two starters never
   }
 });
 
-test('isDashboardProcess requires this folder full path (rejects bare src/server.js and other folders)', () => {
+test('isDashboardProcess requires Node + this folder full path (rejects bare src/server.js, other folders, and tail -f)', () => {
   const myRoot = '/Users/Jane Doe/live-financial-dashboard';
   const myServer = path.resolve(myRoot, 'src', 'server.js');
   const otherServer = path.resolve('/Users/Jane Doe/other-project', 'src', 'server.js');
@@ -412,16 +499,18 @@ test('isDashboardProcess requires this folder full path (rejects bare src/server
     readFileSync: () => argv.join('\0'),
   });
 
-  // Linux: exact full path matches; relative src/server.js or another folder's server.js does NOT.
+  // Linux: node + exact full path matches; relative, other folder, or tail -f does NOT.
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', myServer]) }), true);
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', 'src/server.js']) }), false);
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', otherServer]) }), false);
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/tail', '-f', myServer]) }), false);
 
-  // macOS: full path (including spaces) matches; relative or other folder does NOT.
+  // macOS: node + full path (including spaces) matches; relative, other folder, or tail -f does NOT.
   const darwinRun = (stdout) => () => ({ status: 0, stdout });
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/local/bin/node ${myServer}\n`) }), true);
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun('/usr/local/bin/node src/server.js\n') }), false);
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/local/bin/node ${otherServer}\n`) }), false);
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/bin/tail -f ${myServer}\n`) }), false);
 
   // Windows (until PR-03): returns 'unknown'.
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'win32' }), 'unknown');
@@ -459,14 +548,32 @@ test('status and stop never act on an unrelated process or another project runni
 
     // Re-write the stale record pointing at the other project's `src/server.js` and verify stop() refuses.
     writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
-    const stopped = await stop({
+    const stopLogs = [];
+    const stoppedOther = await stop({
       env,
       readDotenv: false,
-      log: () => {},
+      fetchImpl: healthyFetch,
+      log: (l) => stopLogs.push(l),
     });
-    assert.equal(stopped.stopped, false);
+    assert.equal(stoppedOther.stopped, false);
+    assert.equal(stoppedOther.reason, 'not_managed');
+    assert.match(stopLogs.join('\n'), /not started by Start Dashboard/i);
     assert.equal(fs.existsSync(pidFile), false, 'stale record must be deleted by stop');
     assert.equal(isProcessAlive(decoy.pid), true, 'stop must NEVER signal another project running src/server.js');
+
+    // When nothing answers /healthz either, stop reports not_running.
+    writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
+    const stoppedNone = await stop({
+      env,
+      readDotenv: false,
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      log: () => {},
+    });
+    assert.equal(stoppedNone.stopped, false);
+    assert.equal(stoppedNone.reason, 'not_running');
+    assert.equal(isProcessAlive(decoy.pid), true);
 
     // Where there is no proof (e.g. Windows until PR-03), stop() signals nothing, keeps record, and gives one action.
     writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });

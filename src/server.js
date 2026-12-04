@@ -57,8 +57,10 @@ const failListen = (label, host, port, err) => {
   process.exit(1);
 };
 
+const onMainListenError = (err) => failListen('Personal Finance Dashboard', config.host, config.port, err);
 const mainServer = app.listen(config.port, config.host, (err) => {
-  if (err) return failListen('Personal Finance Dashboard', config.host, config.port, err);
+  if (err) return onMainListenError(err);
+  mainServer.off('error', onMainListenError);
   const banner = !config.plaid.enabled
     ? 'off (bank files only; add Plaid keys to .env to link banks, see docs/PLAID.md)'
     : config.plaid.env === 'sandbox' ? 'SANDBOX (test data only)' : 'PRODUCTION (real accounts)';
@@ -67,16 +69,18 @@ const mainServer = app.listen(config.port, config.host, (err) => {
   if (config.web.loginOnMainPort) console.log('Sign-in: password required (APP_PASSWORD in .env).');
   console.log(`Database: ${config.databasePath}`);
 });
-mainServer.on('error', (err) => failListen('Personal Finance Dashboard', config.host, config.port, err));
+mainServer.once('error', onMainListenError);
 
 // Other devices: the same app on its own port, password always required.
 // Point your tunnel or reverse proxy at this port (see docs/HOSTING.md).
 if (config.web.enabled) {
+  const onPublicListenError = (err) => failListen('web public port', config.host, config.web.port, err);
   const publicServer = app.listen(config.web.port, config.host, (err) => {
-    if (err) return failListen('web public port', config.host, config.web.port, err);
+    if (err) return onPublicListenError(err);
+    publicServer.off('error', onPublicListenError);
     console.log(`Web app from other devices (password required): ${config.web.publicUrl}`);
   });
-  publicServer.on('error', (err) => failListen('web public port', config.host, config.web.port, err));
+  publicServer.once('error', onPublicListenError);
 }
 
 if (config.syncIntervalHours > 0) {

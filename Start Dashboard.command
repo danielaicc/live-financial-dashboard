@@ -86,7 +86,7 @@ else
   for ((i=${#FNM_NODES_LINUX[@]}-1; i>=0; i--)); do CANDIDATES+=("${FNM_NODES_LINUX[$i]}"); done
 fi
 
-for cand in "${CANDIDATES[@]}"; do
+for cand in ${CANDIDATES[@]+"${CANDIDATES[@]}"}; do
   if try_node "$cand"; then
     break
   fi

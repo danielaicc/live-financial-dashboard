@@ -21,7 +21,7 @@ export const APP_ID = 'personal-finance-dashboard';
 export const MIN_NODE_MAJOR = 22;
 export const DEFAULT_HEALTH_TIMEOUT_MS = 60_000;
 const NPM_INSTALL_TIMEOUT_MS = 180_000;
-const LOCK_STALE_MS = 5 * 60_000;
+const EMPTY_LOCK_STALE_MS = 10_000;
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 /** Structured failure with one plain-language problem, one concrete action, and optional help pointer. */
@@ -41,16 +41,18 @@ export function formatFailure(problem, action, help = null) {
 }
 
 /**
- * Reads KEY=VALUE pairs from a `.env` file the way dotenv does: strips inline
- * `# ...` comments from unquoted values, and preserves `#` inside quotes.
+ * Reads KEY=VALUE pairs from a `.env` file the way dotenv does: supports an
+ * optional `export ` prefix, strips inline `# ...` comments from unquoted
+ * values, and preserves `#` inside quotes.
  */
 export function parseDotenvFile(envPath, fsImpl = fs) {
   if (!fsImpl.existsSync(envPath)) return {};
   const out = {};
   const text = fsImpl.readFileSync(envPath, 'utf8');
   for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
+    let line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
+    if (/^export\s+/.test(line)) line = line.replace(/^export\s+/, '');
     const eq = line.indexOf('=');
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim();
@@ -73,22 +75,19 @@ export function parseDotenvFile(envPath, fsImpl = fs) {
 export function resolveLaunchPaths({ rootDir = ROOT_DIR, env = process.env, fsImpl = fs, readDotenv = true } = {}) {
   const fromDotenv = readDotenv ? parseDotenvFile(path.join(rootDir, '.env'), fsImpl) : {};
   const merged = { ...fromDotenv, ...env };
+  const portFromEnv = env.PORT !== undefined && env.PORT !== '';
 
   const rawPort = merged.PORT === undefined || merged.PORT === '' ? '3000' : String(merged.PORT).trim();
+  const portFixAction = portFromEnv
+    ? 'Unset the PORT environment variable (or set it to a number between 1 and 65535) and run Start Dashboard again.'
+    : 'Change PORT in your .env file to a number between 1 and 65535 (or remove the PORT line) and run Start Dashboard again.';
+
   if (!/^\d+$/.test(rawPort)) {
-    throw new LaunchError(
-      'INVALID_PORT',
-      `The PORT setting ("${rawPort}") is not a valid port number.`,
-      'Change PORT in your .env file to a number between 1 and 65535 (or remove the PORT line) and run Start Dashboard again.'
-    );
+    throw new LaunchError('INVALID_PORT', `The PORT setting ("${rawPort}") is not a valid port number.`, portFixAction);
   }
   const port = Number(rawPort);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new LaunchError(
-      'INVALID_PORT',
-      `The PORT setting ("${rawPort}") must be a number between 1 and 65535.`,
-      'Change PORT in your .env file to a number such as 3000 (or remove the PORT line) and run Start Dashboard again.'
-    );
+    throw new LaunchError('INVALID_PORT', `The PORT setting ("${rawPort}") must be a number between 1 and 65535.`, portFixAction);
   }
 
   const host = (merged.HOST || '127.0.0.1').trim() || '127.0.0.1';
@@ -190,21 +189,55 @@ export function canBindPort(port, host = '127.0.0.1') {
   });
 }
 
+/** Best-effort lookup of the program listening on `port` (macOS and Linux). */
+export function findPortOwner(port, { platform = process.platform, run = spawnSync } = {}) {
+  if (platform !== 'darwin' && platform !== 'linux') return null;
+  const res = run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'c'], {
+    stdio: 'pipe',
+    encoding: 'utf8',
+    timeout: 3000,
+  });
+  if (res.error || res.status !== 0) return null;
+  for (const line of String(res.stdout || '').split(/\r?\n/)) {
+    if (line.startsWith('c') && line.length > 1) {
+      const name = line.slice(1).replace(/[^\w. -]/g, '').trim();
+      if (name) return name;
+    }
+  }
+  return null;
+}
+
 /**
  * Checks whether the port is already serving this dashboard, free to use, or
  * occupied by another program.
  */
-export async function checkPort({ port, host = '127.0.0.1', healthUrl, fetchImpl = globalThis.fetch, probePort = canBindPort }) {
+export async function checkPort({
+  port,
+  host = '127.0.0.1',
+  healthUrl,
+  fetchImpl = globalThis.fetch,
+  probePort = canBindPort,
+  lookupPortOwner = findPortOwner,
+}) {
   const health = await probeHealthz(healthUrl, { fetchImpl });
   if (health) return { state: 'ours', health };
 
   const free = await probePort(port, host);
   if (free) return { state: 'free', health: null };
 
+  const owner = lookupPortOwner(port);
+  if (owner) {
+    throw new LaunchError(
+      'PORT_IN_USE',
+      `Port ${port} is already being used by ${owner}.`,
+      `Close ${owner} and run Start Dashboard again.`,
+      'see Troubleshooting in docs/HOSTING.md.'
+    );
+  }
   throw new LaunchError(
     'PORT_IN_USE',
     `Port ${port} is already being used by another program on this computer.`,
-    `Close the other program using port ${port} and run Start Dashboard again.`,
+    'Restart your computer and run Start Dashboard again.',
     'see Troubleshooting in docs/HOSTING.md.'
   );
 }
@@ -273,6 +306,7 @@ export function ensureDependencies({
     return { installedNow: false };
   }
 
+  const logPath = logFile || path.join(rootDir, 'data', 'dashboard.log');
   log('Installing required files (first run only; this usually takes under a minute)...');
   const install = runNpmCi();
   if (!install.ok) {
@@ -281,8 +315,8 @@ export function ensureDependencies({
       throw new LaunchError(
         'SQLITE_INSTALL_FAILED',
         'The database library (better-sqlite3) failed to install on this computer.',
-        'Install Node.js 22 or newer from https://nodejs.org and run Start Dashboard again.',
-        'check your internet connection or see Troubleshooting in docs/HOSTING.md.'
+        `Run Start Dashboard again; if it fails again, share "${logPath}" when asking for help.`,
+        'see Troubleshooting in docs/HOSTING.md.'
       );
     }
     throw new LaunchError(
@@ -296,7 +330,7 @@ export function ensureDependencies({
     throw new LaunchError(
       'SQLITE_INSTALL_FAILED',
       'The database library (better-sqlite3) failed to install on this computer.',
-      'Install Node.js 22 or newer from https://nodejs.org and run Start Dashboard again.',
+      `Run Start Dashboard again; if it fails again, share "${logPath}" when asking for help.`,
       'see Troubleshooting in docs/HOSTING.md.'
     );
   }
@@ -349,10 +383,13 @@ export function isProcessAlive(pid) {
   }
 }
 
+const NODE_EXE_RE = /(?:^|[\\/])node(?:\.exe)?$/i;
+
 /**
- * Checks whether `pid` is actually running THIS folder's `src/server.js` by its
- * full path, so `--stop` never mistakes another project's `src/server.js`, a
- * second copy of the dashboard, or an unrelated program for this instance.
+ * Checks whether `pid` is actually a Node process running THIS folder's
+ * `src/server.js` by its full path, so `--stop` never mistakes another
+ * project's `src/server.js`, a second copy of the dashboard, or a tool like
+ * `tail -f .../src/server.js` for this instance.
  * Returns `true`, `false`, or `'unknown'` (on platforms without cmdline lookup).
  */
 export function isDashboardProcess(pid, rootDir = ROOT_DIR, { platform = process.platform, fsImpl = fs, run = spawnSync } = {}) {
@@ -371,7 +408,8 @@ export function isDashboardProcess(pid, rootDir = ROOT_DIR, { platform = process
   if (platform === 'linux') {
     try {
       const args = fsImpl.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
-      return args.some((arg) => targets.includes(arg));
+      if (!args.length || !NODE_EXE_RE.test(args[0])) return false;
+      return args.slice(1).some((arg) => targets.includes(arg));
     } catch {
       return false;
     }
@@ -381,7 +419,12 @@ export function isDashboardProcess(pid, rootDir = ROOT_DIR, { platform = process
     const res = run('ps', ['-p', String(pid), '-o', 'args='], { stdio: 'pipe', encoding: 'utf8' });
     if (res.error || res.status !== 0) return false;
     const line = String(res.stdout || '').trim();
-    return targets.some((target) => line === target || line.endsWith(` ${target}`) || line.includes(` ${target} `));
+    const firstSpace = line.indexOf(' ');
+    if (firstSpace <= 0) return false;
+    const exe = line.slice(0, firstSpace);
+    if (!NODE_EXE_RE.test(exe)) return false;
+    const rest = line.slice(firstSpace);
+    return targets.some((target) => rest.endsWith(` ${target}`) || rest.includes(` ${target} `));
   }
 
   return 'unknown';
@@ -414,16 +457,23 @@ export function removePidRecord(pidFile, fsImpl = fs) {
 /**
  * Acquires an exclusive start lock in the data folder so two simultaneous
  * double-clicks serialize cleanly instead of racing on `npm ci` or starting two
- * servers. Taking over a stale lock uses an atomic rename so at most one
- * starter can win it.
+ * servers. Clears dead-holder locks and old empty/unreadable locks atomically.
  */
 async function acquireStartLock(
   lockFile,
-  { fsImpl = fs, isAlive = isProcessAlive, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 120_000 } = {}
+  {
+    fsImpl = fs,
+    isAlive = isProcessAlive,
+    now = () => Date.now(),
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+    log = console.log,
+    timeoutMs = 120_000,
+  } = {}
 ) {
   fsImpl.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
   const deadline = now() + timeoutMs;
   const token = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  let announcedWait = false;
 
   while (true) {
     try {
@@ -443,19 +493,29 @@ async function acquireStartLock(
     } catch (err) {
       if (err?.code !== 'EEXIST') throw err;
 
-      // Check if the lock holder is gone or the lock is stale.
+      // Check if the lock holder is dead, or if an empty/unreadable lock is a few seconds old.
+      let rawText = null;
       let stale = false;
       try {
-        const info = JSON.parse(fsImpl.readFileSync(lockFile, 'utf8'));
-        const dead = Number.isInteger(info?.pid) && !isAlive(info.pid);
-        const expired = typeof info?.startedAt === 'number' && now() - info.startedAt > LOCK_STALE_MS;
-        stale = dead || expired;
+        rawText = fsImpl.readFileSync(lockFile, 'utf8');
+        const info = JSON.parse(rawText);
+        if (Number.isInteger(info?.pid) && typeof info?.startedAt === 'number') {
+          stale = !isAlive(info.pid);
+        } else {
+          const st = fsImpl.statSync(lockFile);
+          stale = now() - st.mtimeMs >= EMPTY_LOCK_STALE_MS;
+        }
       } catch {
-        // Lock file may still be mid-write or vanished; retry shortly.
+        try {
+          const st = fsImpl.statSync(lockFile);
+          stale = now() - st.mtimeMs >= EMPTY_LOCK_STALE_MS;
+        } catch {
+          // Lock vanished while inspecting; retry immediately.
+          continue;
+        }
       }
+
       if (stale) {
-        // Atomic single-winner takeover: rename the stale lock away; only the
-        // starter whose rename succeeds removes the renamed copy and creates a new lock.
         const claimed = `${lockFile}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
         let wonTakeover = false;
         try {
@@ -465,6 +525,27 @@ async function acquireStartLock(
           // Another starter already renamed the stale lock away.
         }
         if (wonTakeover) {
+          // Confirm the renamed file is the exact stale lock we read (not a fresh live lock).
+          let claimedRaw = null;
+          try {
+            claimedRaw = fsImpl.readFileSync(claimed, 'utf8');
+          } catch {
+            // Ignore read failure on claimed copy.
+          }
+          if (claimedRaw !== null && rawText !== null && claimedRaw !== rawText) {
+            try {
+              if (typeof fsImpl.linkSync === 'function') fsImpl.linkSync(claimed, lockFile);
+            } catch {
+              // Another lock was already placed.
+            }
+            try {
+              fsImpl.rmSync(claimed, { force: true });
+            } catch {
+              // Ignore cleanup error.
+            }
+            await sleep(50);
+            continue;
+          }
           try {
             fsImpl.rmSync(claimed, { force: true });
           } catch {
@@ -482,6 +563,10 @@ async function acquireStartLock(
           'Another Start Dashboard window is still starting up.',
           'Wait for the other window to finish and try again.'
         );
+      }
+      if (!announcedWait) {
+        log('Another Start Dashboard window is starting the dashboard; waiting for it...');
+        announcedWait = true;
       }
       await sleep(250);
     }
@@ -559,7 +644,7 @@ export async function launch({
   }
 
   checkDataDirWritable(paths.dataDir, fsImpl);
-  const releaseLock = await acquireStartLock(paths.lockFile, { fsImpl, isAlive, now, sleep });
+  const releaseLock = await acquireStartLock(paths.lockFile, { fsImpl, isAlive, now, sleep, log });
   try {
     // Re-check inside the lock: if a concurrent start just finished, open the browser.
     const portState = await checkPort({
@@ -605,7 +690,17 @@ export async function launch({
         isAlive: () => isAlive(pid),
       });
     } catch (err) {
-      if (!isAlive(pid)) removePidRecord(paths.pidFile, fsImpl);
+      if (!isAlive(pid)) {
+        removePidRecord(paths.pidFile, fsImpl);
+        if (err instanceof LaunchError && err.code === 'APP_EXITED_EARLY') {
+          const live = await probeHealthz(paths.healthUrl, { fetchImpl });
+          if (live) {
+            log(`Personal Finance Dashboard is already running at ${paths.browserUrl}.`);
+            if (open) openUrl(paths.browserUrl);
+            return { status: 'already_running', url: paths.browserUrl, health: live };
+          }
+        }
+      }
       throw err;
     }
 
@@ -680,6 +775,7 @@ export async function stop({
   env = process.env,
   readDotenv = env === process.env,
   fsImpl = fs,
+  fetchImpl = globalThis.fetch,
   isAlive = isProcessAlive,
   verifyOwner = isDashboardProcess,
   killProcess = (pid, sig) => process.kill(pid, sig),
@@ -691,17 +787,25 @@ export async function stop({
   const paths = resolveLaunchPaths({ rootDir, env, fsImpl, readDotenv });
   const record = readPidRecord(paths.pidFile, fsImpl);
 
-  if (!record || !isAlive(record.pid)) {
+  const reportNotManaged = async () => {
     removePidRecord(paths.pidFile, fsImpl);
+    const probePort = record?.port ?? paths.port;
+    const otherHealth = await probeHealthz(`http://${paths.probeHost}:${probePort}/healthz`, { fetchImpl });
+    if (otherHealth) {
+      log(`A dashboard is running on port ${probePort}, but it was not started by Start Dashboard.`);
+      return { stopped: false, reason: 'not_managed' };
+    }
     log('Personal Finance Dashboard is not running.');
     return { stopped: false, reason: 'not_running' };
+  };
+
+  if (!record || !isAlive(record.pid)) {
+    return reportNotManaged();
   }
 
   const ownership = verifyOwner(record.pid, paths.rootDir);
   if (ownership === false) {
-    removePidRecord(paths.pidFile, fsImpl);
-    log('Personal Finance Dashboard is not running.');
-    return { stopped: false, reason: 'not_running' };
+    return reportNotManaged();
   }
 
   if (ownership !== true) {
@@ -761,7 +865,10 @@ async function main() {
     if (err instanceof LaunchError) {
       console.error(`\n${err.message}\n`);
     } else {
-      const fallbackLog = path.join(ROOT_DIR, 'data', 'dashboard.log');
+      const fallbackDir = process.env.DATABASE_PATH
+        ? path.dirname(path.resolve(ROOT_DIR, process.env.DATABASE_PATH))
+        : path.join(ROOT_DIR, 'data');
+      const fallbackLog = path.join(fallbackDir, 'dashboard.log');
       appendToLog(fallbackLog, `[launcher] unexpected error: ${err instanceof Error ? err.stack || err.message : String(err)}`);
       console.error(
         `\n${formatFailure(
