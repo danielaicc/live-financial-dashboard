@@ -1,0 +1,264 @@
+/**
+ * Shared headless Chrome / DevTools Protocol helper for browser tests.
+ *
+ * Rules:
+ * - In CI (`process.env.CI`), a missing browser fails the test rather than skipping.
+ * - If Chrome fails partway through starting, its process and temp profile are
+ *   always cleaned up so nothing hangs the test runner.
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+
+export function findChrome() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+/**
+ * Returns the path to a local Chrome/Chromium binary. In CI (`process.env.CI`),
+ * fails the test if none is installed; locally skips cleanly.
+ */
+export function requireChrome(t) {
+  const chromePath = findChrome();
+  if (chromePath) return chromePath;
+  if (process.env.CI) {
+    assert.fail('No Chrome/Chromium binary found in CI; browser test cannot be skipped in CI.');
+  }
+  t.skip('No local Chrome/Chromium binary available in this environment');
+  return null;
+}
+
+export async function createCdpClient(chromePath, { prefix = 'pfd-chrome-' } = {}) {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const proc = spawn(
+    chromePath,
+    [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-extensions',
+      '--disable-sync',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${userDataDir}`,
+      'about:blank',
+    ],
+    {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: '/dev/null' },
+    }
+  );
+
+  const killAndRemoveProfile = () => {
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      // Ignore if already exited.
+    }
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Ignore leftover lock.
+    }
+  };
+
+  let wsUrl;
+  let browserWs;
+  try {
+    wsUrl = await new Promise((resolve, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error(`Chrome DevTools did not start: ${stderr}`)), 20_000);
+      timer.unref?.();
+      proc.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+        const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      });
+      proc.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited early (${code}): ${stderr}`));
+      });
+    });
+
+    browserWs = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      browserWs.addEventListener('open', resolve, { once: true });
+      browserWs.addEventListener('error', reject, { once: true });
+    });
+  } catch (err) {
+    try {
+      browserWs?.close();
+    } catch {
+      // Ignore.
+    }
+    killAndRemoveProfile();
+    throw err;
+  }
+
+  let nextId = 1;
+  const pending = new Map();
+  browserWs.addEventListener('message', (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result);
+    }
+  });
+
+  const send = (method, params = {}, sessionId = undefined) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
+      browserWs.send(JSON.stringify(payload));
+    });
+
+  let sessionId;
+  try {
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+    ({ sessionId } = await send('Target.attachToTarget', { targetId, flatten: true }));
+    await send('Page.enable', {}, sessionId);
+    await send('Runtime.enable', {}, sessionId);
+    await send('Page.bringToFront', {}, sessionId);
+    await send(
+      'Emulation.setEmulatedMedia',
+      { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] },
+      sessionId
+    );
+  } catch (err) {
+    try {
+      browserWs.close();
+    } catch {
+      // Ignore.
+    }
+    killAndRemoveProfile();
+    throw err;
+  }
+
+  const evalJs = async (expression) => {
+    const res = await send(
+      'Runtime.evaluate',
+      { expression, awaitPromise: true, returnByValue: true },
+      sessionId
+    );
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
+    }
+    return res.result?.value;
+  };
+
+  const pressKey = async (key, code = key, keyCode = 0) => {
+    await send(
+      'Input.dispatchKeyEvent',
+      { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode },
+      sessionId
+    );
+    if (key === 'Enter') {
+      await send(
+        'Input.dispatchKeyEvent',
+        { type: 'char', key, code, text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: keyCode },
+        sessionId
+      );
+    }
+    await send(
+      'Input.dispatchKeyEvent',
+      { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode },
+      sessionId
+    );
+  };
+
+  /** Sends real keyDown/char/keyUp events one character at a time (including digits into <input type="date">). */
+  const typeText = async (text, { delayMs = 0 } = {}) => {
+    for (const ch of String(text)) {
+      const code =
+        ch >= '0' && ch <= '9'
+          ? `Digit${ch}`
+          : ch >= 'a' && ch <= 'z'
+            ? `Key${ch.toUpperCase()}`
+            : ch >= 'A' && ch <= 'Z'
+              ? `Key${ch}`
+              : ch === ' '
+                ? 'Space'
+                : ch === '.'
+                  ? 'Period'
+                  : ch === ','
+                    ? 'Comma'
+                    : ch === '$'
+                      ? 'Digit4'
+                      : '';
+      const vk = ch.toUpperCase().charCodeAt(0);
+      await send(
+        'Input.dispatchKeyEvent',
+        { type: 'keyDown', key: ch, code, text: ch, unmodifiedText: ch, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk },
+        sessionId
+      );
+      await send(
+        'Input.dispatchKeyEvent',
+        { type: 'keyUp', key: ch, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk },
+        sessionId
+      );
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+    }
+  };
+
+  const waitFor = async (predicateExpr, timeoutMs = 6000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await evalJs(predicateExpr)) return;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    throw new Error(`Timed out waiting for: ${predicateExpr}`);
+  };
+
+  const close = async () => {
+    try {
+      await Promise.race([send('Browser.close'), new Promise((r) => setTimeout(r, 500))]);
+    } catch {
+      // Ignore.
+    }
+    try {
+      browserWs.close();
+    } catch {
+      // Ignore.
+    }
+    await Promise.race([
+      new Promise((r) => proc.once('exit', r)),
+      new Promise((r) => setTimeout(r, 500)),
+    ]);
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // Ignore.
+      }
+      await Promise.race([
+        new Promise((r) => proc.once('exit', r)),
+        new Promise((r) => setTimeout(r, 1000)),
+      ]);
+    }
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Ignore leftover lock.
+    }
+  };
+
+  return { send: (m, p) => send(m, p, sessionId), evalJs, pressKey, typeText, waitFor, close };
+}

@@ -44,25 +44,21 @@ import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
 
-const MONEY_RE = /^\d+(\.\d{1,2})?$/;
+const MONEY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
 const toCentsParam = (v, name) => {
   if (v == null || v === '') return undefined;
-  const cleaned = String(v).trim().replace(/^\$\s*/, '').replace(/,/g, '');
-  if (!cleaned) return undefined;
-  if (!MONEY_RE.test(cleaned)) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
-  return Math.round(Number(cleaned) * 100);
+  if (Array.isArray(v)) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
+  const raw = String(v).trim().replace(/^\$\s*/, '');
+  if (!raw) return undefined;
+  if (!MONEY_RE.test(raw)) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
+  return Math.round(Number(raw.replace(/,/g, '')) * 100);
 };
 
 /** Report filters from a query string (?from=&to=&accounts=1,2&group=&type=...). */
 function filterFromQuery(db, q) {
-  let from = q.from || undefined;
-  let to = q.to || undefined;
-  if (from && to && /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && from > to) {
-    [from, to] = [to, from];
-  }
   return {
-    from,
-    to,
+    from: q.from || undefined,
+    to: q.to || undefined,
     accountIds: resolveAccountIds(db, { accounts: q.accounts, group: q.group, scope: q.scope }),
     type: q.type || 'all',
     category: q.category || undefined,

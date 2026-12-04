@@ -867,7 +867,6 @@ function reportState(params) {
   const s = Object.fromEntries(REPORT_FIELDS.map((k) => [k, params.get(k) || '']));
   s.range ||= (s.from || s.to ? 'custom' : 'this_month');
   if (s.range !== 'custom') Object.assign(s, (RANGES[s.range] ?? RANGES.this_month)());
-  if (s.from && s.to && s.from > s.to) [s.from, s.to] = [s.to, s.from];
   s.scope ||= 'all';
   s.type ||= 'all';
   s.sort ||= 'date_desc';
@@ -897,8 +896,17 @@ function setupReportControls(s) {
   if (!fromInput) clearTimeout(reportTypeTimer);
 
   $('rp-range').value = s.range;
-  $('rp-from').value = s.from;
-  $('rp-to').value = s.to;
+  // Never overwrite a date input while the user is typing into it, because
+  // Chrome fires `change` on every keystroke and setting `.value` resets the
+  // internal date-segment cursor.
+  if (!fromInput || document.activeElement !== $('rp-from')) $('rp-from').value = s.from;
+  if (!fromInput || document.activeElement !== $('rp-to')) $('rp-to').value = s.to;
+  const dateNote = $('rp-date-note');
+  if (dateNote) {
+    const reversed = Boolean(s.from && s.to && s.from > s.to);
+    dateNote.hidden = !reversed;
+    dateNote.textContent = reversed ? 'From date is after To date.' : '';
+  }
   fillScopeSelect($('rp-scope'), s.scope);
   $('rp-type').replaceChildren(...Object.entries(meta.report_types).map(([v, label]) => h('option', { value: v, text: label })));
   $('rp-type').value = s.type;
@@ -920,7 +928,6 @@ function setupReportControls(s) {
   const update = (patch, { syncFromInput = false } = {}) => {
     clearTimeout(reportTypeTimer);
     const next = { ...s, ...readReportTextInputs(), ...patch };
-    if (next.from && next.to && next.from > next.to) [next.from, next.to] = [next.to, next.from];
     if (syncFromInput) reportSyncingFromInput = true;
     go('reports', next, { replace: true });
   };
@@ -928,8 +935,8 @@ function setupReportControls(s) {
     const range = e.target.value;
     update(range === 'custom' ? { range } : { range, from: '', to: '' });
   };
-  $('rp-from').onchange = (e) => update({ range: 'custom', from: e.target.value });
-  $('rp-to').onchange = (e) => update({ range: 'custom', to: e.target.value });
+  $('rp-from').onchange = (e) => update({ range: 'custom', from: e.target.value }, { syncFromInput: true });
+  $('rp-to').onchange = (e) => update({ range: 'custom', to: e.target.value }, { syncFromInput: true });
   $('rp-scope').onchange = (e) => update({ scope: e.target.value });
   $('rp-type').onchange = (e) => update({ type: e.target.value });
   $('rp-category').onchange = (e) => update({ category: e.target.value });
