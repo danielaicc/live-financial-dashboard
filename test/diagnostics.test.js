@@ -1030,9 +1030,52 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
           'GET /api/diagnostics': { expectedStatus: 200 },
           'GET /api/diagnostics/bundle.txt': { expectedStatus: 200 },
+          // PR-06 Plaid setup routes (all 10)
+          'GET /api/setup/plaid': { expectedStatus: 200 },
+          'GET /api/plaid/help/:code': { expectedStatus: 200, params: { code: 'ITEM_LOGIN_REQUIRED' } },
+          'POST /api/backups': { expectedStatus: 200, body: {} },
+          'POST /api/setup/plaid/advanced': {
+            expectedStatus: 200,
+            body: { linkMode: 'hosted', redirectUri: 'https://dash.example.com/' },
+            failBody: { redirectUri: 'http://insecure.example.com/' },
+          },
+          'POST /api/setup/plaid/plan': {
+            expectedStatus: 200,
+            body: { plan: 'trial' },
+            failBody: { plan: 'bogus' },
+          },
+          'POST /api/setup/plaid/keys': {
+            expectedStatus: 200,
+            body: {
+              clientId: plantedPrivateMarkers.plaidClientId,
+              secret: plantedPrivateMarkers.plaidSandboxSecret,
+              expect: 'sandbox',
+            },
+            failBody: {
+              clientId: plantedPrivateMarkers.plaidClientId,
+              secret: plantedPrivateMarkers.plaidProductionSecret,
+              expect: 'invalid',
+            },
+          },
+          'POST /api/setup/plaid/self-test': { expectedStatus: 200, body: {} },
+          'POST /api/setup/plaid/go-live': {
+            expectedStatus: 200,
+            body: { plan: 'trial', backup: 'made', understoodLifetimeLimit: true },
+            failBody: { plan: 'trial', backup: 'made', understoodLifetimeLimit: false },
+          },
+          'POST /api/setup/plaid/mode': {
+            expectedStatus: 200,
+            body: { mode: 'real' },
+            failBody: { mode: 'invalid' },
+          },
+          'POST /api/setup/plaid/remove': {
+            expectedStatus: 200,
+            body: { which: 'sandbox', confirm: true },
+            failBody: { which: 'sandbox', confirm: false },
+          },
         },
       });
-      assert.equal(routeCount, 39, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 49, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

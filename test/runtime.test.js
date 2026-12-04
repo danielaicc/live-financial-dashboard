@@ -256,7 +256,7 @@ test('PR-05 (D5): sign-in rate limiter lives in the runtime and survives reloads
 
 // --- 4. Failing reload leaves old generation untouched (Invariant I12) -------
 
-test('PR-05 (D5, I12): a failing reload (unopenable DB) leaves the old generation serving and does not break later reloads', async () => {
+test('PR-05 (D5, I12): a failing reload (unopenable DB) leaves the old generation serving and does not break later reloads', { timeout: 15_000 }, async () => {
   const dir = mkTmpDir();
   let failSandboxOpen = true;
   const runtime = createRuntime({
@@ -313,7 +313,7 @@ test('PR-05 (D5, I12): a failing reload (unopenable DB) leaves the old generatio
 
 // --- 5. Request in flight during reload completes before old DB closes -------
 
-test('PR-05 (D5): a request in flight during reload finishes on the old generation before its database closes', { timeout: 15_000 }, async () => {
+test('PR-05 (D5): a request in flight during reload finishes on the old generation before its database closes', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir();
   let enteredHandler;
   const handlerEntered = new Promise((resolve) => {
@@ -348,6 +348,11 @@ test('PR-05 (D5): a request in flight during reload finishes on the old generati
     warn: () => {},
     error: () => {},
   });
+  t.after(async () => {
+    releaseHandler?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 
   try {
     const addrs = await runtime.start();
@@ -381,6 +386,7 @@ test('PR-05 (D5): a request in flight during reload finishes on the old generati
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(gen1.closed, true, 'old DB must close once all in-flight requests finish');
   } finally {
+    releaseHandler?.();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -421,12 +427,16 @@ test('PR-05 (D5): public web port opens and closes dynamically on reload', { tim
     const unauth = await fetch(`http://127.0.0.1:${pubAddr.port}/api/status`);
     assert.equal(unauth.status, 401);
 
-    // Turn publicUrl off and reload -> public port closes.
+    // Turn publicUrl off and reload -> public port closes and refuses connections.
     runtime.store.update((s) => {
       s.web.publicUrl = null;
     });
     await runtime.reload();
     assert.equal(runtime.addresses().public, null, 'public port should close when publicUrl is cleared');
+    await assert.rejects(
+      () => fetch(`http://127.0.0.1:${pubAddr.port}/api/status`),
+      'closed public port must refuse new connections'
+    );
   } finally {
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -435,7 +445,7 @@ test('PR-05 (D5): public web port opens and closes dynamically on reload', { tim
 
 // --- 7. Serialized reload, no-op reload, and D5 step 3 linkGuard order -------
 
-test('PR-05 (D5): reload skips no-ops, serializes concurrent callers, and runs linkGuard in exact step-3 order', async () => {
+test('PR-05 (D5): reload skips no-ops, serializes concurrent callers, and runs linkGuard in exact step-3 order', { timeout: 15_000 }, async () => {
   const dir = mkTmpDir();
   const events = [];
   let blockNext = false;
@@ -510,7 +520,7 @@ test('PR-05 (D5): reload skips no-ops, serializes concurrent callers, and runs l
 
 // --- 8. Follow-up syncs re-arm on new gen & rejected bg sync never crashes ---
 
-test('PR-05 (D5): follow-up sync due after reload runs on the new DB (never closed old DB), and rejected background sync does not stop process', async () => {
+test('PR-05 (D5): follow-up sync due after reload runs on the new DB (never closed old DB), and rejected background sync does not stop process', { timeout: 15_000 }, async () => {
   const dir = mkTmpDir();
   const syncedOnGen = [];
   let genCount = 0;
@@ -595,7 +605,7 @@ test('PR-05 (D5): follow-up sync due after reload runs on the new DB (never clos
 
 // --- 9. Reload waits for a sync in progress and reconciles MCP port ----------
 
-test('PR-05 (D5): reload waits for an in-progress sync to finish before swapping, and opens/closes MCP port dynamically', async () => {
+test('PR-05 (D5): reload waits for an in-progress sync to finish before swapping, and opens/closes MCP port dynamically', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir();
   const env = {
     PORT: '0',
@@ -638,6 +648,11 @@ test('PR-05 (D5): reload waits for an in-progress sync to finish before swapping
     log: () => {},
     warn: () => {},
     error: () => {},
+  });
+  t.after(async () => {
+    finishSync?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   try {
@@ -684,11 +699,16 @@ test('PR-05 (D5): reload waits for an in-progress sync to finish before swapping
     const mcpHome = await fetch(`http://127.0.0.1:${mcpAddr.port}/`);
     assert.equal(mcpHome.status, 200);
 
-    // Turning MCP back off closes the MCP port cleanly.
+    // Turning MCP back off closes the MCP port cleanly and refuses connections.
     env.MCP_ENABLED = 'false';
     await runtime.reload();
     assert.equal(runtime.addresses().mcp, null, 'MCP port should close after reload');
+    await assert.rejects(
+      () => fetch(`http://127.0.0.1:${mcpAddr.port}/`),
+      'closed MCP port must refuse new connections'
+    );
   } finally {
+    finishSync?.();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1167,11 +1187,13 @@ test('PR-05 (D6 rule 2): createRouteGroups receives only narrow secret-free argu
 
 // --- 16. Sync schedule: starts at start, never fires on reload (success or failure), pauses during reload, bound to generation (Item 7 & 8) ---
 
-test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fresh sync on successful or failed reload, pauses during reload, and stays bound to active generation', { timeout: 15_000 }, async () => {
+test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fresh sync on successful or failed reload, pauses during reload, and stays bound to active generation', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir();
   const syncedGens = [];
+  const errorLogs = [];
   let genNum = 0;
   let failOpen = false;
+  let releaseBlockedSync;
   const runtime = createRuntime({
     env: {
       PORT: '0',
@@ -1202,7 +1224,12 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
     },
     log: () => {},
     warn: () => {},
-    error: () => {},
+    error: (...args) => errorLogs.push(args.join(' ')),
+  });
+  t.after(async () => {
+    releaseBlockedSync?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   try {
@@ -1240,7 +1267,6 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
     // 5. While reload waits for an in-flight sync across the 350ms tick boundary, the schedule is paused
     //    (no scheduled tick fires on gen 2 while reload is waiting) and resumes on gen 3 after the swap.
     const countBeforePause = syncedGens.length;
-    let releaseBlockedSync;
     const blockedSync = new Promise((r) => {
       releaseBlockedSync = r;
     });
@@ -1258,7 +1284,9 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
     // Overdue tick now fires on the newly active generation (3rd createPlaid call) after reload completes.
     await new Promise((r) => setTimeout(r, 80));
     assert.ok(syncedGens.includes(3), `expected overdue scheduled tick to resume on new gen (got ${JSON.stringify(syncedGens)})`);
+    assert.deepEqual(errorLogs, [], 'no scheduled sync may fail (e.g. an old generation firing on a closed DB)');
   } finally {
+    releaseBlockedSync?.();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1375,8 +1403,9 @@ test('PR-05: runtime enforces sign-in on main port when HOST is non-loopback and
 
 // --- 18. stop() called during a reload queues cleanly and leaves no open DB ---
 
-test('PR-05 (D5): stop() called while a reload is in progress queues cleanly and closes the new generation database', { timeout: 15_000 }, async () => {
+test('PR-05 (D5): stop() called while a reload is in progress waits for the reload and closes the new generation database', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir();
+  const openedDbs = [];
   let releaseWait;
   const waitGate = new Promise((r) => {
     releaseWait = r;
@@ -1390,6 +1419,11 @@ test('PR-05 (D5): stop() called while a reload is in progress queues cleanly and
     env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
     loadDotenv: false,
     dataDir: dir,
+    openDb: (p) => {
+      const db = openDatabase(p);
+      openedDbs.push(db);
+      return db;
+    },
     linkGuard: {
       async waitForInFlightExchange() {
         enteredWait();
@@ -1401,6 +1435,11 @@ test('PR-05 (D5): stop() called while a reload is in progress queues cleanly and
     warn: () => {},
     error: () => {},
   });
+  t.after(async () => {
+    releaseWait?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 
   try {
     await runtime.start();
@@ -1409,13 +1448,510 @@ test('PR-05 (D5): stop() called while a reload is in progress queues cleanly and
     const reloadPromise = runtime.reload({ force: true });
     await enteredWaitPromise;
 
-    const stopPromise = runtime.stop();
+    let stopFinished = false;
+    const stopPromise = runtime.stop().then(() => {
+      stopFinished = true;
+    });
+
+    // stop() MUST wait for the running reload rather than completing immediately.
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(stopFinished, false, 'stop() must wait for an in-progress reload before completing');
+
     releaseWait();
     const [relResult] = await Promise.allSettled([reloadPromise, stopPromise]);
+    assert.equal(stopFinished, true);
+    assert.equal(relResult.status, 'fulfilled', 'in-flight reload finishes before stop() closes it');
     assert.equal(runtime.current, null);
     assert.equal(gen1.closed, true);
-    assert.ok(relResult.status === 'fulfilled' || relResult.status === 'rejected');
+    assert.equal(openedDbs.length, 2, 'reload should have opened a second generation database');
+    for (const db of openedDbs) {
+      assert.equal(db.open, false, 'every generation database (including the new one) must be closed after stop()');
+    }
   } finally {
+    releaseWait?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- 19. Failing cross-DB copy is all-or-nothing (leaves zero sessions in target DB) ---
+
+test('PR-05 leftover: a failing ui_settings copy leaves zero session rows in the target database', { timeout: 15_000 }, async () => {
+  const dir = mkTmpDir();
+  const password = 'atomic-copy-password-123';
+  const sandboxPath = path.join(dir, 'finance-sandbox.db');
+
+  // Pre-create finance-sandbox.db with an empty ui_settings table whose INSERT trigger fails.
+  const prepDb = openDatabase(sandboxPath);
+  prepDb.exec(`
+    CREATE TABLE IF NOT EXISTS ui_settings (
+      key        TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TRIGGER fail_ui_insert BEFORE INSERT ON ui_settings
+    BEGIN
+      SELECT RAISE(ABORT, 'simulated disk full on ui_settings');
+    END;
+  `);
+  prepDb.close();
+
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      WEB_PUBLIC_PORT: '0',
+      WEB_PUBLIC_URL: 'https://dash.example.com',
+      APP_PASSWORD: password,
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    createPlaid: (cfg) => createFakePlaid({ env: cfg.env, enabled: cfg.enabled }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+
+  try {
+    const addrs = await runtime.start();
+    const localBase = `http://127.0.0.1:${addrs.main.port}`;
+    const publicBase = `http://127.0.0.1:${addrs.public.port}`;
+
+    // Seed a display preference and sign in.
+    const uiRes = await fetch(`${localBase}/api/ui-settings/overview-layout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ value: { theme: 'real-pref' } }),
+    });
+    assert.equal(uiRes.status, 200);
+    const cookie = await loginOn(publicBase, password);
+
+    // Switch real -> sandbox: ui_settings copy fails -> whole copy must roll back!
+    runtime.store.update((s) => {
+      s.mode = 'sandbox';
+    });
+    await assert.rejects(() => runtime.reload(), /simulated disk full on ui_settings/);
+
+    // Target DB must have ZERO session rows.
+    const checkDb = openDatabase(sandboxPath);
+    try {
+      const hasTable = checkDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'web_sessions'").get();
+      const count = hasTable ? checkDb.prepare('SELECT COUNT(*) FROM web_sessions').pluck().get() : 0;
+      assert.equal(count, 0, 'failed cross-DB copy must roll back web_sessions rows too');
+    } finally {
+      checkDb.close();
+    }
+
+    // Sign out while still in real mode, remove the trigger, and switch again: sign-out must NOT be undone.
+    assert.equal(
+      (
+        await fetch(`${publicBase}/logout`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie },
+          body: '{}',
+        })
+      ).status,
+      200
+    );
+
+    const fixDb = openDatabase(sandboxPath);
+    fixDb.exec('DROP TRIGGER fail_ui_insert');
+    fixDb.close();
+
+    const ok = await runtime.reload();
+    assert.equal(ok.reloaded, true);
+    assert.equal(
+      (await fetch(`${publicBase}/api/accounts`, { headers: { Cookie: cookie } })).status,
+      401,
+      'signed-out session must stay signed out after a later successful switch'
+    );
+  } finally {
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- 20. Nothing after the swap can fail reload() ----------------------------
+
+test('PR-05 leftover: a failure after the swap never rejects reload(), still closes unwanted ports, and restarts the sync schedule', { timeout: 15_000 }, async () => {
+  const dir = mkTmpDir();
+  const password = 'post-swap-password-123';
+  const errorLogs = [];
+  const syncedGens = [];
+  let genNum = 0;
+
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      WEB_PUBLIC_PORT: '0',
+      APP_PASSWORD: password,
+      SYNC_INTERVAL_HOURS: String(120 / (60 * 60 * 1000)),
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    syncInitialDelayMs: 60_000,
+    createPlaid: (cfg) => {
+      const myGen = ++genNum;
+      const fake = createFakePlaid({ env: cfg.env, enabled: cfg.enabled });
+      const origSync = fake.syncTransactions.bind(fake);
+      fake.syncTransactions = async (...args) => {
+        syncedGens.push(myGen);
+        return origSync(...args);
+      };
+      return fake;
+    },
+    log: () => {},
+    warn: () => {},
+    error: (...args) => errorLogs.push(args.join(' ')),
+  });
+
+  try {
+    runtime.store.update((s) => {
+      s.web.publicUrl = 'https://remote.example.com';
+      s.plaid.clientId = 'app-client';
+      s.plaid.secrets.sandbox = 'app-sandbox-secret';
+    });
+    const addrs = await runtime.start();
+    const oldPubPort = addrs.public.port;
+    const publicBase = `http://127.0.0.1:${oldPubPort}`;
+    await loginOn(publicBase, password);
+
+    // Force deleteSessionsByHash(oldGen.db, ...) to throw AFTER current = nextGen.
+    runtime.current.db.exec(`
+      CREATE TRIGGER fail_old_session_delete BEFORE DELETE ON web_sessions
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated old DB delete failure');
+      END;
+    `);
+
+    // Switch mode AND turn off publicUrl at the same time.
+    runtime.store.update((s) => {
+      s.mode = 'sandbox';
+      s.web.publicUrl = null;
+    });
+
+    const rel = await runtime.reload();
+    assert.equal(rel.reloaded, true, 'reload() must resolve even when post-swap cleanup throws');
+    assert.equal(rel.mode, 'sandbox');
+    assert.equal(runtime.addresses().public, null, 'unwanted public listener must still be closed');
+    await assert.rejects(
+      () => fetch(`http://127.0.0.1:${oldPubPort}/api/status`),
+      'retired public listener must refuse connections even when post-swap cleanup threw'
+    );
+
+    // Seed a connection in the new generation and confirm its sync schedule restarted and fires.
+    runtime.current.db
+      .prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
+         VALUES ('plaid', 'sandbox', 'item-post-swap', 'tok-post-swap', 'PostSwap Bank')`
+      )
+      .run();
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(syncedGens.includes(2), `expected sync schedule to restart on gen 2 (got ${JSON.stringify(syncedGens)})`);
+    assert.ok(
+      errorLogs.some((line) => line.includes('[reload] old session cleanup failed:')),
+      `expected post-swap error type to be logged (got ${JSON.stringify(errorLogs)})`
+    );
+    assert.equal(
+      errorLogs.some((line) => line.includes('simulated old DB delete failure')),
+      false,
+      'post-swap error log must contain error type only, not raw message'
+    );
+  } finally {
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- 21. Running sync started during reload keeps old DB open until done -----
+
+test('PR-05 leftover: a sync that starts during reload keeps the old database open until it finishes, then closes it', { timeout: 15_000 }, async (t) => {
+  const dir = mkTmpDir();
+  const errorLogs = [];
+  let releaseSync;
+  const syncGate = new Promise((r) => {
+    releaseSync = r;
+  });
+  let syncStarted;
+  const syncStartedPromise = new Promise((r) => {
+    syncStarted = r;
+  });
+  let genCount = 0;
+
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      WEB_PUBLIC_PORT: '0',
+      APP_PASSWORD: 'sync-close-password-123',
+      PLAID_CLIENT_ID: 'env-client',
+      PLAID_SECRET: 'env-secret',
+      PLAID_ENV: 'sandbox',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    createPlaid: (cfg) => {
+      const myGen = ++genCount;
+      const fake = createFakePlaid({ env: cfg.env, enabled: cfg.enabled });
+      const origSync = fake.syncTransactions.bind(fake);
+      fake.syncTransactions = async (...args) => {
+        if (myGen === 1) {
+          syncStarted();
+          await syncGate;
+        }
+        return origSync(...args);
+      };
+      return fake;
+    },
+    log: () => {},
+    warn: () => {},
+    error: (...args) => errorLogs.push(args.join(' ')),
+  });
+  t.after(async () => {
+    releaseSync?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  try {
+    await runtime.start();
+    const gen1 = runtime.current;
+    gen1.db
+      .prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
+         VALUES ('plaid', 'sandbox', 'item-mid-reload', 'tok-mid-reload', 'MidReload Bank')`
+      )
+      .run();
+
+    // Arm a follow-up timer that fires right after Step 4 (while Step 6 opens a new public port).
+    const origRunSync = gen1.app.locals.runSyncAll;
+    let queriedAfterWait = false;
+    gen1.app.locals.runSyncAll = async () => {
+      const res = await origRunSync();
+      // Prove gen1.db is STILL open when sync finishes writing!
+      gen1.db.prepare('SELECT COUNT(*) FROM connections').pluck().get();
+      queriedAfterWait = true;
+      return res;
+    };
+
+    // Start a reload that opens a new public port, and trigger gen1.runBackgroundSync right when
+    // Step 5 builds gen2 (after Step 4's waitForActiveSyncs already returned).
+    let bgSyncPromise = null;
+    const origOpen = runtime.store;
+    assert.ok(origOpen);
+    runtime.store.update((s) => {
+      s.web.publicUrl = 'https://remote.example.com';
+    });
+
+    // Fire a follow-up sync on gen1 just after waitForActiveSyncs via a 5ms timer while reload runs.
+    const reloadPromise = (async () => {
+      // Trigger the background sync right after gen1's waitForActiveSyncs resolves (same turn as Step 6 listen).
+      const origWait = gen1.waitForActiveSyncs.bind(gen1);
+      gen1.waitForActiveSyncs = async (...args) => {
+        await origWait(...args);
+        bgSyncPromise = gen1.runBackgroundSync('follow-up sync');
+      };
+      return runtime.reload();
+    })();
+
+    await syncStartedPromise;
+    const rel = await reloadPromise;
+    assert.equal(rel.reloaded, true);
+    assert.equal(gen1.retired, true);
+    assert.equal(gen1.closed, false, 'old DB must stay open while a sync started mid-reload is still running');
+
+    releaseSync();
+    await bgSyncPromise;
+    assert.equal(queriedAfterWait, true, 'mid-reload sync must finish against the still-open old DB');
+    assert.equal(gen1.closed, true, 'old DB must close immediately once the running sync completes');
+    assert.deepEqual(errorLogs, [], 'mid-reload sync must complete without errors');
+  } finally {
+    releaseSync?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- 22. Item 14: Signed-out session never comes back after a failed old-DB delete ---
+
+test('PR-06 review (Item 14, I6): a signed-out session never returns even when old-DB session deletion failed on an earlier switch', { timeout: 15_000 }, async () => {
+  const dir = mkTmpDir();
+  const password = 'stale-session-password-123';
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      REQUIRE_LOGIN: 'true',
+      APP_PASSWORD: password,
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    createPlaid: (cfg) => createFakePlaid({ env: cfg.env, enabled: cfg.enabled }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+
+  try {
+    runtime.store.update((s) => {
+      s.mode = 'real';
+      s.plaid.clientId = 'app-client';
+      s.plaid.secrets.sandbox = 'app-sandbox-secret';
+    });
+    const addrs = await runtime.start();
+    const base = `http://127.0.0.1:${addrs.main.port}`;
+    const cookie = await loginOn(base, password);
+
+    runtime.current.db.exec(`
+      CREATE TRIGGER fail_session_delete_once BEFORE DELETE ON web_sessions
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated delete error');
+      END;
+    `);
+
+    runtime.store.update((s) => {
+      s.mode = 'sandbox';
+    });
+    const r1 = await runtime.reload();
+    assert.equal(r1.reloaded, true);
+
+    const prodDb = openDatabase(path.join(dir, 'finance-production.db'));
+    try {
+      assert.equal(prodDb.prepare('SELECT COUNT(*) FROM web_sessions').pluck().get(), 1, 'stale row remained in old DB');
+      prodDb.exec('DROP TRIGGER fail_session_delete_once');
+    } finally {
+      prodDb.close();
+    }
+
+    const outRes = await fetch(`${base}/logout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: '{}',
+    });
+    assert.equal(outRes.status, 200);
+    assert.equal((await fetch(`${base}/api/status`, { headers: { Cookie: cookie } })).status, 401);
+
+    runtime.store.update((s) => {
+      s.mode = 'real';
+    });
+    const r2 = await runtime.reload();
+    assert.equal(r2.reloaded, true);
+    assert.equal(
+      (await fetch(`${base}/api/status`, { headers: { Cookie: cookie } })).status,
+      401,
+      'signed-out cookie must NEVER come back as 200 after switching back to the old DB'
+    );
+  } finally {
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- 23. Item 17: retire() throwing after swap + HTTP-started sync keeping old DB open ---
+
+test('PR-06 review (Item 17): retire() throwing never rejects reload() and stop() still closes old DB; HTTP-started sync keeps old DB open until done', { timeout: 15_000 }, async (t) => {
+  const dir = mkTmpDir();
+  const errorLogs = [];
+  let releaseHttpSync;
+  const httpSyncGate = new Promise((r) => {
+    releaseHttpSync = r;
+  });
+  let httpSyncEntered;
+  const httpSyncEnteredPromise = new Promise((r) => {
+    httpSyncEntered = r;
+  });
+  let genIdx = 0;
+
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      PLAID_CLIENT_ID: 'env-client',
+      PLAID_SECRET: 'env-secret',
+      PLAID_ENV: 'sandbox',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    createPlaid: (cfg) => {
+      const myGen = ++genIdx;
+      const fake = createFakePlaid({ env: cfg.env, enabled: cfg.enabled });
+      const origSync = fake.syncTransactions.bind(fake);
+      fake.syncTransactions = async (...args) => {
+        if (myGen === 1) {
+          httpSyncEntered();
+          await httpSyncGate;
+        }
+        return origSync(...args);
+      };
+      return fake;
+    },
+    log: () => {},
+    warn: () => {},
+    error: (...args) => errorLogs.push(args.join(' ')),
+  });
+  t.after(async () => {
+    releaseHttpSync?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  try {
+    const addrs = await runtime.start();
+    const base = `http://127.0.0.1:${addrs.main.port}`;
+    const gen1 = runtime.current;
+    gen1.db
+      .prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
+         VALUES ('plaid', 'sandbox', 'item-http-sync', 'tok-http-sync', 'HttpSync Bank')`
+      )
+      .run();
+
+    let httpSyncFetch = null;
+    const origWait = gen1.waitForActiveSyncs.bind(gen1);
+    gen1.waitForActiveSyncs = async (...args) => {
+      await origWait(...args);
+      httpSyncFetch = fetch(`${base}/api/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      await httpSyncEnteredPromise;
+    };
+
+    const reload1 = runtime.reload({ force: true });
+    await reload1;
+    assert.equal(gen1.closed, false, 'old DB must stay open while HTTP-started /api/sync is running');
+
+    releaseHttpSync();
+    const syncRes = await httpSyncFetch;
+    assert.equal(syncRes.status, 200);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(gen1.closed, true, 'old DB must close once HTTP-started /api/sync finishes');
+
+    const gen2 = runtime.current;
+    gen2.retire = () => {
+      throw new TypeError('simulated retire boom');
+    };
+    const rel2 = await runtime.reload({ force: true });
+    assert.equal(rel2.reloaded, true);
+    assert.ok(errorLogs.some((l) => l.includes('[reload] old generation retire failed: TypeError')));
+    assert.equal(errorLogs.some((l) => l.includes('simulated retire boom')), false);
+
+    await runtime.stop();
+    assert.equal(gen2.db.open, false, 'stop() must still close gen2 DB even when gen2.retire() threw');
+  } finally {
+    releaseHttpSync?.();
+    await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

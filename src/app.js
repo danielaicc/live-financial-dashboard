@@ -21,6 +21,7 @@ import {
   updateManualEntry,
 } from './services/manualEntries.js';
 import { PlaidApiError } from './plaid/client.js';
+import { explainPlaidError, parseInvalidProducts } from './plaid/errors.js';
 import {
   SettingsError,
   deleteGroup,
@@ -118,6 +119,12 @@ export function createApp({
   afterLink = () => {},
   webLogin,
   connectionLimit = 0,
+  mode,
+  clientFingerprint = null,
+  getProductionConnectionsUsed,
+  onProductionConnectionStored,
+  onTrialLimitReached,
+  onLiabilitiesProductStatus,
   updates,
   version,
   instanceId,
@@ -127,6 +134,7 @@ export function createApp({
   const app = express();
   app.disable('x-powered-by');
   const env = plaid.env;
+  const appMode = mode ?? (env === 'sandbox' ? 'sandbox' : 'real');
   const hosts = new Set([...LOCAL_HOSTS, ...allowedHosts.map((h) => h.toLowerCase())]);
   const publicHostnames = new Set(
     allowedHosts
@@ -138,6 +146,24 @@ export function createApp({
   const appVersion = version ?? updates?.currentVersion ?? null;
   const appInstanceId = typeof instanceId === 'string' && instanceId.trim() ? instanceId.trim() : null;
   const capFlags = Object.fromEntries(CAPABILITY_NAMES.map((name) => [name, Boolean(capabilities[name])]));
+  const getUsedConnections =
+    typeof getProductionConnectionsUsed === 'function'
+      ? () => getProductionConnectionsUsed()
+      : () => productionConnectionsUsed(db, clientFingerprint);
+
+  // Setup, Plaid help, and backup routes must NEVER be cached — including 401,
+  // 403, 415, and 400 answers produced by guards before the route handler runs.
+  app.use((req, res, next) => {
+    if (
+      req.path.startsWith('/api/setup/') ||
+      req.path.startsWith('/api/plaid/') ||
+      req.path === '/api/backups' ||
+      req.path.startsWith('/api/backups/')
+    ) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
 
   // Only answer requests addressed to this machine by an expected name.
   // Blocks "DNS rebinding" tricks where a website tries to reach the app.
@@ -216,9 +242,10 @@ export function createApp({
   app.get('/api/status', (req, res) => {
     res.json({
       environment: env,
+      mode: appMode,
       plaidEnabled,
       connections: listConnectionsWithLiabilities(db, env),
-      productionConnectionsUsed: productionConnectionsUsed(db),
+      productionConnectionsUsed: getUsedConnections(),
       connectionLimit,
       syncing: Boolean(syncInFlight),
       capabilities: capFlags,
@@ -235,14 +262,40 @@ export function createApp({
         const conn = getConnection(db, Number(connectionId));
         if (!conn || conn.environment !== env) return res.status(404).json({ error: 'Connection not found.' });
         accessToken = conn.access_token;
-      } else if (env === 'production' && connectionLimit > 0 && productionConnectionsUsed(db) >= connectionLimit) {
+      } else if (env === 'production' && connectionLimit > 0 && getUsedConnections() >= connectionLimit) {
         return res.status(409).json({
           error: `All ${connectionLimit} Plaid connections on your plan are used. See docs/PLAID.md for options.`,
+          code: 'TRIAL_CONNECTION_LIMIT',
+          help: explainPlaidError('TRIAL_CONNECTION_LIMIT'),
         });
       }
       // Only "liabilities" (card APRs and statements) may be added this way.
       const extra = accessToken && Array.isArray(addProducts) ? addProducts.filter((p) => p === 'liabilities') : [];
-      res.json(await plaid.createLinkToken({ accessToken, ...(extra.length ? { addProducts: extra } : {}) }));
+      if (accessToken) {
+        return res.json(await plaid.createLinkToken({ accessToken, ...(extra.length ? { addProducts: extra } : {}) }));
+      }
+
+      // New connection: ask for Liabilities first; if Plaid refuses only
+      // Liabilities, retry once without it and record the status so turning
+      // Liabilities on later heals by itself (plaid-wizard.md).
+      try {
+        const token = await plaid.createLinkToken({});
+        onLiabilitiesProductStatus?.(env, 'ok');
+        return res.json(token);
+      } catch (err) {
+        if (err instanceof PlaidApiError && err.code === 'INVALID_PRODUCT') {
+          const missing = parseInvalidProducts(err.message);
+          if (missing.length === 1 && missing[0] === 'liabilities') {
+            const token = await plaid.createLinkToken({ includeLiabilities: false });
+            onLiabilitiesProductStatus?.(env, 'missing');
+            return res.json(token);
+          }
+        }
+        if (err instanceof PlaidApiError && err.code === 'TRIAL_CONNECTION_LIMIT') {
+          onTrialLimitReached?.();
+        }
+        throw err;
+      }
     } catch (err) {
       next(err);
     }
@@ -255,7 +308,20 @@ export function createApp({
       if (typeof publicToken !== 'string' || !publicToken) {
         return res.status(400).json({ error: 'publicToken is required.' });
       }
-      const connectionId = await addPlaidConnection(db, plaid, publicToken);
+      let connectionId;
+      try {
+        connectionId = await addPlaidConnection(db, plaid, publicToken, {
+          plaidClient: clientFingerprint,
+          onStored: ({ isNew }) => {
+            if (env === 'production') onProductionConnectionStored?.({ isNew });
+          },
+        });
+      } catch (err) {
+        if (err instanceof PlaidApiError && err.code === 'TRIAL_CONNECTION_LIMIT') {
+          onTrialLimitReached?.();
+        }
+        throw err;
+      }
       const result = await syncConnection(db, plaid, connectionId);
       afterLink(connectionId);
       res.json({ connectionId, sync: result });
@@ -495,6 +561,7 @@ export function createApp({
       return res.status(502).json({
         error: err.message,
         code: err.code,
+        help: explainPlaidError(err.code, { message: err.message }),
         ...(err.request_id ? { request_id: err.request_id } : {}),
       });
     }

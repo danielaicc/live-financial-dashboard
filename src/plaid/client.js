@@ -20,6 +20,7 @@ export const REAUTH_ERROR_CODES = new Set([
   'INVALID_CREDENTIALS',
   'INVALID_MFA',
   'USER_SETUP_REQUIRED',
+  'NO_ACCOUNTS',
 ]);
 
 const CLIENT_NAME = 'Personal Finance Dashboard';
@@ -32,13 +33,24 @@ const DAYS_OF_HISTORY = 730;
  * small interface, so tests can swap in a fake and another provider could be
  * added later without touching the sync code.
  */
-export function createPlaidClient({ enabled = true, clientId, secret, env, redirectUri, countryCodes = ['US'], language = 'en', adapter }) {
+export function createPlaidClient({
+  enabled = true,
+  clientId,
+  secret,
+  env,
+  redirectUri,
+  countryCodes = ['US'],
+  language = 'en',
+  timeoutMs = 30_000,
+  adapter,
+}) {
   if (!enabled) return createDisabledPlaidClient(env);
 
   const api = new PlaidApi(
     new Configuration({
       basePath: PlaidEnvironments[env],
       baseOptions: {
+        timeout: timeoutMs,
         headers: {
           'PLAID-CLIENT-ID': clientId,
           'PLAID-SECRET': secret,
@@ -47,6 +59,13 @@ export function createPlaidClient({ enabled = true, clientId, secret, env, redir
       },
     })
   );
+
+  const reqOpts = ({ signal, timeoutMs: callTimeout } = {}) => {
+    const out = {};
+    if (signal) out.signal = signal;
+    if (Number.isFinite(callTimeout) && callTimeout > 0) out.timeout = callTimeout;
+    return Object.keys(out).length ? out : undefined;
+  };
 
   const call = async (fn) => {
     try {
@@ -59,6 +78,9 @@ export function createPlaidClient({ enabled = true, clientId, secret, env, redir
       }
       // Re-throw a plain error: the original carries the request headers,
       // including the Plaid secret, and must never be printed or logged.
+      if (err?.code === 'ERR_CANCELED' || err?.code === 'ECONNABORTED' || err?.name === 'CanceledError' || err?.name === 'AbortError') {
+        throw new PlaidApiError('PLAID_UNREACHABLE', 'The request to Plaid timed out.', 'TIMEOUT');
+      }
       const status = err?.response?.status;
       throw new PlaidApiError(
         'PLAID_UNREACHABLE',
@@ -76,7 +98,7 @@ export function createPlaidClient({ enabled = true, clientId, secret, env, redir
      * Creates a Link token. With `accessToken` it opens Link in "update mode"
      * to repair an existing connection, which does NOT use a new connection.
      */
-    async createLinkToken({ accessToken, addProducts } = {}) {
+    async createLinkToken({ accessToken, addProducts, includeLiabilities = true, signal, timeoutMs: callTimeout } = {}) {
       const request = {
         user: { client_user_id: CLIENT_USER_ID },
         client_name: CLIENT_NAME,
@@ -92,16 +114,34 @@ export function createPlaidClient({ enabled = true, clientId, secret, env, redir
       } else {
         request.products = ['transactions'];
         request.transactions = { days_requested: DAYS_OF_HISTORY };
-        // Ask up front for card APRs, statements and due dates too.
-        request.additional_consented_products = ['liabilities'];
+        // Ask up front for card APRs, statements and due dates too when enabled.
+        if (includeLiabilities) request.additional_consented_products = ['liabilities'];
       }
-      const data = await call(() => api.linkTokenCreate(request));
+      const data = await call(() => api.linkTokenCreate(request, reqOpts({ signal, timeoutMs: callTimeout })));
       return { linkToken: data.link_token, expiration: data.expiration };
     },
 
-    async exchangePublicToken(publicToken) {
-      const data = await call(() => api.itemPublicTokenExchange({ public_token: publicToken }));
+    async exchangePublicToken(publicToken, opts = {}) {
+      const data = await call(() => api.itemPublicTokenExchange({ public_token: publicToken }, reqOpts(opts)));
       return { accessToken: data.access_token, itemId: data.item_id };
+    },
+
+    async createSandboxPublicToken(institutionId, products = ['transactions'], opts = {}) {
+      const data = await call(() =>
+        api.sandboxPublicTokenCreate(
+          {
+            institution_id: institutionId,
+            initial_products: products,
+          },
+          reqOpts(opts)
+        )
+      );
+      return { publicToken: data.public_token };
+    },
+
+    async removeItem(accessToken, opts = {}) {
+      await call(() => api.itemRemove({ access_token: accessToken }, reqOpts(opts)));
+      return { removed: true };
     },
 
     async getInstitution(accessToken) {
@@ -123,8 +163,8 @@ export function createPlaidClient({ enabled = true, clientId, secret, env, redir
      * refreshed several times a day) rather than the paid real-time
      * /accounts/balance/get endpoint.
      */
-    async getAccounts(accessToken) {
-      const data = await call(() => api.accountsGet({ access_token: accessToken }));
+    async getAccounts(accessToken, opts = {}) {
+      const data = await call(() => api.accountsGet({ access_token: accessToken }, reqOpts(opts)));
       return data.accounts;
     },
 
@@ -172,6 +212,8 @@ export function createDisabledPlaidClient(env = 'production') {
     enabled: false,
     createLinkToken: off,
     exchangePublicToken: off,
+    createSandboxPublicToken: off,
+    removeItem: off,
     getInstitution: off,
     getAccounts: off,
     getLiabilities: off,

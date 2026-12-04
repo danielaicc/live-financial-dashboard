@@ -2,21 +2,46 @@
  * Saves a newly linked Plaid login. Called after Plaid Link succeeds in the
  * browser and hands us a short-lived public token.
  */
-export async function addPlaidConnection(db, plaid, publicToken) {
+export async function addPlaidConnection(db, plaid, publicToken, { plaidClient = null, onStored } = {}) {
   const { accessToken, itemId } = await plaid.exchangePublicToken(publicToken);
+
+  const existed = Boolean(
+    db.prepare(`SELECT 1 FROM connections WHERE provider = 'plaid' AND provider_item_id = ?`).get(itemId)
+  );
 
   const row = db
     .prepare(
-      `INSERT INTO connections (provider, environment, provider_item_id, access_token)
-       VALUES ('plaid', ?, ?, ?)
+      `INSERT INTO connections (provider, environment, provider_item_id, access_token, plaid_client)
+       VALUES ('plaid', ?, ?, ?, ?)
        ON CONFLICT (provider, provider_item_id) DO UPDATE SET
-         access_token = excluded.access_token, status = 'active'
+         access_token = excluded.access_token,
+         status = 'active',
+         plaid_client = COALESCE(excluded.plaid_client, connections.plaid_client)
        RETURNING id`
     )
-    .get(plaid.env, itemId, accessToken);
+    .get(plaid.env, itemId, accessToken, plaidClient ?? null);
+
+  if (typeof onStored === 'function') {
+    onStored({ id: row.id, isNew: !existed });
+  }
 
   await fillInstitutionInfo(db, plaid, row.id, accessToken);
   return row.id;
+}
+
+/**
+ * Fills in `plaid_client` on pre-migration connection rows (`NULL`) for the
+ * given environment when the database opens with Plaid keys in use (D7).
+ */
+export function backfillConnectionPlaidClient(db, environment, plaidClient) {
+  if (!plaidClient) return 0;
+  return db
+    .prepare(
+      `UPDATE connections
+          SET plaid_client = ?
+        WHERE provider = 'plaid' AND environment = ? AND plaid_client IS NULL`
+    )
+    .run(plaidClient, environment).changes;
 }
 
 /**
@@ -60,13 +85,55 @@ export function listConnections(db, environment) {
 }
 
 /**
- * How many Plaid Production connections have ever been made from this app.
- * Plaid's free Trial plan allows a fixed number for life, and removing one
- * does not give it back (see PLAID_CONNECTION_LIMIT).
+ * How many Plaid Production connections have been made in this database for the
+ * given Plaid account fingerprint (or all Production rows when no fingerprint is
+ * supplied, matching pre-D7 behavior and the live demo).
  */
-export function productionConnectionsUsed(db) {
+export function productionConnectionsUsed(db, plaidClient = null) {
+  if (!plaidClient) {
+    return db
+      .prepare(`SELECT COUNT(*) FROM connections WHERE provider = 'plaid' AND environment = 'production'`)
+      .pluck()
+      .get();
+  }
   return db
-    .prepare(`SELECT COUNT(*) FROM connections WHERE provider = 'plaid' AND environment = 'production'`)
+    .prepare(
+      `SELECT COUNT(*) FROM connections
+        WHERE provider = 'plaid' AND environment = 'production'
+          AND (plaid_client = ? OR plaid_client IS NULL)`
+    )
     .pluck()
-    .get();
+    .get(plaidClient);
+}
+
+/**
+ * Counts Production connection rows that belong to a different Plaid account
+ * than `plaidClient`. When `includeUnassigned` is true, pre-migration rows with
+ * `plaid_client IS NULL` are also counted.
+ */
+export function otherAccountProductionConnections(db, plaidClient, { includeUnassigned = false } = {}) {
+  if (!plaidClient) {
+    return db
+      .prepare(`SELECT COUNT(*) FROM connections WHERE provider = 'plaid' AND environment = 'production'`)
+      .pluck()
+      .get();
+  }
+  if (includeUnassigned) {
+    return db
+      .prepare(
+        `SELECT COUNT(*) FROM connections
+          WHERE provider = 'plaid' AND environment = 'production'
+            AND (plaid_client IS NULL OR plaid_client != ?)`
+      )
+      .pluck()
+      .get(plaidClient);
+  }
+  return db
+    .prepare(
+      `SELECT COUNT(*) FROM connections
+        WHERE provider = 'plaid' AND environment = 'production'
+          AND plaid_client IS NOT NULL AND plaid_client != ?`
+    )
+    .pluck()
+    .get(plaidClient);
 }

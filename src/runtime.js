@@ -24,17 +24,25 @@
  *      sync, re-arms follow-up syncs, and notifies the link-session service.
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { openDatabase } from './db/index.js';
+import Database from 'better-sqlite3';
+import { backupDatabase, openDatabase } from './db/index.js';
 import { createPlaidClient } from './plaid/client.js';
+import { createPlaidSetupRoutes, createPlaidSetupService } from './plaid/setup.js';
+import {
+  backfillConnectionPlaidClient,
+  otherAccountProductionConnections,
+  productionConnectionsUsed,
+} from './services/connections.js';
 import { createApp } from './app.js';
 import { createMcpHttpApp } from './mcp/http.js';
 import { createLoginRateLimiter, createWebLogin } from './webAuth.js';
 import { createUpdateChecker, readPackageInfo } from './updates.js';
-import { createSettingsStore } from './settings/store.js';
+import { clientFingerprint, createSettingsStore } from './settings/store.js';
 import { resolveConfig } from './settings/resolve.js';
 import {
   classifyDatabaseLocation,
@@ -83,49 +91,56 @@ function ensureUiSettingsTable(db) {
  * from `oldDb` once the swap succeeds (move semantics, D5 + Invariant I6).
  */
 function stageCrossDbState(oldDb, nextDb, nowSeconds) {
-  const movedTokenHashes = [];
+  const sessionRows = tableExists(oldDb, 'web_sessions')
+    ? oldDb
+        .prepare('SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ?')
+        .all(nowSeconds)
+    : [];
+  const targetHasSessionsTable = tableExists(nextDb, 'web_sessions');
 
-  if (tableExists(oldDb, 'web_sessions')) {
-    const rows = oldDb
-      .prepare('SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ?')
-      .all(nowSeconds);
-    if (rows.length > 0) {
-      ensureWebSessionsTable(nextDb);
-      const insert = nextDb.prepare(
-        'INSERT OR REPLACE INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, ?)'
-      );
-      const tx = nextDb.transaction((items) => {
-        for (const r of items) {
-          insert.run(r.token_hash, r.expires_at, r.created_at);
-        }
-      });
-      tx(rows);
-      for (const r of rows) movedTokenHashes.push(r.token_hash);
-    }
-  }
-
+  let uiRows = [];
   if (tableExists(oldDb, 'ui_settings')) {
     const rows = oldDb.prepare('SELECT key, value_json, updated_at FROM ui_settings').all();
     if (rows.length > 0) {
       const targetHasRows =
         tableExists(nextDb, 'ui_settings') &&
         nextDb.prepare('SELECT COUNT(*) FROM ui_settings').pluck().get() > 0;
-      if (!targetHasRows) {
-        ensureUiSettingsTable(nextDb);
-        const insert = nextDb.prepare(
-          'INSERT OR REPLACE INTO ui_settings (key, value_json, updated_at) VALUES (?, ?, ?)'
-        );
-        const tx = nextDb.transaction((items) => {
-          for (const r of items) {
-            insert.run(r.key, r.value_json, r.updated_at);
-          }
-        });
-        tx(rows);
-      }
+      if (!targetHasRows) uiRows = rows;
     }
   }
 
-  return movedTokenHashes;
+  if (!targetHasSessionsTable && sessionRows.length === 0 && uiRows.length === 0) return [];
+
+  // Make nextDb.web_sessions match oldDb's unexpired sessions exactly (all or
+  // nothing), so even if a previous post-swap delete from oldDb failed, a
+  // signed-out session can never come back when switching modes again (I6).
+  const copyAll = nextDb.transaction(() => {
+    if (targetHasSessionsTable || sessionRows.length > 0) {
+      ensureWebSessionsTable(nextDb);
+      nextDb.prepare('DELETE FROM web_sessions').run();
+      if (sessionRows.length > 0) {
+        const insertSession = nextDb.prepare(
+          'INSERT OR REPLACE INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, ?)'
+        );
+        for (const r of sessionRows) {
+          insertSession.run(r.token_hash, r.expires_at, r.created_at);
+        }
+      }
+    }
+
+    if (uiRows.length > 0) {
+      ensureUiSettingsTable(nextDb);
+      const insertUi = nextDb.prepare(
+        'INSERT OR REPLACE INTO ui_settings (key, value_json, updated_at) VALUES (?, ?, ?)'
+      );
+      for (const r of uiRows) {
+        insertUi.run(r.key, r.value_json, r.updated_at);
+      }
+    }
+  });
+  copyAll();
+
+  return sessionRows.map((r) => r.token_hash);
 }
 
 /** Removes moved sessions from a database (after a swap succeeds, or on rollback). */
@@ -262,6 +277,8 @@ export function createRuntime({
   dataDir,
   openDb = openDatabase,
   createPlaid = createPlaidClient,
+  plaidFactory = createPlaid,
+  createPlaidSetup = createPlaidSetupService,
   createMcpApp = createMcpHttpApp,
   createRouteGroups,
   linkGuard,
@@ -274,6 +291,7 @@ export function createRuntime({
   syncInitialDelayMs = DEFAULT_SYNC_INITIAL_DELAY_MS,
   listenerCloseGraceMs = DEFAULT_LISTENER_CLOSE_GRACE_MS,
   stopConnectionGraceMs = DEFAULT_STOP_CONNECTION_GRACE_MS,
+  selfTestTimeoutMs,
   log = console.log,
   warn = console.warn,
   error = console.error,
@@ -290,6 +308,10 @@ export function createRuntime({
 
   const store = createSettingsStore(resolvedDataDir);
   const rateLimiter = createLoginRateLimiter({ now });
+  const envObservedProducts = {
+    sandbox: { transactions: 'unknown', liabilities: 'unknown' },
+    production: { transactions: 'unknown', liabilities: 'unknown' },
+  };
 
   let nextGenId = 1;
   let current = null;
@@ -367,10 +389,343 @@ export function createRuntime({
     forceTimer.unref?.();
   }
 
+  // In-memory high-water fallback when settings.json is unreadable/damaged (Item 3).
+  const memProductionCounters = new Map();
+  // Serializes Plaid setup mutations + reload so concurrent saves cannot clobber each other (Items 1, 9).
+  let settingsMutationQueue = Promise.resolve();
+  // Read-only cache for Production DB counts while in practice mode (Item 4: zero per-request open/migrate).
+  let prodDbReadCache = { path: null, statKey: null, countsByFp: new Map() };
+
   function resolveCurrentConfig() {
     const settings = store.read();
     return resolveConfig(env, settings, { rootDir, dataDir: resolvedDataDir });
   }
+
+  function productionDbPath() {
+    return env.DATABASE_PATH
+      ? path.resolve(rootDir, env.DATABASE_PATH)
+      : path.join(resolvedDataDir, 'finance-production.db');
+  }
+
+  function statKeyForDb(dbPath) {
+    try {
+      const mainSt = fs.statSync(dbPath);
+      let walPart = '';
+      try {
+        const walSt = fs.statSync(`${dbPath}-wal`);
+        walPart = `|${walSt.mtimeMs}:${walSt.size}`;
+      } catch {
+        // No WAL file.
+      }
+      return `${mainSt.mtimeMs}:${mainSt.size}${walPart}`;
+    } catch {
+      return null;
+    }
+  }
+
+  function withReadOnlyProductionDb(fn, fallback) {
+    const prodPath = productionDbPath();
+    if (current && !current.closed && normalizeDbKey(current.config.databasePath) === normalizeDbKey(prodPath)) {
+      return fn(current.db);
+    }
+    if (prodPath === ':memory:' || !fs.existsSync(prodPath)) return fallback;
+    let roDb = null;
+    try {
+      roDb = new Database(prodPath, { readonly: true, fileMustExist: true });
+      return fn(roDb);
+    } catch {
+      return fallback;
+    } finally {
+      try {
+        roDb?.close();
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+
+  function readProductionDbCountCached(fp, targetConfig, targetDb = null) {
+    const prodPath = productionDbPath();
+    const normProd = normalizeDbKey(prodPath);
+    const liveDb =
+      targetDb && normalizeDbKey(targetConfig.databasePath) === normProd
+        ? targetDb
+        : current && !current.closed && normalizeDbKey(current.config.databasePath) === normProd
+          ? current.db
+          : null;
+
+    const cacheKey = fp || '';
+    if (liveDb) {
+      const count = productionConnectionsUsed(liveDb, fp);
+      const statKey = prodPath !== ':memory:' ? statKeyForDb(prodPath) : null;
+      if (statKey) {
+        if (prodDbReadCache.path !== normProd || prodDbReadCache.statKey !== statKey) {
+          prodDbReadCache = { path: normProd, statKey, countsByFp: new Map() };
+        }
+        prodDbReadCache.countsByFp.set(cacheKey, count);
+      }
+      return count;
+    }
+
+    if (prodPath === ':memory:') return 0;
+    const statKey = statKeyForDb(prodPath);
+    if (!statKey) return 0;
+
+    if (
+      prodDbReadCache.path === normProd &&
+      prodDbReadCache.statKey === statKey &&
+      prodDbReadCache.countsByFp.has(cacheKey)
+    ) {
+      return prodDbReadCache.countsByFp.get(cacheKey);
+    }
+
+    const count = withReadOnlyProductionDb((pdb) => productionConnectionsUsed(pdb, fp), 0);
+    if (prodDbReadCache.path !== normProd || prodDbReadCache.statKey !== statKey) {
+      prodDbReadCache = { path: normProd, statKey, countsByFp: new Map() };
+    }
+    prodDbReadCache.countsByFp.set(cacheKey, count);
+    return count;
+  }
+
+  function readStoredCounterSafe(fp) {
+    if (!fp) return 0;
+    const memVal = memProductionCounters.get(fp) ?? 0;
+    try {
+      const storedVal = store.read().counters.productionConnections[fp] ?? 0;
+      const best = Math.max(storedVal, memVal);
+      memProductionCounters.set(fp, best);
+      return best;
+    } catch (err) {
+      error('[runtime] settings counter read failed:', err instanceof Error ? err.name : 'Error');
+      return memVal;
+    }
+  }
+
+  function raiseProductionCounterSafe(fp, minValue) {
+    if (!fp || !Number.isInteger(minValue) || minValue <= 0) return;
+    const prevMem = memProductionCounters.get(fp) ?? 0;
+    const target = Math.max(prevMem, minValue);
+    memProductionCounters.set(fp, target);
+    try {
+      const currentStored = store.read().counters.productionConnections[fp] ?? 0;
+      if (currentStored >= target) return;
+      store.update((s) => {
+        const prev = s.counters.productionConnections[fp] ?? 0;
+        s.counters.productionConnections[fp] = Math.max(prev, target);
+      });
+    } catch (err) {
+      // Never fail a bank link or status check if settings.json is damaged (Item 3).
+      error('[runtime] settings counter write failed:', err instanceof Error ? err.name : 'Error');
+    }
+  }
+
+  function getProductionConnectionsUsedFor(targetConfig, targetDb = null) {
+    const fp = clientFingerprint(targetConfig.plaid.clientId);
+    const counterVal = readStoredCounterSafe(fp);
+    const dbCount = readProductionDbCountCached(fp, targetConfig, targetDb);
+    return Math.max(counterVal, dbCount);
+  }
+
+  async function doMutatePlaidAndReload(mutateFn, reloadOpts = {}) {
+    const existedBefore = fs.existsSync(store.path);
+    const before = store.read();
+    const beforeMode = before.mode;
+    const beforePlaid = structuredClone(before.plaid);
+
+    // D6: hand src/plaid/setup.js ONLY the Plaid group and mode (never password or counters).
+    store.update((s) => {
+      const draft = { mode: s.mode, plaid: s.plaid };
+      mutateFn(draft);
+      s.mode = draft.mode;
+      s.plaid = draft.plaid;
+    });
+
+    try {
+      return await reload(reloadOpts);
+    } catch (err) {
+      // Roll back ONLY mode & plaid atomically via store.update (temp file + fsync + rename),
+      // so concurrent counter bumps (e.g. a bank linked during a running sync) are preserved!
+      try {
+        if (!existedBefore) {
+          const cur = store.read();
+          const hasOtherData =
+            Object.keys(cur.counters.productionConnections).length > 0 ||
+            Boolean(cur.password) ||
+            Boolean(cur.web.publicUrl) ||
+            Boolean(cur.onboarding.completedAt);
+          if (!hasOtherData) {
+            fs.rmSync(store.path, { force: true });
+          } else {
+            store.update((s) => {
+              s.mode = beforeMode;
+              s.plaid = structuredClone(beforePlaid);
+            });
+          }
+        } else {
+          store.update((s) => {
+            s.mode = beforeMode;
+            s.plaid = structuredClone(beforePlaid);
+          });
+        }
+      } catch (rbErr) {
+        // Log only the error type (D6: never log settings contents) and signal failed rollback.
+        error('[reload] rollback failed:', rbErr instanceof Error ? rbErr.name : 'Error');
+        if (err && typeof err === 'object') {
+          err.rollbackFailed = true;
+        }
+      }
+      throw err;
+    }
+  }
+
+  function mutatePlaidAndReload(mutateFn, reloadOpts = {}) {
+    const run = settingsMutationQueue.then(
+      () => doMutatePlaidAndReload(mutateFn, reloadOpts),
+      () => doMutatePlaidAndReload(mutateFn, reloadOpts)
+    );
+    settingsMutationQueue = run.catch(() => {});
+    return run;
+  }
+
+  const plaidSetup = createPlaidSetup({
+    now,
+    selfTestTimeoutMs,
+    getSnapshot() {
+      const cfg = current ? current.config : resolveCurrentConfig();
+      const pub = store.publicView();
+      const envManaged = cfg.sources.plaid === 'environment';
+      const hasAnyAppKey = Boolean(
+        pub.plaid.hasClientId || pub.plaid.keys.sandbox.saved || pub.plaid.keys.production.saved
+      );
+      const managedBy = envManaged ? 'environment' : hasAnyAppKey ? 'app' : 'none';
+      const lockedReason = envManaged
+        ? cfg.cloudHost
+          ? `Your keys are set in ${cfg.cloudHost}'s environment settings.`
+          : 'Your keys are set in your .env file.'
+        : null;
+      return {
+        managedBy,
+        lockedReason,
+        mode: cfg.mode,
+        plaidEnabled: cfg.plaid.enabled,
+        clientIdHint: envManaged
+          ? cfg.plaid.clientId
+            ? cfg.plaid.clientId.slice(-4)
+            : null
+          : pub.plaid.clientIdHint,
+        keys: envManaged
+          ? {
+              sandbox: { saved: cfg.plaid.env === 'sandbox', verifiedAt: null },
+              production: { saved: cfg.plaid.env === 'production', verifiedAt: null },
+            }
+          : pub.plaid.keys,
+        products: envManaged
+          ? {
+              sandbox: { ...envObservedProducts.sandbox },
+              production: { ...envObservedProducts.production },
+            }
+          : pub.plaid.products,
+        plan: envManaged ? null : pub.plaid.plan,
+        liveSince: envManaged ? null : pub.plaid.liveSince,
+        connectionsUsed: getProductionConnectionsUsedFor(cfg, current && !current.closed ? current.db : null),
+        connectionLimit: cfg.plaid.connectionLimit,
+        databasePathForced: Boolean(env.DATABASE_PATH),
+        advanced: {
+          linkMode: cfg.plaid.linkMode,
+          linkModeManagedBy: cfg.sources.linkMode,
+          redirectUri: cfg.plaid.redirectUri ?? null,
+          redirectUriManagedBy: cfg.sources.redirectUri,
+          redirectUriToRegister: cfg.knownHttpsUrl ? `${cfg.knownHttpsUrl}/` : null,
+        },
+      };
+    },
+    inspectKeysState({ candidateClientId, expect }) {
+      const s = store.read();
+      const savedClientId = s.plaid.clientId;
+      const slotOccupied = Boolean(s.plaid.secrets[expect]);
+      const clientChanged = Boolean(savedClientId && candidateClientId && savedClientId !== candidateClientId);
+      const newFp = candidateClientId ? clientFingerprint(candidateClientId) : null;
+      const sameAsSaved = Boolean(savedClientId && candidateClientId && savedClientId === candidateClientId);
+      const hasOtherAccountProductionConnections =
+        !sameAsSaved && newFp
+          ? withReadOnlyProductionDb(
+              (pdb) => otherAccountProductionConnections(pdb, newFp, { includeUnassigned: clientChanged }) > 0,
+              false
+            )
+          : false;
+      return {
+        hasSavedClientId: Boolean(savedClientId),
+        slotOccupied,
+        clientChanged,
+        hasOtherAccountProductionConnections,
+      };
+    },
+    resolveEffectiveClientId() {
+      return store.read().plaid.clientId || null;
+    },
+    createTempPlaidClient({ clientId, secret, env: plaidEnv }) {
+      const cfg = current ? current.config : resolveCurrentConfig();
+      return plaidFactory({
+        enabled: true,
+        clientId,
+        secret,
+        env: plaidEnv,
+        countryCodes: cfg.plaid.countryCodes,
+        language: cfg.plaid.language,
+        timeoutMs: selfTestTimeoutMs,
+      });
+    },
+    createSavedSandboxClient() {
+      const s = store.read();
+      if (!s.plaid.clientId || !s.plaid.secrets.sandbox) return null;
+      const cfg = current ? current.config : resolveCurrentConfig();
+      return plaidFactory({
+        enabled: true,
+        clientId: s.plaid.clientId,
+        secret: s.plaid.secrets.sandbox,
+        env: 'sandbox',
+        countryCodes: cfg.plaid.countryCodes,
+        language: cfg.plaid.language,
+        timeoutMs: selfTestTimeoutMs,
+      });
+    },
+    mutatePlaidAndReload,
+    markSandboxVerified(iso) {
+      store.update((s) => {
+        s.plaid.verifiedAt.sandbox = iso;
+      });
+    },
+    createManualBackup() {
+      const prodPath = productionDbPath();
+      if (!current || current.closed || prodPath === ':memory:') {
+        return {
+          ok: false,
+          statusCode: 400,
+          body: { ok: false, error: 'Cannot back up an in-memory database.' },
+        };
+      }
+      // Always back up the real-data database, even when currently viewing practice mode (Item 5).
+      let file;
+      if (normalizeDbKey(current.config.databasePath) === normalizeDbKey(prodPath)) {
+        file = backupDatabase(current.db, prodPath, 'manual', { manual: true });
+      } else {
+        const prodDb = openDb(prodPath);
+        try {
+          file = backupDatabase(prodDb, prodPath, 'manual', { manual: true });
+        } finally {
+          prodDb.close();
+        }
+      }
+      return {
+        ok: true,
+        body: {
+          ok: true,
+          filename: path.basename(file),
+          createdAt: new Date(now()).toISOString(),
+        },
+      };
+    },
+  });
 
   function dispatchWeb(req, res, { isPublicListener = false } = {}) {
     req.isPublicListener = isPublicListener;
@@ -481,13 +836,17 @@ export function createRuntime({
       },
 
       trackSync(promise) {
-        activeSyncs.add(promise);
-        promise
-          .catch(() => {})
-          .finally(() => {
-            activeSyncs.delete(promise);
-          });
-        return promise;
+        const tracked = Promise.resolve(promise).finally(() => {
+          activeSyncs.delete(tracked);
+          gen.maybeClose();
+        });
+        activeSyncs.add(tracked);
+        tracked.catch(() => {});
+        return tracked;
+      },
+
+      hasActiveWork() {
+        return gen.inFlight > 0 || activeSyncs.size > 0 || Boolean(gen.app?.locals?.getSyncInFlight?.());
       },
 
       async waitForActiveSyncs(maxWaitMs = Infinity) {
@@ -625,7 +984,7 @@ export function createRuntime({
 
       maybeClose() {
         if (!gen.retired || gen.closed) return;
-        if (gen.inFlight <= 0) {
+        if (!gen.hasActiveWork()) {
           gen.closeDbNow();
         }
       },
@@ -634,10 +993,14 @@ export function createRuntime({
         if (gen.retired) return;
         gen.retired = true;
         gen.cancelAllTimers();
-        if (gen.inFlight <= 0) {
+        if (!gen.hasActiveWork()) {
           gen.closeDbNow();
         } else {
           retiredGenerations.add(gen);
+          const httpSync = gen.app?.locals?.getSyncInFlight?.();
+          if (httpSync && !activeSyncs.has(httpSync)) {
+            httpSync.catch(() => {}).finally(() => gen.maybeClose());
+          }
           closeGraceTimer = setTimeout(() => {
             gen.closeDbNow();
           }, oldDbCloseGraceMs);
@@ -647,7 +1010,20 @@ export function createRuntime({
     };
 
     try {
-      plaid = createPlaid(config.plaid);
+      const fp = clientFingerprint(config.plaid.clientId);
+      if (config.plaid.enabled && fp) {
+        backfillConnectionPlaidClient(db, config.plaid.env, fp);
+      }
+      // D7 (Item 2): persist the high-water Production connection count from
+      // pre-existing rows (e.g. upgraded from main) so deleting a row never lowers "used".
+      if (fp && normalizeDbKey(config.databasePath) === normalizeDbKey(productionDbPath())) {
+        const existingProdCount = readProductionDbCountCached(fp, config, db);
+        if (existingProdCount > 0) {
+          raiseProductionCounterSafe(fp, existingProdCount);
+        }
+      }
+
+      plaid = plaidFactory(config.plaid);
       gen.plaid = plaid;
 
       if (config.web.enabled || config.web.loginOnMainPort) {
@@ -737,6 +1113,7 @@ export function createRuntime({
 
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
       // never the settings store, the resolved configuration, or the runtime.
+      const builtInRoutes = [createPlaidSetupRoutes({ plaidSetup, webLogin }), diagnosticsRoutes];
       const extra = createRouteGroups
         ? createRouteGroups({
             db,
@@ -744,7 +1121,7 @@ export function createRuntime({
             webLogin,
             mode: config.mode,
             reload: (opts) => reload(opts),
-            services: {},
+            services: { plaidSetup },
           }) || {}
         : {};
 
@@ -755,10 +1132,39 @@ export function createRuntime({
         instanceId: (env.DASHBOARD_INSTANCE_ID || '').trim() || undefined,
         plaid,
         webLogin,
+        mode: config.mode,
+        clientFingerprint: fp,
         connectionLimit: config.plaid.connectionLimit,
+        getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
+        onProductionConnectionStored: ({ isNew }) => {
+          if (!fp) return;
+          const dbCount = readProductionDbCountCached(fp, config, db);
+          const prev = readStoredCounterSafe(fp);
+          raiseProductionCounterSafe(fp, Math.max(isNew ? prev + 1 : prev, dbCount));
+        },
+        onTrialLimitReached: () => {
+          if (!fp || config.plaid.connectionLimit <= 0) return;
+          raiseProductionCounterSafe(fp, config.plaid.connectionLimit);
+        },
+        onLiabilitiesProductStatus: (envName, state) => {
+          if (envName !== 'sandbox' && envName !== 'production') return;
+          if (config.sources.plaid === 'environment') {
+            envObservedProducts[envName].liabilities = state;
+            return;
+          }
+          try {
+            const cur = store.read();
+            if (cur.plaid.products[envName].liabilities === state) return;
+            store.update((s) => {
+              s.plaid.products[envName].liabilities = state;
+            });
+          } catch (err) {
+            error('[runtime] liabilities status write failed:', err instanceof Error ? err.name : 'Error');
+          }
+        },
         allowedHosts: config.allowedHosts,
-        routes: [diagnosticsRoutes, ...(extra.routes || [])],
-        capabilities: { diagnostics: true, ...(extra.capabilities || {}) },
+        routes: [...builtInRoutes, ...(extra.routes || [])],
+        capabilities: { plaidSetup: true, diagnostics: true, ...(extra.capabilities || {}) },
         afterLink: (connectionId) => {
           if (gen.retired) return;
           const dbKey = normalizeDbKey(gen.config.databasePath);
@@ -889,6 +1295,7 @@ export function createRuntime({
     }
 
     let schedulePaused = false;
+    let swapped = false;
     let nextGen = null;
     let openedPublicServer = null;
     let openedPublicAddr = null;
@@ -922,85 +1329,140 @@ export function createRuntime({
         await listenServer(openedMcpServer, nextConfig.mcp.port, nextConfig.mcp.host, 'AI agent (MCP) server');
       }
 
-      // Step 7: swap in one synchronous step with no `await` inside: write
-      // sessions to the new DB, switch `current`, swap listener pointers,
-      // delete moved sessions from the old DB, and cancel all old timers.
+      // Step 7: swap in one synchronous step with no `await` inside: copy
+      // sessions and ui_settings atomically in one transaction, switch `current`,
+      // swap listener pointers, delete moved sessions from the old DB, and retire
+      // the old generation. Once `current = nextGen` runs, nothing after the swap
+      // may fail `reload()`.
       const dbChanged = normalizeDbKey(oldGen.config.databasePath) !== normalizeDbKey(nextConfig.databasePath);
       let movedTokenHashes = [];
+      if (dbChanged) {
+        movedTokenHashes = stageCrossDbState(oldGen.db, nextGen.db, Math.floor(now() / 1000));
+      }
+
       let oldPublicToRetire = null;
       let oldMcpToRetire = null;
+      let publicOpened = false;
+      let mcpOpened = false;
 
-      try {
-        if (dbChanged) {
-          movedTokenHashes = stageCrossDbState(oldGen.db, nextGen.db, Math.floor(now() / 1000));
+      current = nextGen;
+      swapped = true;
+
+      if (!wantPublicKey) {
+        oldPublicToRetire = publicServer;
+        publicServer = null;
+        publicListenKey = null;
+        activePublicPort = null;
+      } else if (openedPublicServer) {
+        oldPublicToRetire = publicServer;
+        publicServer = openedPublicServer;
+        publicListenKey = wantPublicKey;
+        activePublicPort = openedPublicAddr?.port ?? nextConfig.web.port;
+        openedPublicServer = null;
+        publicOpened = true;
+      }
+
+      if (!wantMcpKey) {
+        oldMcpToRetire = mcpServer;
+        mcpServer = null;
+        mcpListenKey = null;
+      } else if (openedMcpServer) {
+        oldMcpToRetire = mcpServer;
+        mcpServer = openedMcpServer;
+        mcpListenKey = wantMcpKey;
+        openedMcpServer = null;
+        mcpOpened = true;
+      }
+
+      if (oldPublicToRetire) retiringServers.add(oldPublicToRetire);
+      if (oldMcpToRetire) retiringServers.add(oldMcpToRetire);
+
+      const logPostSwapError = (step, postErr) => {
+        try {
+          error(`[reload] ${step} failed:`, postErr instanceof Error ? postErr.name : 'Error');
+        } catch {
+          // Ignore logger failure after swap.
         }
+      };
 
-        current = nextGen;
-
-        if (!wantPublicKey) {
-          oldPublicToRetire = publicServer;
-          publicServer = null;
-          publicListenKey = null;
-          activePublicPort = null;
-        } else if (openedPublicServer) {
-          oldPublicToRetire = publicServer;
-          publicServer = openedPublicServer;
-          publicListenKey = wantPublicKey;
-          activePublicPort = openedPublicAddr?.port ?? nextConfig.web.port;
-          openedPublicServer = null;
+      if (publicOpened) {
+        try {
           log(`Web app from other devices (password required): ${nextConfig.web.publicUrl}`);
+        } catch (postErr) {
+          logPostSwapError('public banner log', postErr);
         }
-
-        if (!wantMcpKey) {
-          oldMcpToRetire = mcpServer;
-          mcpServer = null;
-          mcpListenKey = null;
-        } else if (openedMcpServer) {
-          oldMcpToRetire = mcpServer;
-          mcpServer = openedMcpServer;
-          mcpListenKey = wantMcpKey;
-          openedMcpServer = null;
+      }
+      if (mcpOpened) {
+        try {
           log(`AI agent (MCP) server: ${nextGen.mcpUrl?.href ?? `http://${nextConfig.mcp.host}:${nextConfig.mcp.port}/mcp`}`);
           if (!nextConfig.mcp.publicUrl) {
             log('  (this computer only; set MCP_PUBLIC_URL to use it from anywhere, see docs/MCP.md)');
           }
+        } catch (postErr) {
+          logPostSwapError('MCP banner log', postErr);
         }
+      }
 
-        if (movedTokenHashes.length > 0) {
+      if (movedTokenHashes.length > 0) {
+        try {
           deleteSessionsByHash(oldGen.db, movedTokenHashes);
+        } catch (postErr) {
+          logPostSwapError('old session cleanup', postErr);
         }
+      }
+
+      retiredGenerations.add(oldGen);
+      try {
         oldGen.retire();
-      } catch (swapErr) {
-        if (current !== nextGen && movedTokenHashes.length > 0) {
-          try {
-            deleteSessionsByHash(nextGen.db, movedTokenHashes);
-          } catch {
-            // Ignore cleanup failure during rollback.
-          }
-        }
-        throw swapErr;
+      } catch (postErr) {
+        logPostSwapError('old generation retire', postErr);
       }
 
       // Step 8: retire unwanted listeners WITHOUT waiting for open connections,
       // keep the sync schedule's due time without triggering a fresh 10s sync,
       // re-arm follow-up syncs, and notify the link guard.
-      if (oldPublicToRetire) retireServer(oldPublicToRetire);
-      if (oldMcpToRetire) retireServer(oldMcpToRetire);
-
-      if (nextConfig.syncIntervalHours <= 0) {
-        nextSyncDueAt = null;
-      } else {
-        const intervalMs = nextConfig.syncIntervalHours * 60 * 60 * 1000;
-        if (nextSyncDueAt === null) {
-          nextSyncDueAt = now() + intervalMs;
-        } else {
-          nextSyncDueAt = Math.min(nextSyncDueAt, now() + intervalMs);
+      if (oldPublicToRetire) {
+        try {
+          retireServer(oldPublicToRetire);
+        } catch (postErr) {
+          logPostSwapError('public listener retire', postErr);
         }
-        nextGen.startSchedule(nextSyncDueAt);
+      }
+      if (oldMcpToRetire) {
+        try {
+          retireServer(oldMcpToRetire);
+        } catch (postErr) {
+          logPostSwapError('MCP listener retire', postErr);
+        }
       }
 
-      nextGen.armFollowUps();
-      await linkGuard?.onEnterGeneration?.(nextGen);
+      try {
+        if (nextConfig.syncIntervalHours <= 0) {
+          nextSyncDueAt = null;
+        } else {
+          const intervalMs = nextConfig.syncIntervalHours * 60 * 60 * 1000;
+          if (nextSyncDueAt === null) {
+            nextSyncDueAt = now() + intervalMs;
+          } else {
+            nextSyncDueAt = Math.min(nextSyncDueAt, now() + intervalMs);
+          }
+          nextGen.startSchedule(nextSyncDueAt);
+        }
+      } catch (postErr) {
+        logPostSwapError('sync schedule restart', postErr);
+      }
+
+      try {
+        nextGen.armFollowUps();
+      } catch (postErr) {
+        logPostSwapError('follow-up re-arm', postErr);
+      }
+
+      try {
+        await linkGuard?.onEnterGeneration?.(nextGen);
+      } catch (postErr) {
+        logPostSwapError('link guard notify', postErr);
+      }
 
       return { reloaded: true, generation: nextGen.id, mode: nextConfig.mode, databasePath: nextConfig.databasePath };
     } catch (err) {
@@ -1015,7 +1477,19 @@ export function createRuntime({
       throw err;
     } finally {
       if (linkPaused) {
-        await linkGuard?.resumeLinkWork?.();
+        if (swapped) {
+          try {
+            await linkGuard?.resumeLinkWork?.();
+          } catch (postErr) {
+            try {
+              error('[reload] resume link work failed:', postErr instanceof Error ? postErr.name : 'Error');
+            } catch {
+              // Ignore logger failure after swap.
+            }
+          }
+        } else {
+          await linkGuard?.resumeLinkWork?.();
+        }
       }
     }
   }

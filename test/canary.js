@@ -148,6 +148,15 @@ export function createSucceedingPlaidAdapter({
         liabilities: { credit: [] },
         request_id: 'req-canary-liabilities',
       };
+    } else if (url.endsWith('/sandbox/public_token/create')) {
+      data = {
+        public_token: CANARIES.publicToken,
+        request_id: 'req-canary-sb-pt',
+      };
+    } else if (url.endsWith('/item/remove')) {
+      data = {
+        request_id: 'req-canary-remove',
+      };
     } else if (url.endsWith('/transactions/sync')) {
       data = {
         added: [],
