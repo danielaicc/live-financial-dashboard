@@ -84,7 +84,9 @@ accepted.
    the branch.
 3. **Standard:** the architect checks scope and invariants only.
 4. The maintainer approves and merges. The architect's verdict is advice to
-   the maintainer; it is never an approval on GitHub.
+   the maintainer; it is never an approval on GitHub. Since 2026-12-04 the
+   maintainer has asked the architect to merge what passes review; how that
+   review is run is in [REVIEW.md](REVIEW.md).
 5. A disagreement about a spec is settled by changing the spec first, in
    its own commit, so the record stays true.
 

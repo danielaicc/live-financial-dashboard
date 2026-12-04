@@ -1170,6 +1170,8 @@ test('PR-05 (D6 rule 2): createRouteGroups receives only narrow secret-free argu
   try {
     await runtime.start();
     assert.deepEqual(seenKeys, ['db', 'mode', 'plaid', 'reload', 'services', 'webLogin']);
+    assert.equal('diagnostics' in seenArgs.services, false, 'other route groups must not be handed the diagnostics service');
+    assert.deepEqual(Object.keys(seenArgs.services), ['plaidSetup']);
     assert.equal('store' in seenArgs, false, 'must NEVER pass settings store to route groups');
     assert.equal('config' in seenArgs, false, 'must NEVER pass resolved config to route groups');
     assert.equal('runtime' in seenArgs, false, 'must NEVER pass runtime object to route groups');

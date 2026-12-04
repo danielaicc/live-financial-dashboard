@@ -79,6 +79,7 @@ export const KNOWN_ERROR_CODES = Object.freeze(
     'INVALID_PUBLIC_TOKEN',
     'INVALID_LINK_TOKEN',
     // App's own structured codes
+    'PLAID_NOT_CONFIGURED',
     'PLAID_UNREACHABLE',
     'PLAID_ERROR',
     'NETWORK_ERROR',
