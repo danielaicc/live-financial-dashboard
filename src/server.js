@@ -38,6 +38,7 @@ const updates = createUpdateChecker({ currentVersion: pkg.version, repo: pkg.rep
 const app = createApp({
   db,
   updates,
+  version: pkg.version,
   plaid,
   webLogin,
   connectionLimit: config.plaid.connectionLimit,

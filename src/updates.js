@@ -60,6 +60,7 @@ export function createUpdateChecker({ currentVersion, repo, enabled = true, clou
   }
 
   return {
+    currentVersion,
     refresh,
     /** What the dashboard shows. Starts a background check when the last one is over a day old. */
     status() {

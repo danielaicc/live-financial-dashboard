@@ -79,13 +79,14 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
  * life (10 on the free Trial plan); 0 means no limit. `updates` is the
  * checker from updates.js; without it the app never looks for new versions.
  */
-export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, webLogin, connectionLimit = 0, updates }) {
+export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, webLogin, connectionLimit = 0, updates, version }) {
   const app = express();
   app.disable('x-powered-by');
   const env = plaid.env;
   const hosts = new Set([...LOCAL_HOSTS, ...allowedHosts]);
   const anyHost = hosts.has('*');
   const plaidEnabled = plaid.enabled !== false;
+  const appVersion = version ?? updates?.currentVersion ?? null;
 
   // Only answer requests addressed to this machine by an expected name.
   // Blocks "DNS rebinding" tricks where a website tries to reach the app.
@@ -112,6 +113,13 @@ export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     next();
+  });
+
+  // Health check for the local launcher, Docker and cloud hosts. No sign-in
+  // required, and reveals nothing except the app identifier and version.
+  app.get('/healthz', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, app: 'personal-finance-dashboard', version: appVersion });
   });
 
   // Opened from another device through the public address: sign in first.

@@ -51,6 +51,38 @@ All pictures use made-up sample data.
 
 ## Quick start
 
+### Keep it on your own computer (macOS, no terminal)
+
+1. **Download the dashboard:** click the green **Code** button near the top of
+   this page, then click **Download ZIP** (or download the latest source ZIP
+   from the [**Releases**](https://github.com/danielaicc/live-financial-dashboard/releases)
+   page). No GitHub account is needed.
+2. **Unzip it:** double-click the downloaded ZIP file in Finder, then move the
+   unzipped folder somewhere private inside your Home or Documents folder.
+3. **Install Node.js 22 or newer** if you do not have it yet: download the LTS
+   installer from [nodejs.org](https://nodejs.org) and click through it. (If
+   you skip this step, the starter will open nodejs.org for you.)
+4. **Double-click `Start Dashboard.command`.** Because the file was downloaded
+   from the internet and is not signed with a paid Apple Developer certificate,
+   macOS Gatekeeper blocks it the first time:
+   - **macOS 15 (Sequoia) and newer:** a warning says Apple could not verify
+     the file is free of malware. Click **Done** (not **Move to Trash**), open
+     **System Settings → Privacy & Security**, scroll down to **Security**,
+     click **Open Anyway** next to `Start Dashboard.command`, confirm with your
+     password or Touch ID, and click **Open**.
+   - **macOS 14 (Sonoma) and earlier:** Control-click (or right-click)
+     `Start Dashboard.command`, choose **Open**, and click **Open** in the
+     dialog.
+   - You only do this once. Future double-clicks open straight away.
+5. **What you will see:** a window opens, installs the app's required files on
+   the first run (about a minute), starts the dashboard on this computer only
+   with no password and no `.env` file needed, and opens
+   **http://localhost:3000** in your browser. You can close that window once
+   the dashboard is open; to stop the dashboard later, run
+   `node src/cli/launch.js --stop` (a dedicated Stop shortcut arrives next).
+
+### Developer setup (terminal, Docker, or Linux)
+
 You need [Docker](https://docs.docker.com/get-docker/) **or**
 [Node.js 22 or newer](https://nodejs.org). Then, in a terminal:
 
@@ -61,8 +93,10 @@ cd live-financial-dashboard
 ```
 
 `setup.sh` creates your private settings file (`.env`), makes a strong
-password and shows it to you once, and offers to save your Plaid keys (press
-Enter to skip). Then start the app whichever way you like:
+password and shows it to you once, offers to save your Plaid keys (press
+Enter to skip), checks that Docker is running or Node.js 22+ is available,
+and offers to start the dashboard and open it in your browser. You can also
+start it yourself whichever way you like:
 
 **With Docker**
 
@@ -73,8 +107,7 @@ docker compose up -d --build
 **With Node.js**
 
 ```sh
-npm install
-npm start
+node src/cli/launch.js
 ```
 
 Open **http://localhost:3000**. With Docker it asks for the password from
