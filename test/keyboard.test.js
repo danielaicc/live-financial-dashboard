@@ -70,35 +70,69 @@ async function createCdpClient(chromePath) {
       '--no-sandbox',
       '--disable-gpu',
       '--disable-dev-shm-usage',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-extensions',
+      '--disable-sync',
       '--remote-debugging-port=0',
       `--user-data-dir=${userDataDir}`,
       'about:blank',
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'] }
+    {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: '/dev/null' },
+    }
   );
 
-  const wsUrl = await new Promise((resolve, reject) => {
-    let stderr = '';
-    const timer = setTimeout(() => reject(new Error(`Chrome DevTools did not start: ${stderr}`)), 10_000);
-    proc.stderr.on('data', (chunk) => {
-      stderr += chunk.toString('utf8');
-      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m) {
-        clearTimeout(timer);
-        resolve(m[1]);
-      }
-    });
-    proc.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chrome exited early (${code}): ${stderr}`));
-    });
-  });
+  const cleanupProc = () => {
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      // Ignore.
+    }
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Ignore.
+    }
+  };
 
-  const browserWs = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    browserWs.addEventListener('open', resolve, { once: true });
-    browserWs.addEventListener('error', reject, { once: true });
-  });
+  let wsUrl;
+  let browserWs;
+  try {
+    wsUrl = await new Promise((resolve, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error(`Chrome DevTools did not start: ${stderr}`)), 20_000);
+      timer.unref?.();
+      proc.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+        const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      });
+      proc.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited early (${code}): ${stderr}`));
+      });
+    });
+
+    browserWs = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      browserWs.addEventListener('open', resolve, { once: true });
+      browserWs.addEventListener('error', reject, { once: true });
+    });
+  } catch (err) {
+    try {
+      browserWs?.close();
+    } catch {
+      // Ignore.
+    }
+    cleanupProc();
+    throw err;
+  }
 
   let nextId = 1;
   const pending = new Map();
@@ -208,7 +242,7 @@ test('Issue #33 static: dialog Cancel is type=button (OK is sole submit) and .dr
   assert.doesNotMatch(css, /\.drop input\s*\{\s*display:\s*none;/);
 });
 
-test('Issue #33 browser: Enter saves dialogs, skip link stays on page, file chooser is focusable, focus restores, clickable rows and chart tooltips work by keyboard', { timeout: 25_000 }, async (t) => {
+test('Issue #33 browser: Enter saves dialogs, skip link stays on page, file chooser is focusable, focus restores, clickable rows and chart tooltips work by keyboard', { timeout: 40_000 }, async (t) => {
   const chromePath = findChrome();
   if (!chromePath) {
     t.skip('No local Chrome/Chromium binary available in this environment');
@@ -221,9 +255,10 @@ test('Issue #33 browser: Enter saves dialogs, skip link stays on page, file choo
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
   const base = `http://127.0.0.1:${server.address().port}`;
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
 
   try {
+    cdp = await createCdpClient(chromePath);
     // --- 1. Dialog Enter saves (Loans repayment) + focus returns to opener ---
     await cdp.send('Page.navigate', { url: `${base}/#/loans` });
     await cdp.waitFor(`document.querySelector('#manual-entries button[data-focus-key^="repay-"]') != null`);
@@ -347,7 +382,7 @@ test('Issue #33 browser: Enter saves dialogs, skip link stays on page, file choo
     const afterBlur = await cdp.evalJs(`document.getElementById('chart-tip').hidden`);
     assert.equal(afterBlur, true, 'blurring the chart must hide the tooltip');
   } finally {
-    await cdp.close();
+    await cdp?.close();
     server.close();
     server.closeAllConnections?.();
     db.close();
