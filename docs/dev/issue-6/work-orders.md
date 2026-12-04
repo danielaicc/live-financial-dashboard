@@ -298,9 +298,34 @@ be split into two pull requests if each half passes on its own.
   the process; starting with only environment settings behaves exactly as
   today.
 
+## Before PR-06 · The canary also checks answers that succeed
+
+- **Gate:** Architect · **Size:** S · **Depends on:** PR-04
+- **Why:** PR-04's canary calls every route, but half of those calls end
+  in an error (an empty body, an id that does not exist, a Plaid stand-in
+  that always fails). A secret added to an answer that *succeeds* is not
+  seen: putting the new access token into the answer of
+  `POST /api/link/exchange`, or logging the link token, passes the whole
+  suite today. PR-06 and PR-08 add the routes where that mistake would
+  matter most, so the proof comes first.
+- **Change** (tests only, `test/canary.js` and its test):
+  - A second pass with a Plaid stand-in that answers successfully. Every
+    value Plaid hands back that must stay on the server is a marker: the
+    link token, the hosted address, the access token, the item id.
+  - Each route gets a valid body and real ids, and the test names the
+    status it expects for the signed-in call. A route that cannot be made
+    to succeed in the test is listed with the reason.
+  - Log capture also covers writing straight to the process's output
+    (`process.stdout.write`, `process.stderr.write`), not only `console`.
+- **Accept when:** each of these, tried by hand on a copy, fails the
+  suite: the access token added to the exchange answer; access tokens
+  added to the answer that lists accounts; the link token written to the
+  log; a raw Plaid error written with `process.stderr.write`. No change
+  under `src/`.
+
 ## PR-06 · Plaid setup on the server
 
-- **Gate:** Architect · **Size:** L · **Depends on:** PR-05
+- **Gate:** Architect · **Size:** L · **Depends on:** PR-05, "Before PR-06"
 - **Spec:** [plaid-wizard.md](plaid-wizard.md) (Server API, Checking keys,
   Self-test, Plain-language Plaid errors, Limits)
 - **Change:** `src/plaid/setup.js`, `src/plaid/errors.js`, the routes
