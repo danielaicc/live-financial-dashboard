@@ -17,6 +17,7 @@ import {
   checkNodeVersion,
   checkPort,
   ensureDependencies,
+  isDashboardProcess,
   isProcessAlive,
   launch,
   parseDotenvFile,
@@ -338,43 +339,156 @@ test('launch serializes concurrent starts with a lock so only one server is spaw
   }
 });
 
-test('status and stop never act on an unrelated process holding a reused PID', async () => {
+test('launch takes over a stale lock atomically via rename so two starters never both enter', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-stale-lock-'));
+  const dbPath = path.join(dir, 'finance-production.db');
+  const lockFile = path.join(dir, 'launcher.lock');
+  fs.writeFileSync(lockFile, JSON.stringify({ pid: 999_999_999, startedAt: 1 }), { mode: 0o600 });
+
+  let spawns = 0;
+  let healthy = false;
+  let renames = 0;
+  let directLockRmDuringTakeover = 0;
+  const wrappedFs = {
+    ...fs,
+    renameSync(from, to) {
+      if (from === lockFile) renames += 1;
+      return fs.renameSync(from, to);
+    },
+    rmSync(target, options) {
+      if (target === lockFile && spawns === 0) directLockRmDuringTakeover += 1;
+      return fs.rmSync(target, options);
+    },
+  };
+
+  const opts = {
+    env: { PORT: '3459', DATABASE_PATH: dbPath },
+    readDotenv: false,
+    fsImpl: wrappedFs,
+    open: false,
+    log: () => {},
+    probePort: async () => !healthy,
+    fetchImpl: async () => {
+      if (!healthy) throw new Error('ECONNREFUSED');
+      return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) };
+    },
+    runNpmCi: () => ({ ok: true, output: '' }),
+    verifySqlite: () => true,
+    spawnServer: () => {
+      spawns += 1;
+      setTimeout(() => {
+        healthy = true;
+      }, 120);
+      return process.pid;
+    },
+    isAlive: (pid) => pid === process.pid,
+    intervalMs: 40,
+    timeoutMs: 5000,
+  };
+
+  try {
+    const [a, b] = await Promise.all([launch(opts), launch(opts)]);
+    assert.equal(spawns, 1, 'at most one starter may take over a stale lock and spawn the server');
+    assert.ok(renames >= 1, 'stale lock takeover must rename the old lock away');
+    assert.equal(directLockRmDuringTakeover, 0, 'takeover must never delete launcher.lock directly before acquiring');
+    assert.deepEqual([a.status, b.status].sort(), ['already_running', 'started']);
+    assert.deepEqual(
+      fs.readdirSync(dir).filter((f) => f.startsWith('launcher.lock')),
+      [],
+      'no lock or .stale.* files should remain'
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('isDashboardProcess requires this folder full path (rejects bare src/server.js and other folders)', () => {
+  const myRoot = '/Users/Jane Doe/live-financial-dashboard';
+  const myServer = path.resolve(myRoot, 'src', 'server.js');
+  const otherServer = path.resolve('/Users/Jane Doe/other-project', 'src', 'server.js');
+
+  const linuxFs = (argv) => ({
+    realpathSync: (p) => p,
+    readFileSync: () => argv.join('\0'),
+  });
+
+  // Linux: exact full path matches; relative src/server.js or another folder's server.js does NOT.
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', myServer]) }), true);
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', 'src/server.js']) }), false);
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', otherServer]) }), false);
+
+  // macOS: full path (including spaces) matches; relative or other folder does NOT.
+  const darwinRun = (stdout) => () => ({ status: 0, stdout });
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/local/bin/node ${myServer}\n`) }), true);
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun('/usr/local/bin/node src/server.js\n') }), false);
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/local/bin/node ${otherServer}\n`) }), false);
+
+  // Windows (until PR-03): returns 'unknown'.
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'win32' }), 'unknown');
+});
+
+test('status and stop never act on an unrelated process or another project running src/server.js, and stop refuses without proof', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-stale-pid-'));
+  const otherProject = fs.mkdtempSync(path.join(os.tmpdir(), 'other-project-'));
+  fs.mkdirSync(path.join(otherProject, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(otherProject, 'src', 'server.js'), 'setTimeout(() => {}, 30000);\n');
+
   const dbPath = path.join(dir, 'finance-production.db');
   const pidFile = path.join(dir, 'launcher.pid');
   const env = { PORT: '3458', DATABASE_PATH: dbPath };
 
-  // Spawn an unrelated process (not src/server.js).
-  const decoy = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+  // Spawn ANOTHER project's `node src/server.js` (relative path in another directory).
+  const decoy = spawn(process.execPath, ['src/server.js'], { cwd: otherProject, stdio: 'ignore' });
   try {
     assert.ok(isProcessAlive(decoy.pid));
     writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
 
+    // Even when /healthz answers (a dashboard started another way), status does not claim the decoy's PID
+    // and deletes the stale record; stop NEVER signals the decoy.
+    const healthyFetch = async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) });
     const st = await status({
       env,
       readDotenv: false,
-      fetchImpl: async () => {
-        throw new Error('ECONNREFUSED');
-      },
+      fetchImpl: healthyFetch,
       log: () => {},
     });
-    assert.equal(st.running, false);
-    assert.equal(fs.existsSync(pidFile), false, 'stale record pointing at unrelated process must be deleted');
-    assert.equal(isProcessAlive(decoy.pid), true, 'status must never affect unrelated process');
+    assert.equal(st.running, true);
+    assert.equal(st.pid, null, 'status must not attribute a running dashboard to an unrelated PID');
+    assert.equal(fs.existsSync(pidFile), false, 'stale record pointing at another project must be deleted');
+    assert.equal(isProcessAlive(decoy.pid), true, 'status must never affect another project');
 
-    // Re-write the stale record and verify stop() refuses to signal the decoy and deletes the record.
+    // Re-write the stale record pointing at the other project's `src/server.js` and verify stop() refuses.
     writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
     const stopped = await stop({
       env,
       readDotenv: false,
-      fetchImpl: async () => {
-        throw new Error('ECONNREFUSED');
-      },
       log: () => {},
     });
     assert.equal(stopped.stopped, false);
     assert.equal(fs.existsSync(pidFile), false, 'stale record must be deleted by stop');
-    assert.equal(isProcessAlive(decoy.pid), true, 'stop must NEVER signal an unrelated process');
+    assert.equal(isProcessAlive(decoy.pid), true, 'stop must NEVER signal another project running src/server.js');
+
+    // Where there is no proof (e.g. Windows until PR-03), stop() signals nothing, keeps record, and gives one action.
+    writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
+    let killCalls = 0;
+    await assert.rejects(
+      () =>
+        stop({
+          env,
+          readDotenv: false,
+          verifyOwner: () => 'unknown',
+          killProcess: () => {
+            killCalls += 1;
+          },
+          log: () => {},
+        }),
+      (err) => {
+        assertOneProblemOneAction(err, 'STOP_UNSUPPORTED');
+        return true;
+      }
+    );
+    assert.equal(killCalls, 0, 'stop must signal nothing when ownership cannot be proved');
+    assert.equal(fs.existsSync(pidFile), true, 'unverified record should not be silently deleted');
   } finally {
     try {
       decoy.kill('SIGKILL');
@@ -382,6 +496,7 @@ test('status and stop never act on an unrelated process holding a reused PID', a
       // Ignore if already gone.
     }
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(otherProject, { recursive: true, force: true });
   }
 });
 

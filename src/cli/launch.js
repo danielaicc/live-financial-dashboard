@@ -10,6 +10,7 @@
 //   node src/cli/launch.js --stop         Stop the running dashboard
 //   node src/cli/launch.js --check-docker Check whether Docker is installed and running
 //   node src/cli/launch.js --no-open      Start without opening a browser tab
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -349,19 +350,28 @@ export function isProcessAlive(pid) {
 }
 
 /**
- * Checks whether `pid` is actually running this dashboard's server (`src/server.js`),
- * so `--stop` and `--status` never mistake an unrelated program for the dashboard
- * after a crash or reboot. Returns `true`, `false`, or `'unknown'`.
+ * Checks whether `pid` is actually running THIS folder's `src/server.js` by its
+ * full path, so `--stop` never mistakes another project's `src/server.js`, a
+ * second copy of the dashboard, or an unrelated program for this instance.
+ * Returns `true`, `false`, or `'unknown'` (on platforms without cmdline lookup).
  */
 export function isDashboardProcess(pid, rootDir = ROOT_DIR, { platform = process.platform, fsImpl = fs, run = spawnSync } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  const serverFragment = path.join('src', 'server.js');
-  const fullServerPath = path.join(rootDir, 'src', 'server.js');
+  const fullServerPath = path.resolve(rootDir, 'src', 'server.js');
+  const targets = [fullServerPath];
+  try {
+    if (typeof fsImpl.realpathSync === 'function') {
+      const realServerPath = path.join(fsImpl.realpathSync(rootDir), 'src', 'server.js');
+      if (realServerPath !== fullServerPath) targets.push(realServerPath);
+    }
+  } catch {
+    // Keep fullServerPath only if realpath lookup fails.
+  }
 
   if (platform === 'linux') {
     try {
-      const cmdline = fsImpl.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ');
-      return cmdline.includes(fullServerPath) || cmdline.includes(serverFragment);
+      const args = fsImpl.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+      return args.some((arg) => targets.includes(arg));
     } catch {
       return false;
     }
@@ -370,8 +380,8 @@ export function isDashboardProcess(pid, rootDir = ROOT_DIR, { platform = process
   if (platform === 'darwin') {
     const res = run('ps', ['-p', String(pid), '-o', 'args='], { stdio: 'pipe', encoding: 'utf8' });
     if (res.error || res.status !== 0) return false;
-    const args = String(res.stdout || '');
-    return args.includes(fullServerPath) || args.includes(serverFragment);
+    const line = String(res.stdout || '').trim();
+    return targets.some((target) => line === target || line.endsWith(` ${target}`) || line.includes(` ${target} `));
   }
 
   return 'unknown';
@@ -404,7 +414,8 @@ export function removePidRecord(pidFile, fsImpl = fs) {
 /**
  * Acquires an exclusive start lock in the data folder so two simultaneous
  * double-clicks serialize cleanly instead of racing on `npm ci` or starting two
- * servers. Clears stale locks from dead processes.
+ * servers. Taking over a stale lock uses an atomic rename so at most one
+ * starter can win it.
  */
 async function acquireStartLock(
   lockFile,
@@ -412,15 +423,19 @@ async function acquireStartLock(
 ) {
   fsImpl.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
   const deadline = now() + timeoutMs;
+  const token = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
 
   while (true) {
     try {
       const fd = fsImpl.openSync(lockFile, 'wx', 0o600);
-      fsImpl.writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: now() }), 'utf8');
+      fsImpl.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, startedAt: now() }), 'utf8');
       fsImpl.closeSync(fd);
       return () => {
         try {
-          fsImpl.rmSync(lockFile, { force: true });
+          const current = JSON.parse(fsImpl.readFileSync(lockFile, 'utf8'));
+          if (current?.token === token) {
+            fsImpl.rmSync(lockFile, { force: true });
+          }
         } catch {
           // Ignore unlock errors.
         }
@@ -439,11 +454,25 @@ async function acquireStartLock(
         // Lock file may still be mid-write or vanished; retry shortly.
       }
       if (stale) {
+        // Atomic single-winner takeover: rename the stale lock away; only the
+        // starter whose rename succeeds removes the renamed copy and creates a new lock.
+        const claimed = `${lockFile}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+        let wonTakeover = false;
         try {
-          fsImpl.rmSync(lockFile, { force: true });
+          fsImpl.renameSync(lockFile, claimed);
+          wonTakeover = true;
         } catch {
-          // Ignore race.
+          // Another starter already renamed the stale lock away.
         }
+        if (wonTakeover) {
+          try {
+            fsImpl.rmSync(claimed, { force: true });
+          } catch {
+            // Ignore cleanup error.
+          }
+          continue;
+        }
+        await sleep(50);
         continue;
       }
 
@@ -588,26 +617,7 @@ export async function launch({
   }
 }
 
-/** Verifies whether the recorded PID is genuinely a live dashboard process. */
-async function inspectRecordedProcess(record, paths, { isAlive, verifyOwner, fetchImpl }) {
-  if (!record || !isAlive(record.pid)) return { valid: false, health: null };
-  const probePort = record.port ?? paths.port;
-  const healthUrl = `http://${paths.probeHost}:${probePort}/healthz`;
-  const health = await probeHealthz(healthUrl, { fetchImpl });
-  const ownership = verifyOwner(record.pid, paths.rootDir);
-
-  if (ownership === false) {
-    // Confirmed unrelated process (e.g. reused PID after crash/reboot): never act on it.
-    return { valid: false, health: null };
-  }
-  if (ownership === true) {
-    return { valid: true, health };
-  }
-  // On platforms without process cmdline inspection, act only if /healthz confirms this app.
-  return { valid: Boolean(health), health };
-}
-
-/** Reports whether the dashboard is currently running. */
+/** Reports whether the dashboard is currently running (may rely on /healthz). */
 export async function status({
   rootDir = ROOT_DIR,
   env = process.env,
@@ -620,38 +630,56 @@ export async function status({
 } = {}) {
   const paths = resolveLaunchPaths({ rootDir, env, fsImpl, readDotenv });
   const record = readPidRecord(paths.pidFile, fsImpl);
-  const inspected = await inspectRecordedProcess(record, paths, { isAlive, verifyOwner, fetchImpl });
+  let verifiedPid = null;
+  let probePort = paths.port;
 
-  if (record && !inspected.valid) {
-    removePidRecord(paths.pidFile, fsImpl);
+  if (record) {
+    if (!isAlive(record.pid)) {
+      removePidRecord(paths.pidFile, fsImpl);
+    } else {
+      const ownership = verifyOwner(record.pid, paths.rootDir);
+      if (ownership === false) {
+        removePidRecord(paths.pidFile, fsImpl);
+      } else if (ownership === true) {
+        verifiedPid = record.pid;
+        probePort = record.port ?? paths.port;
+      } else {
+        // Cannot inspect cmdline on this platform (e.g. Windows before PR-03);
+        // keep record untouched and check /healthz on the recorded port.
+        probePort = record.port ?? paths.port;
+      }
+    }
   }
 
-  const probePort = inspected.valid ? record.port ?? paths.port : paths.port;
-  const health = inspected.health ?? (await probeHealthz(`http://${paths.probeHost}:${probePort}/healthz`, { fetchImpl }));
+  const health = await probeHealthz(`http://${paths.probeHost}:${probePort}/healthz`, { fetchImpl });
 
   if (health) {
-    const pidPart = inspected.valid ? ` (pid ${record.pid})` : '';
+    const pidPart = verifiedPid ? ` (pid ${verifiedPid})` : '';
     const verPart = health.version ? ` v${health.version}` : '';
     log(`Personal Finance Dashboard${verPart} is running at http://localhost:${probePort}${pidPart}.`);
-    return { running: true, pid: inspected.valid ? record.pid : null, port: probePort, health };
+    return { running: true, pid: verifiedPid, port: probePort, health };
   }
 
-  if (inspected.valid) {
-    log(`Personal Finance Dashboard process ${record.pid} is running, but not answering on port ${probePort} yet.`);
-    return { running: true, pid: record.pid, port: probePort, health: null };
+  if (verifiedPid) {
+    log(`Personal Finance Dashboard process ${verifiedPid} is running, but not answering on port ${probePort} yet.`);
+    return { running: true, pid: verifiedPid, port: probePort, health: null };
   }
 
   log('Personal Finance Dashboard is not running.');
   return { running: false, pid: null, port: paths.port, health: null };
 }
 
-/** Stops the dashboard process recorded in the data folder (never signals unrelated processes). */
+/**
+ * Stops the dashboard process recorded in the data folder. Signals a process
+ * ONLY when its command line is proved to be this folder's `src/server.js`
+ * (never relies on `/healthz` alone; on platforms without cmdline proof,
+ * stops nothing and reports one clear action).
+ */
 export async function stop({
   rootDir = ROOT_DIR,
   env = process.env,
   readDotenv = env === process.env,
   fsImpl = fs,
-  fetchImpl = globalThis.fetch,
   isAlive = isProcessAlive,
   verifyOwner = isDashboardProcess,
   killProcess = (pid, sig) => process.kill(pid, sig),
@@ -662,12 +690,26 @@ export async function stop({
 } = {}) {
   const paths = resolveLaunchPaths({ rootDir, env, fsImpl, readDotenv });
   const record = readPidRecord(paths.pidFile, fsImpl);
-  const inspected = await inspectRecordedProcess(record, paths, { isAlive, verifyOwner, fetchImpl });
 
-  if (!inspected.valid) {
+  if (!record || !isAlive(record.pid)) {
     removePidRecord(paths.pidFile, fsImpl);
     log('Personal Finance Dashboard is not running.');
     return { stopped: false, reason: 'not_running' };
+  }
+
+  const ownership = verifyOwner(record.pid, paths.rootDir);
+  if (ownership === false) {
+    removePidRecord(paths.pidFile, fsImpl);
+    log('Personal Finance Dashboard is not running.');
+    return { stopped: false, reason: 'not_running' };
+  }
+
+  if (ownership !== true) {
+    throw new LaunchError(
+      'STOP_UNSUPPORTED',
+      'The launcher cannot verify which program owns the saved process number on this system, so nothing was stopped.',
+      'Close Personal Finance Dashboard from Task Manager (look for Node.js).'
+    );
   }
 
   try {
