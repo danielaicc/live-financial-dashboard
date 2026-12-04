@@ -871,7 +871,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           'GET /api/plaid/help/:code': { params: { code: 'ITEM_LOGIN_REQUIRED' } },
           'POST /api/setup/plaid/keys': {
             body: { clientId: 'client-canary-9999', secret: CANARIES.plaidSandboxSecret, expect: 'sandbox' },
-            failBody: { expect: 'invalid' },
+            failBody: { clientId: 'client-canary-9999', secret: CANARIES.plaidProductionSecret, expect: 'invalid' },
           },
           'POST /api/setup/plaid/self-test': { body: {} },
           'POST /api/setup/plaid/plan': { body: { plan: 'trial' }, failBody: { plan: 'bogus' } },

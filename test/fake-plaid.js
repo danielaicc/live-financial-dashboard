@@ -167,7 +167,7 @@ export function createFakePlaidAccount(initial = {}) {
       throw new PlaidApiError('PLAID_UNREACHABLE', 'Could not reach Plaid: ECONNREFUSED', 'NETWORK_ERROR');
     }
     if (state.rateLimited) {
-      throw new PlaidApiError('RATE_LIMIT_EXCEEDED', 'Too many requests', 'RATE_LIMIT_EXCEEDED', 'req-rate-limit');
+      throw new PlaidApiError('RATE_LIMIT', 'Too many requests', 'RATE_LIMIT_EXCEEDED', 'req-rate-limit');
     }
     if (state.customError) {
       const e = state.customError;

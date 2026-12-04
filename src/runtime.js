@@ -29,6 +29,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import Database from 'better-sqlite3';
 import { backupDatabase, openDatabase } from './db/index.js';
 import { createPlaidClient } from './plaid/client.js';
 import { createPlaidSetupRoutes, createPlaidSetupService } from './plaid/setup.js';
@@ -89,6 +90,7 @@ function stageCrossDbState(oldDb, nextDb, nowSeconds) {
         .prepare('SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ?')
         .all(nowSeconds)
     : [];
+  const targetHasSessionsTable = tableExists(nextDb, 'web_sessions');
 
   let uiRows = [];
   if (tableExists(oldDb, 'ui_settings')) {
@@ -101,16 +103,22 @@ function stageCrossDbState(oldDb, nextDb, nowSeconds) {
     }
   }
 
-  if (sessionRows.length === 0 && uiRows.length === 0) return [];
+  if (!targetHasSessionsTable && sessionRows.length === 0 && uiRows.length === 0) return [];
 
+  // Make nextDb.web_sessions match oldDb's unexpired sessions exactly (all or
+  // nothing), so even if a previous post-swap delete from oldDb failed, a
+  // signed-out session can never come back when switching modes again (I6).
   const copyAll = nextDb.transaction(() => {
-    if (sessionRows.length > 0) {
+    if (targetHasSessionsTable || sessionRows.length > 0) {
       ensureWebSessionsTable(nextDb);
-      const insertSession = nextDb.prepare(
-        'INSERT OR REPLACE INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, ?)'
-      );
-      for (const r of sessionRows) {
-        insertSession.run(r.token_hash, r.expires_at, r.created_at);
+      nextDb.prepare('DELETE FROM web_sessions').run();
+      if (sessionRows.length > 0) {
+        const insertSession = nextDb.prepare(
+          'INSERT OR REPLACE INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, ?)'
+        );
+        for (const r of sessionRows) {
+          insertSession.run(r.token_hash, r.expires_at, r.created_at);
+        }
       }
     }
 
@@ -373,6 +381,13 @@ export function createRuntime({
     forceTimer.unref?.();
   }
 
+  // In-memory high-water fallback when settings.json is unreadable/damaged (Item 3).
+  const memProductionCounters = new Map();
+  // Serializes Plaid setup mutations + reload so concurrent saves cannot clobber each other (Items 1, 9).
+  let settingsMutationQueue = Promise.resolve();
+  // Read-only cache for Production DB counts while in practice mode (Item 4: zero per-request open/migrate).
+  let prodDbReadCache = { path: null, statKey: null, countsByFp: new Map() };
+
   function resolveCurrentConfig() {
     const settings = store.read();
     return resolveConfig(env, settings, { rootDir, dataDir: resolvedDataDir });
@@ -384,52 +399,184 @@ export function createRuntime({
       : path.join(resolvedDataDir, 'finance-production.db');
   }
 
-  function withProductionDb(fn, fallback) {
+  function statKeyForDb(dbPath) {
+    try {
+      const mainSt = fs.statSync(dbPath);
+      let walPart = '';
+      try {
+        const walSt = fs.statSync(`${dbPath}-wal`);
+        walPart = `|${walSt.mtimeMs}:${walSt.size}`;
+      } catch {
+        // No WAL file.
+      }
+      return `${mainSt.mtimeMs}:${mainSt.size}${walPart}`;
+    } catch {
+      return null;
+    }
+  }
+
+  function withReadOnlyProductionDb(fn, fallback) {
     const prodPath = productionDbPath();
     if (current && !current.closed && normalizeDbKey(current.config.databasePath) === normalizeDbKey(prodPath)) {
       return fn(current.db);
     }
-    if (prodPath !== ':memory:' && fs.existsSync(prodPath)) {
-      const tmpDb = openDb(prodPath);
+    if (prodPath === ':memory:' || !fs.existsSync(prodPath)) return fallback;
+    let roDb = null;
+    try {
+      roDb = new Database(prodPath, { readonly: true, fileMustExist: true });
+      return fn(roDb);
+    } catch {
+      return fallback;
+    } finally {
       try {
-        return fn(tmpDb);
-      } finally {
-        tmpDb.close();
+        roDb?.close();
+      } catch {
+        // Ignore close error.
       }
     }
-    return fallback;
+  }
+
+  function readProductionDbCountCached(fp, targetConfig, targetDb = null) {
+    const prodPath = productionDbPath();
+    const normProd = normalizeDbKey(prodPath);
+    const liveDb =
+      targetDb && normalizeDbKey(targetConfig.databasePath) === normProd
+        ? targetDb
+        : current && !current.closed && normalizeDbKey(current.config.databasePath) === normProd
+          ? current.db
+          : null;
+
+    const cacheKey = fp || '';
+    if (liveDb) {
+      const count = productionConnectionsUsed(liveDb, fp);
+      const statKey = prodPath !== ':memory:' ? statKeyForDb(prodPath) : null;
+      if (statKey) {
+        if (prodDbReadCache.path !== normProd || prodDbReadCache.statKey !== statKey) {
+          prodDbReadCache = { path: normProd, statKey, countsByFp: new Map() };
+        }
+        prodDbReadCache.countsByFp.set(cacheKey, count);
+      }
+      return count;
+    }
+
+    if (prodPath === ':memory:') return 0;
+    const statKey = statKeyForDb(prodPath);
+    if (!statKey) return 0;
+
+    if (
+      prodDbReadCache.path === normProd &&
+      prodDbReadCache.statKey === statKey &&
+      prodDbReadCache.countsByFp.has(cacheKey)
+    ) {
+      return prodDbReadCache.countsByFp.get(cacheKey);
+    }
+
+    const count = withReadOnlyProductionDb((pdb) => productionConnectionsUsed(pdb, fp), 0);
+    if (prodDbReadCache.path !== normProd || prodDbReadCache.statKey !== statKey) {
+      prodDbReadCache = { path: normProd, statKey, countsByFp: new Map() };
+    }
+    prodDbReadCache.countsByFp.set(cacheKey, count);
+    return count;
+  }
+
+  function readStoredCounterSafe(fp) {
+    if (!fp) return 0;
+    const memVal = memProductionCounters.get(fp) ?? 0;
+    try {
+      const storedVal = store.read().counters.productionConnections[fp] ?? 0;
+      const best = Math.max(storedVal, memVal);
+      memProductionCounters.set(fp, best);
+      return best;
+    } catch (err) {
+      error('[runtime] settings counter read failed:', err instanceof Error ? err.name : 'Error');
+      return memVal;
+    }
+  }
+
+  function raiseProductionCounterSafe(fp, minValue) {
+    if (!fp || !Number.isInteger(minValue) || minValue <= 0) return;
+    const prevMem = memProductionCounters.get(fp) ?? 0;
+    const target = Math.max(prevMem, minValue);
+    memProductionCounters.set(fp, target);
+    try {
+      const currentStored = store.read().counters.productionConnections[fp] ?? 0;
+      if (currentStored >= target) return;
+      store.update((s) => {
+        const prev = s.counters.productionConnections[fp] ?? 0;
+        s.counters.productionConnections[fp] = Math.max(prev, target);
+      });
+    } catch (err) {
+      // Never fail a bank link or status check if settings.json is damaged (Item 3).
+      error('[runtime] settings counter write failed:', err instanceof Error ? err.name : 'Error');
+    }
   }
 
   function getProductionConnectionsUsedFor(targetConfig, targetDb = null) {
     const fp = clientFingerprint(targetConfig.plaid.clientId);
-    const counterVal = fp ? (store.read().counters.productionConnections[fp] ?? 0) : 0;
-    const prodPath = productionDbPath();
-    const dbCount =
-      targetDb && normalizeDbKey(targetConfig.databasePath) === normalizeDbKey(prodPath)
-        ? productionConnectionsUsed(targetDb, fp)
-        : withProductionDb((pdb) => productionConnectionsUsed(pdb, fp), 0);
+    const counterVal = readStoredCounterSafe(fp);
+    const dbCount = readProductionDbCountCached(fp, targetConfig, targetDb);
     return Math.max(counterVal, dbCount);
   }
 
-  async function mutateSettingsAndReload(mutateFn, reloadOpts = {}) {
-    const existed = fs.existsSync(store.path);
-    const rawBefore = existed ? fs.readFileSync(store.path) : null;
-    store.update(mutateFn);
+  async function doMutatePlaidAndReload(mutateFn, reloadOpts = {}) {
+    const existedBefore = fs.existsSync(store.path);
+    const before = store.read();
+    const beforeMode = before.mode;
+    const beforePlaid = structuredClone(before.plaid);
+
+    // D6: hand src/plaid/setup.js ONLY the Plaid group and mode (never password or counters).
+    store.update((s) => {
+      const draft = { mode: s.mode, plaid: s.plaid };
+      mutateFn(draft);
+      s.mode = draft.mode;
+      s.plaid = draft.plaid;
+    });
+
     try {
       return await reload(reloadOpts);
     } catch (err) {
-      // Restore the exact prior settings file if reload failed (plaid-wizard.md).
+      // Roll back ONLY mode & plaid atomically via store.update (temp file + fsync + rename),
+      // so concurrent counter bumps (e.g. a bank linked during a running sync) are preserved!
       try {
-        if (existed && rawBefore !== null) {
-          fs.writeFileSync(store.path, rawBefore, { mode: 0o600 });
+        if (!existedBefore) {
+          const cur = store.read();
+          const hasOtherData =
+            Object.keys(cur.counters.productionConnections).length > 0 ||
+            Boolean(cur.password) ||
+            Boolean(cur.web.publicUrl) ||
+            Boolean(cur.onboarding.completedAt);
+          if (!hasOtherData) {
+            fs.rmSync(store.path, { force: true });
+          } else {
+            store.update((s) => {
+              s.mode = beforeMode;
+              s.plaid = structuredClone(beforePlaid);
+            });
+          }
         } else {
-          fs.rmSync(store.path, { force: true });
+          store.update((s) => {
+            s.mode = beforeMode;
+            s.plaid = structuredClone(beforePlaid);
+          });
         }
-      } catch {
-        // Ignore rollback write failure; original error still propagates.
+      } catch (rbErr) {
+        // Log only the error type (D6: never log settings contents) and signal failed rollback.
+        error('[reload] rollback failed:', rbErr instanceof Error ? rbErr.name : 'Error');
+        if (err && typeof err === 'object') {
+          err.rollbackFailed = true;
+        }
       }
       throw err;
     }
+  }
+
+  function mutatePlaidAndReload(mutateFn, reloadOpts = {}) {
+    const run = settingsMutationQueue.then(
+      () => doMutatePlaidAndReload(mutateFn, reloadOpts),
+      () => doMutatePlaidAndReload(mutateFn, reloadOpts)
+    );
+    settingsMutationQueue = run.catch(() => {});
+    return run;
   }
 
   const plaidSetup = createPlaidSetupService({
@@ -493,7 +640,7 @@ export function createRuntime({
       const sameAsSaved = Boolean(savedClientId && candidateClientId && savedClientId === candidateClientId);
       const hasOtherAccountProductionConnections =
         !sameAsSaved && newFp
-          ? withProductionDb(
+          ? withReadOnlyProductionDb(
               (pdb) => otherAccountProductionConnections(pdb, newFp, { includeUnassigned: clientChanged }) > 0,
               false
             )
@@ -517,6 +664,7 @@ export function createRuntime({
         env: plaidEnv,
         countryCodes: cfg.plaid.countryCodes,
         language: cfg.plaid.language,
+        timeoutMs: selfTestTimeoutMs,
       });
     },
     createSavedSandboxClient() {
@@ -530,23 +678,36 @@ export function createRuntime({
         env: 'sandbox',
         countryCodes: cfg.plaid.countryCodes,
         language: cfg.plaid.language,
+        timeoutMs: selfTestTimeoutMs,
       });
     },
-    mutateAndReload: mutateSettingsAndReload,
+    mutatePlaidAndReload,
     markSandboxVerified(iso) {
       store.update((s) => {
         s.plaid.verifiedAt.sandbox = iso;
       });
     },
     createManualBackup() {
-      if (!current || current.closed || current.config.databasePath === ':memory:') {
+      const prodPath = productionDbPath();
+      if (!current || current.closed || prodPath === ':memory:') {
         return {
           ok: false,
           statusCode: 400,
           body: { ok: false, error: 'Cannot back up an in-memory database.' },
         };
       }
-      const file = backupDatabase(current.db, current.config.databasePath, 'manual', { manual: true });
+      // Always back up the real-data database, even when currently viewing practice mode (Item 5).
+      let file;
+      if (normalizeDbKey(current.config.databasePath) === normalizeDbKey(prodPath)) {
+        file = backupDatabase(current.db, prodPath, 'manual', { manual: true });
+      } else {
+        const prodDb = openDb(prodPath);
+        try {
+          file = backupDatabase(prodDb, prodPath, 'manual', { manual: true });
+        } finally {
+          prodDb.close();
+        }
+      }
       return {
         ok: true,
         body: {
@@ -845,6 +1006,14 @@ export function createRuntime({
       if (config.plaid.enabled && fp) {
         backfillConnectionPlaidClient(db, config.plaid.env, fp);
       }
+      // D7 (Item 2): persist the high-water Production connection count from
+      // pre-existing rows (e.g. upgraded from main) so deleting a row never lowers "used".
+      if (fp && normalizeDbKey(config.databasePath) === normalizeDbKey(productionDbPath())) {
+        const existingProdCount = readProductionDbCountCached(fp, config, db);
+        if (existingProdCount > 0) {
+          raiseProductionCounterSafe(fp, existingProdCount);
+        }
+      }
 
       plaid = plaidFactory(config.plaid);
       gen.plaid = plaid;
@@ -893,18 +1062,13 @@ export function createRuntime({
         getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
         onProductionConnectionStored: ({ isNew }) => {
           if (!fp) return;
-          const dbCount = productionConnectionsUsed(db, fp);
-          store.update((s) => {
-            const prev = s.counters.productionConnections[fp] ?? 0;
-            s.counters.productionConnections[fp] = Math.max(isNew ? prev + 1 : prev, dbCount);
-          });
+          const dbCount = readProductionDbCountCached(fp, config, db);
+          const prev = readStoredCounterSafe(fp);
+          raiseProductionCounterSafe(fp, Math.max(isNew ? prev + 1 : prev, dbCount));
         },
         onTrialLimitReached: () => {
           if (!fp || config.plaid.connectionLimit <= 0) return;
-          store.update((s) => {
-            const prev = s.counters.productionConnections[fp] ?? 0;
-            s.counters.productionConnections[fp] = Math.max(prev, config.plaid.connectionLimit);
-          });
+          raiseProductionCounterSafe(fp, config.plaid.connectionLimit);
         },
         onLiabilitiesProductStatus: (envName, state) => {
           if (envName !== 'sandbox' && envName !== 'production') return;
@@ -912,11 +1076,15 @@ export function createRuntime({
             envObservedProducts[envName].liabilities = state;
             return;
           }
-          const cur = store.read();
-          if (cur.plaid.products[envName].liabilities === state) return;
-          store.update((s) => {
-            s.plaid.products[envName].liabilities = state;
-          });
+          try {
+            const cur = store.read();
+            if (cur.plaid.products[envName].liabilities === state) return;
+            store.update((s) => {
+              s.plaid.products[envName].liabilities = state;
+            });
+          } catch (err) {
+            error('[runtime] liabilities status write failed:', err instanceof Error ? err.name : 'Error');
+          }
         },
         allowedHosts: config.allowedHosts,
         routes: [...builtInRoutes, ...(extra.routes || [])],
@@ -1130,6 +1298,9 @@ export function createRuntime({
         mcpOpened = true;
       }
 
+      if (oldPublicToRetire) retiringServers.add(oldPublicToRetire);
+      if (oldMcpToRetire) retiringServers.add(oldMcpToRetire);
+
       const logPostSwapError = (step, postErr) => {
         try {
           error(`[reload] ${step} failed:`, postErr instanceof Error ? postErr.name : 'Error');
@@ -1164,6 +1335,7 @@ export function createRuntime({
         }
       }
 
+      retiredGenerations.add(oldGen);
       try {
         oldGen.retire();
       } catch (postErr) {

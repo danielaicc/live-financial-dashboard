@@ -3,19 +3,21 @@
  * plaid-wizard.md, architecture D6, D7, D9, D12).
  *
  * Security boundary (D6):
- * - Never imports anything from `src/settings/` and never reads raw stored
- *   secrets; the runtime supplies narrow, secret-free callbacks.
+ * - Never imports anything from `src/settings/`, never reads raw stored
+ *   secrets, and never sees password records; the runtime supplies narrow
+ *   callbacks that expose only the Plaid group and `mode` for writes.
  * - Every return value is safe to send to a browser (no secrets, link tokens,
  *   public tokens, or access tokens).
- * - Every setup route sets `Cache-Control: no-store` and registers with
- *   `app.get` / `app.post` only (D12).
+ * - Every setup route carries `Cache-Control: no-store` (also set before
+ *   guards in `src/app.js`) and registers a single handler with `app.get` /
+ *   `app.post` only (D12).
  */
 import { PlaidApiError } from './client.js';
-import { PLAID_LINKS, explainPlaidError, parseInvalidProducts } from './errors.js';
-import { requireRecentSignIn } from '../webAuth.js';
+import { PLAID_LINKS, explainPlaidError, isPlaidRateLimit, parseInvalidProducts } from './errors.js';
 
-const KEY_CHECK_WINDOW_MS = 10 * 60 * 1000;
+const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const KEY_CHECK_MAX_ATTEMPTS = 6;
+const SELF_TEST_MAX_ATTEMPTS = 6;
 const DEFAULT_SELF_TEST_TIMEOUT_MS = 30_000;
 const SANDBOX_TEST_INSTITUTION_ID = 'ins_109508';
 const VALID_EXPECT = new Set(['sandbox', 'production']);
@@ -92,15 +94,28 @@ function computeNextStep({ managedBy, keys, liveSince }) {
   return 'enter_keys';
 }
 
-function withTimeout(promise, ms) {
+function raceWithDeadline(promise, deadlineMs, onTimeout) {
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) {
+    onTimeout?.();
+    return Promise.reject(new PlaidApiError('PLAID_UNREACHABLE', 'The request to Plaid timed out.', 'TIMEOUT'));
+  }
   let timer;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      reject(new PlaidApiError('PLAID_UNREACHABLE', 'The self-test timed out after 30 seconds.', 'TIMEOUT'));
-    }, ms);
+      onTimeout?.();
+      reject(new PlaidApiError('PLAID_UNREACHABLE', 'The request to Plaid timed out.', 'TIMEOUT'));
+    }, remaining);
     timer.unref?.();
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function reloadErrorMessage(err, baseMessage) {
+  if (err?.rollbackFailed) {
+    return `${baseMessage} Restoring the previous settings also failed — check your settings file.`;
+  }
+  return `${baseMessage} Previous settings were restored.`;
 }
 
 /**
@@ -113,31 +128,32 @@ export function createPlaidSetupService({
   resolveEffectiveClientId,
   createTempPlaidClient,
   createSavedSandboxClient,
-  mutateAndReload,
+  mutatePlaidAndReload,
   markSandboxVerified,
   createManualBackup,
   now = () => Date.now(),
   selfTestTimeoutMs = DEFAULT_SELF_TEST_TIMEOUT_MS,
 }) {
-  // App-wide sliding window for key checks (at most 6 per 10 minutes).
+  // Separate app-wide sliding windows: 6 key checks / 10 min, 6 self-tests / 10 min.
   const keyCheckTimestamps = [];
+  const selfTestTimestamps = [];
 
-  function checkKeyRateLimit() {
+  function checkWindowLimit(timestamps, maxAttempts) {
     const ts = now();
-    const cutoff = ts - KEY_CHECK_WINDOW_MS;
-    while (keyCheckTimestamps.length && keyCheckTimestamps[0] <= cutoff) {
-      keyCheckTimestamps.shift();
+    const cutoff = ts - RATE_LIMIT_WINDOW_MS;
+    while (timestamps.length && timestamps[0] <= cutoff) {
+      timestamps.shift();
     }
-    if (keyCheckTimestamps.length >= KEY_CHECK_MAX_ATTEMPTS) {
-      const oldest = keyCheckTimestamps[0];
-      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + KEY_CHECK_WINDOW_MS - ts) / 1000));
+    if (timestamps.length >= maxAttempts) {
+      const oldest = timestamps[0];
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - ts) / 1000));
       return { allowed: false, retryAfterSeconds };
     }
     return { allowed: true, retryAfterSeconds: 0 };
   }
 
-  function recordKeyCheck() {
-    keyCheckTimestamps.push(now());
+  function recordWindowAttempt(timestamps) {
+    timestamps.push(now());
   }
 
   function getStatus() {
@@ -206,42 +222,119 @@ export function createPlaidSetupService({
 
   /**
    * Runs the 4-step Sandbox self-test entirely on the server without writing to
-   * any database (plaid-wizard.md). Always attempts `/item/remove` in `finally`.
+   * any database (plaid-wizard.md). Enforces `selfTestTimeoutMs` across all steps
+   * including clean-up, aborts in-flight requests on timeout, and removes any
+   * test item even if its token exchange settles after the deadline.
    */
   async function executeSelfTest(client) {
     const checks = [];
+    const deadline = Date.now() + selfTestTimeoutMs;
+    const controller = new AbortController();
+    let timedOut = false;
     let accessToken = null;
     let failedErr = null;
     let testBankOk = false;
     let readAccountsOk = false;
     let cleanUpAttempted = false;
+    let cleanUpStarted = false;
     let cleanUpOk = false;
     let accountCount = null;
 
-    const runCore = async () => {
-      const { publicToken } = await client.createSandboxPublicToken(SANDBOX_TEST_INSTITUTION_ID, ['transactions']);
-      const exchanged = await client.exchangePublicToken(publicToken);
-      accessToken = exchanged.accessToken;
-      testBankOk = true;
+    const triggerTimeout = () => {
+      timedOut = true;
+      if (!controller.signal.aborted) controller.abort();
+    };
 
-      const accounts = await client.getAccounts(accessToken);
-      accountCount = Array.isArray(accounts) ? accounts.length : 0;
-      readAccountsOk = true;
+    const removeItemQuietly = (tok) => {
+      if (!tok || cleanUpStarted) return;
+      cleanUpStarted = true;
+      Promise.resolve()
+        .then(() => client.removeItem(tok))
+        .catch(() => {});
     };
 
     try {
-      await withTimeout(runCore(), selfTestTimeoutMs);
+      const remaining1 = Math.max(1, deadline - Date.now());
+      const { publicToken } = await raceWithDeadline(
+        client.createSandboxPublicToken(SANDBOX_TEST_INSTITUTION_ID, ['transactions'], {
+          signal: controller.signal,
+          timeoutMs: remaining1,
+        }),
+        deadline,
+        triggerTimeout
+      );
+      if (timedOut) {
+        throw new PlaidApiError('PLAID_UNREACHABLE', 'The self-test timed out.', 'TIMEOUT');
+      }
+
+      const remaining2 = Math.max(1, deadline - Date.now());
+      const exchangePromise = Promise.resolve(
+        client.exchangePublicToken(publicToken, {
+          signal: controller.signal,
+          timeoutMs: remaining2,
+        })
+      );
+      // If exchange completes after our timeout fired, still remove the Sandbox item.
+      exchangePromise
+        .then((exchanged) => {
+          if (timedOut && exchanged?.accessToken) {
+            removeItemQuietly(exchanged.accessToken);
+          }
+        })
+        .catch(() => {});
+
+      const exchanged = await raceWithDeadline(exchangePromise, deadline, triggerTimeout);
+      accessToken = exchanged.accessToken;
+      if (timedOut) {
+        removeItemQuietly(accessToken);
+        throw new PlaidApiError('PLAID_UNREACHABLE', 'The self-test timed out.', 'TIMEOUT');
+      }
+      testBankOk = true;
+
+      const remaining3 = Math.max(1, deadline - Date.now());
+      const accounts = await raceWithDeadline(
+        client.getAccounts(accessToken, {
+          signal: controller.signal,
+          timeoutMs: remaining3,
+        }),
+        deadline,
+        triggerTimeout
+      );
+      accountCount = Array.isArray(accounts) ? accounts.length : 0;
+      readAccountsOk = true;
     } catch (err) {
       failedErr = err;
     } finally {
-      if (accessToken) {
+      if (accessToken && !cleanUpStarted) {
+        cleanUpStarted = true;
         cleanUpAttempted = true;
-        try {
-          await client.removeItem(accessToken);
-          cleanUpOk = true;
-        } catch (err) {
+        const cleanupController = new AbortController();
+        const remainingCleanup = deadline - Date.now();
+        if (remainingCleanup <= 0) {
+          // Past the deadline: kick off removal without delaying the response past the limit.
+          Promise.resolve()
+            .then(() => client.removeItem(accessToken))
+            .catch(() => {});
           cleanUpOk = false;
-          if (!failedErr) failedErr = err;
+        } else {
+          try {
+            await raceWithDeadline(
+              Promise.resolve(
+                client.removeItem(accessToken, {
+                  signal: cleanupController.signal,
+                  timeoutMs: remainingCleanup,
+                })
+              ),
+              deadline,
+              () => {
+                if (!cleanupController.signal.aborted) cleanupController.abort();
+              }
+            );
+            cleanUpOk = true;
+          } catch (err) {
+            cleanUpOk = false;
+            if (!failedErr) failedErr = err;
+          }
         }
       }
     }
@@ -260,14 +353,19 @@ export function createPlaidSetupService({
     }
     checks.push({
       id: 'clean_up',
-      ok: cleanUpAttempted ? cleanUpOk : false,
+      ok: cleanUpAttempted ? cleanUpOk : true,
+      ...(!cleanUpAttempted ? { skipped: true } : {}),
     });
 
-    const ok = testBankOk && readAccountsOk && cleanUpOk;
+    const ok = testBankOk && readAccountsOk && (!cleanUpAttempted || cleanUpOk);
+    const isRateLimit = isPlaidRateLimit(failedErr);
     const code = failedErr instanceof PlaidApiError ? failedErr.code : 'PLAID_ERROR';
+    const type = failedErr instanceof PlaidApiError ? failedErr.type : undefined;
     const help = ok
       ? null
-      : explainPlaidError(code, { message: failedErr instanceof PlaidApiError ? failedErr.message : '' });
+      : isRateLimit
+        ? explainPlaidError('RATE_LIMIT', { type: 'RATE_LIMIT_EXCEEDED' })
+        : explainPlaidError(code, { message: failedErr instanceof PlaidApiError ? failedErr.message : '', type });
     return { ok, checks, code: ok ? null : code, help };
   }
 
@@ -287,6 +385,25 @@ export function createPlaidSetupService({
         },
       };
     }
+
+    const rate = checkWindowLimit(selfTestTimestamps, SELF_TEST_MAX_ATTEMPTS);
+    if (!rate.allowed) {
+      return {
+        statusCode: 429,
+        headers: { 'Retry-After': String(rate.retryAfterSeconds) },
+        body: {
+          ok: false,
+          outcome: 'TRY_AGAIN_LATER',
+          retryAfterSeconds: rate.retryAfterSeconds,
+          error: `Too many self-tests. Wait ${rate.retryAfterSeconds} seconds and try again.`,
+          help: {
+            title: 'Too many self-tests',
+            action: `Wait ${rate.retryAfterSeconds} seconds and try again.`,
+          },
+        },
+      };
+    }
+    recordWindowAttempt(selfTestTimestamps);
 
     const res = await executeSelfTest(client);
     if (res.ok) {
@@ -314,12 +431,30 @@ export function createPlaidSetupService({
 
   /**
    * Probes `(clientId, secret)` against `expect` using `/link/token/create`,
-   * handling every row of the plaid-wizard.md key-check table.
+   * handling every row of the plaid-wizard.md key-check table within `selfTestTimeoutMs`.
    */
   async function verifyKeyPair(clientId, secret, expect) {
+    const deadline = Date.now() + selfTestTimeoutMs;
+    const controller = new AbortController();
+    const onTimeout = () => {
+      if (!controller.signal.aborted) controller.abort();
+    };
+    const callToken = (c, opts) =>
+      raceWithDeadline(
+        Promise.resolve(
+          c.createLinkToken({
+            ...opts,
+            signal: controller.signal,
+            timeoutMs: Math.max(1, deadline - Date.now()),
+          })
+        ),
+        deadline,
+        onTimeout
+      );
+
     const client = createTempPlaidClient({ clientId, secret, env: expect });
     try {
-      await client.createLinkToken({ includeLiabilities: true });
+      await callToken(client, { includeLiabilities: true });
       return {
         ok: true,
         outcome: 'VALID',
@@ -331,7 +466,11 @@ export function createPlaidSetupService({
           ok: false,
           outcome: 'PLAID_ERROR',
           code: 'PLAID_ERROR',
-          help: explainPlaidError('PLAID_ERROR'),
+          help: {
+            title: 'Could not check your keys with Plaid',
+            action: 'Try again in a few minutes. If it keeps happening, check your Plaid Dashboard.',
+            link: PLAID_LINKS.overview,
+          },
         };
       }
 
@@ -339,7 +478,7 @@ export function createPlaidSetupService({
         const missing = parseInvalidProducts(err.message);
         if (missing.length === 1 && missing[0] === 'liabilities') {
           try {
-            await client.createLinkToken({ includeLiabilities: false });
+            await callToken(client, { includeLiabilities: false });
             return {
               ok: true,
               outcome: 'VALID_WITHOUT_CARD_DETAILS',
@@ -352,6 +491,13 @@ export function createPlaidSetupService({
               },
             };
           } catch (retryErr) {
+            if (isPlaidRateLimit(retryErr)) {
+              return {
+                ok: false,
+                outcome: 'TRY_AGAIN_LATER',
+                help: explainPlaidError('RATE_LIMIT', { type: 'RATE_LIMIT_EXCEEDED' }),
+              };
+            }
             const retryCode = retryErr instanceof PlaidApiError ? retryErr.code : 'PLAID_ERROR';
             return {
               ok: false,
@@ -362,6 +508,7 @@ export function createPlaidSetupService({
                 : {}),
               help: explainPlaidError(retryCode, {
                 message: retryErr instanceof PlaidApiError ? retryErr.message : '',
+                type: retryErr instanceof PlaidApiError ? retryErr.type : undefined,
               }),
             };
           }
@@ -382,7 +529,7 @@ export function createPlaidSetupService({
           outcome: 'PLAID_ERROR',
           code: err.code,
           ...(err.request_id ? { request_id: err.request_id } : {}),
-          help: explainPlaidError(err.code, { message: err.message }),
+          help: explainPlaidError(err.code, { message: err.message, type: err.type }),
         };
       }
 
@@ -391,7 +538,7 @@ export function createPlaidSetupService({
         const otherClient = createTempPlaidClient({ clientId, secret, env: otherEnv });
         let acceptedInOther = false;
         try {
-          await otherClient.createLinkToken({ includeLiabilities: true });
+          await callToken(otherClient, { includeLiabilities: true });
           acceptedInOther = true;
         } catch (otherErr) {
           if (otherErr instanceof PlaidApiError && otherErr.code === 'INVALID_PRODUCT') {
@@ -446,11 +593,11 @@ export function createPlaidSetupService({
         };
       }
 
-      if (err.code === 'RATE_LIMIT_EXCEEDED') {
+      if (isPlaidRateLimit(err)) {
         return {
           ok: false,
           outcome: 'TRY_AGAIN_LATER',
-          help: explainPlaidError('RATE_LIMIT_EXCEEDED'),
+          help: explainPlaidError('RATE_LIMIT', { type: 'RATE_LIMIT_EXCEEDED' }),
         };
       }
 
@@ -459,12 +606,12 @@ export function createPlaidSetupService({
         outcome: 'PLAID_ERROR',
         code: err.code,
         ...(err.request_id ? { request_id: err.request_id } : {}),
-        help: explainPlaidError(err.code, { message: err.message }),
+        help: explainPlaidError(err.code, { message: err.message, type: err.type }),
       };
     }
   }
 
-  async function saveKeys({ clientId, secret, expect, confirm }) {
+  async function saveKeys({ clientId, secret, expect, confirm, isRecentSignIn = () => true }) {
     const envRefusal = refuseIfEnvManaged();
     if (envRefusal) return envRefusal;
 
@@ -509,6 +656,18 @@ export function createPlaidSetupService({
       };
     }
 
+    // Fast-fail D9 step-up check before calling Plaid (re-checked inside the
+    // serialized save queue below so concurrent requests cannot race past it).
+    if (needsStepUpForKeys({ clientId: effectiveClientId, expect }) && !isRecentSignIn()) {
+      return {
+        statusCode: 403,
+        body: {
+          code: 'REAUTH_REQUIRED',
+          error: 'Please enter your password again to continue.',
+        },
+      };
+    }
+
     const keyState = inspectKeysState({ candidateClientId: effectiveClientId, expect });
     if (keyState.hasOtherAccountProductionConnections && confirm !== 'REPLACE') {
       return {
@@ -527,7 +686,7 @@ export function createPlaidSetupService({
       };
     }
 
-    const rate = checkKeyRateLimit();
+    const rate = checkWindowLimit(keyCheckTimestamps, KEY_CHECK_MAX_ATTEMPTS);
     if (!rate.allowed) {
       return {
         statusCode: 429,
@@ -544,7 +703,7 @@ export function createPlaidSetupService({
         },
       };
     }
-    recordKeyCheck();
+    recordWindowAttempt(keyCheckTimestamps);
 
     const verification = await verifyKeyPair(effectiveClientId, secretCheck.value, expect);
     if (!verification.ok) {
@@ -565,30 +724,83 @@ export function createPlaidSetupService({
     const verifiedAtIso = new Date(now()).toISOString();
 
     try {
-      await mutateAndReload((s) => {
-        const previousClientId = s.plaid.clientId;
+      await mutatePlaidAndReload((draft) => {
+        const previousClientId = draft.plaid.clientId;
         const changingAccount = Boolean(previousClientId && previousClientId !== effectiveClientId);
+        const slotOccupiedNow = Boolean(draft.plaid.secrets[expect]);
+
+        // D9 re-check inside the serialized mutation queue so two concurrent
+        // saves into an initially empty slot cannot bypass step-up.
+        if ((slotOccupiedNow || changingAccount) && !isRecentSignIn()) {
+          const authErr = new Error('Please enter your password again to continue.');
+          authErr.code = 'REAUTH_REQUIRED';
+          throw authErr;
+        }
+
+        // Re-check another account's Production connections inside the lock too.
+        const liveKeyState = inspectKeysState({ candidateClientId: effectiveClientId, expect });
+        if (liveKeyState.hasOtherAccountProductionConnections && confirm !== 'REPLACE') {
+          const acctErr = new Error('Existing real bank connections were made with a different Plaid account.');
+          acctErr.code = 'KEYS_BELONG_TO_ANOTHER_ACCOUNT';
+          throw acctErr;
+        }
+
+        const sameSandboxSecret =
+          expect === 'sandbox' &&
+          !changingAccount &&
+          draft.plaid.secrets.sandbox === secretCheck.value &&
+          Boolean(draft.plaid.verifiedAt.sandbox);
+
         if (changingAccount) {
-          if (s.plaid.secrets[otherEnv]) cleared.push(`${otherEnv}_secret`);
-          s.plaid.secrets[otherEnv] = null;
-          s.plaid.verifiedAt[otherEnv] = null;
-          s.plaid.products[otherEnv] = { transactions: 'unknown', liabilities: 'unknown' };
-          if (otherEnv === 'production' && s.plaid.liveSince) {
-            s.plaid.liveSince = null;
+          if (draft.plaid.secrets[otherEnv]) cleared.push(`${otherEnv}_secret`);
+          draft.plaid.secrets[otherEnv] = null;
+          draft.plaid.verifiedAt[otherEnv] = null;
+          draft.plaid.products[otherEnv] = { transactions: 'unknown', liabilities: 'unknown' };
+          // Changing client_id ALWAYS clears liveSince and plan so the new Plaid
+          // account goes through step 7 (go-live) fresh.
+          if (draft.plaid.liveSince) {
+            draft.plaid.liveSince = null;
             cleared.push('live_since');
           }
+          if (draft.plaid.plan) {
+            draft.plaid.plan = null;
+            cleared.push('plan');
+          }
         }
-        s.plaid.clientId = effectiveClientId;
-        s.plaid.secrets[expect] = secretCheck.value;
-        s.plaid.products[expect] = { ...verification.products };
+        draft.plaid.clientId = effectiveClientId;
+        draft.plaid.secrets[expect] = secretCheck.value;
+        draft.plaid.products[expect] = { ...verification.products };
         if (expect === 'production') {
-          s.plaid.verifiedAt.production = verifiedAtIso;
-        } else {
-          // Sandbox verification timestamp is set once the automatic self-test passes.
-          s.plaid.verifiedAt.sandbox = null;
+          draft.plaid.verifiedAt.production = verifiedAtIso;
+        } else if (!sameSandboxSecret) {
+          // Sandbox verification timestamp is set once the automatic self-test passes
+          // (keeping an existing verification if the exact same verified secret was re-saved).
+          draft.plaid.verifiedAt.sandbox = null;
         }
       });
     } catch (err) {
+      if (err?.code === 'REAUTH_REQUIRED') {
+        return {
+          statusCode: 403,
+          body: { code: 'REAUTH_REQUIRED', error: err.message },
+        };
+      }
+      if (err?.code === 'KEYS_BELONG_TO_ANOTHER_ACCOUNT') {
+        return {
+          statusCode: 409,
+          body: {
+            ok: false,
+            outcome: 'KEYS_BELONG_TO_ANOTHER_ACCOUNT',
+            code: 'KEYS_BELONG_TO_ANOTHER_ACCOUNT',
+            error: err.message,
+            help: {
+              title: 'These keys belong to a different Plaid account',
+              action:
+                'Your existing real bank connections only work with the keys they were made with. Send confirm: "REPLACE" to switch Plaid accounts.',
+            },
+          },
+        };
+      }
       if (err?.code === 'LINK_IN_PROGRESS') {
         return {
           statusCode: 409,
@@ -597,7 +809,11 @@ export function createPlaidSetupService({
       }
       return {
         statusCode: 500,
-        body: { ok: false, outcome: 'RELOAD_FAILED', error: 'Could not apply the new keys. Previous settings were restored.' },
+        body: {
+          ok: false,
+          outcome: 'RELOAD_FAILED',
+          error: reloadErrorMessage(err, 'Could not apply the new keys.'),
+        },
       };
     }
 
@@ -673,14 +889,14 @@ export function createPlaidSetupService({
     }
 
     try {
-      await mutateAndReload((s) => {
-        s.plaid.plan = plan;
+      await mutatePlaidAndReload((draft) => {
+        draft.plaid.plan = plan;
       });
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
         return { statusCode: 409, body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message } };
       }
-      return { statusCode: 500, body: { ok: false, error: 'Could not save plan. Previous settings were restored.' } };
+      return { statusCode: 500, body: { ok: false, error: reloadErrorMessage(err, 'Could not save plan.') } };
     }
     return { statusCode: 200, body: { ok: true, status: getStatus() } };
   }
@@ -726,16 +942,16 @@ export function createPlaidSetupService({
 
     const liveIso = new Date(now()).toISOString();
     try {
-      await mutateAndReload((s) => {
-        s.plaid.plan = plan;
-        s.plaid.liveSince = s.plaid.liveSince || liveIso;
-        s.mode = 'real';
+      await mutatePlaidAndReload((draft) => {
+        draft.plaid.plan = plan;
+        draft.plaid.liveSince = draft.plaid.liveSince || liveIso;
+        draft.mode = 'real';
       });
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
         return { statusCode: 409, body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message } };
       }
-      return { statusCode: 500, body: { ok: false, error: 'Could not turn on real banks. Previous settings were restored.' } };
+      return { statusCode: 500, body: { ok: false, error: reloadErrorMessage(err, 'Could not turn on real banks.') } };
     }
     return { statusCode: 200, body: { ok: true, status: getStatus() } };
   }
@@ -764,14 +980,14 @@ export function createPlaidSetupService({
     }
 
     try {
-      await mutateAndReload((s) => {
-        s.mode = mode;
+      await mutatePlaidAndReload((draft) => {
+        draft.mode = mode;
       });
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
         return { statusCode: 409, body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message } };
       }
-      return { statusCode: 500, body: { ok: false, error: 'Could not switch mode. Previous settings were restored.' } };
+      return { statusCode: 500, body: { ok: false, error: reloadErrorMessage(err, 'Could not switch mode.') } };
     }
     return { statusCode: 200, body: { ok: true, status: getStatus() } };
   }
@@ -794,27 +1010,27 @@ export function createPlaidSetupService({
     }
 
     try {
-      await mutateAndReload((s) => {
+      await mutatePlaidAndReload((draft) => {
         if (which === 'sandbox' || which === 'all') {
-          s.plaid.secrets.sandbox = null;
-          s.plaid.verifiedAt.sandbox = null;
-          s.plaid.products.sandbox = { transactions: 'unknown', liabilities: 'unknown' };
+          draft.plaid.secrets.sandbox = null;
+          draft.plaid.verifiedAt.sandbox = null;
+          draft.plaid.products.sandbox = { transactions: 'unknown', liabilities: 'unknown' };
         }
         if (which === 'production' || which === 'all') {
-          s.plaid.secrets.production = null;
-          s.plaid.verifiedAt.production = null;
-          s.plaid.products.production = { transactions: 'unknown', liabilities: 'unknown' };
-          s.plaid.liveSince = null;
+          draft.plaid.secrets.production = null;
+          draft.plaid.verifiedAt.production = null;
+          draft.plaid.products.production = { transactions: 'unknown', liabilities: 'unknown' };
+          draft.plaid.liveSince = null;
         }
         if (which === 'all') {
-          s.plaid.clientId = null;
+          draft.plaid.clientId = null;
         }
       });
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
         return { statusCode: 409, body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message } };
       }
-      return { statusCode: 500, body: { ok: false, error: 'Could not remove keys. Previous settings were restored.' } };
+      return { statusCode: 500, body: { ok: false, error: reloadErrorMessage(err, 'Could not remove keys.') } };
     }
     return { statusCode: 200, body: { ok: true, status: getStatus() } };
   }
@@ -875,15 +1091,15 @@ export function createPlaidSetupService({
     }
 
     try {
-      await mutateAndReload((s) => {
-        if (hasLinkMode) s.plaid.linkMode = nextLinkMode;
-        if (hasRedirectUri) s.plaid.redirectUri = nextRedirectUri;
+      await mutatePlaidAndReload((draft) => {
+        if (hasLinkMode) draft.plaid.linkMode = nextLinkMode;
+        if (hasRedirectUri) draft.plaid.redirectUri = nextRedirectUri;
       });
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
         return { statusCode: 409, body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message } };
       }
-      return { statusCode: 500, body: { ok: false, error: 'Could not save advanced settings. Previous settings were restored.' } };
+      return { statusCode: 500, body: { ok: false, error: reloadErrorMessage(err, 'Could not save advanced settings.') } };
     }
     return { statusCode: 200, body: { ok: true, status: getStatus() } };
   }
@@ -924,11 +1140,12 @@ function sendResult(res, result) {
 }
 
 /**
- * Registers the Plaid setup route group on `app` using `app.get` / `app.post`
- * only (architecture D12). Every response carries `Cache-Control: no-store`.
+ * Registers the Plaid setup route group on `app` using a single handler per
+ * `app.get` / `app.post` route (architecture D12). Every response carries
+ * `Cache-Control: no-store`.
  */
 export function createPlaidSetupRoutes({ plaidSetup, webLogin }) {
-  const stepUp = requireRecentSignIn(webLogin);
+  const isRecentSignIn = (req) => !webLogin || webLogin.checkRecentSignIn(req);
 
   return (app) => {
     app.get('/api/setup/plaid', (req, res) => {
@@ -969,21 +1186,12 @@ export function createPlaidSetupRoutes({ plaidSetup, webLogin }) {
     app.post('/api/setup/plaid/keys', async (req, res, next) => {
       try {
         const body = req.body ?? {};
-        // D9: overwriting a saved secret or changing client_id needs a recent remote sign-in.
-        if (plaidSetup.needsStepUpForKeys({ clientId: body.clientId, expect: body.expect })) {
-          if (webLogin && !webLogin.checkRecentSignIn(req)) {
-            res.setHeader('Cache-Control', 'no-store');
-            return res.status(403).json({
-              code: 'REAUTH_REQUIRED',
-              error: 'Please enter your password again to continue.',
-            });
-          }
-        }
         const result = await plaidSetup.saveKeys({
           clientId: body.clientId,
           secret: body.secret,
           expect: body.expect,
           confirm: body.confirm,
+          isRecentSignIn: () => isRecentSignIn(req),
         });
         sendResult(res, result);
       } catch (err) {
@@ -1018,8 +1226,15 @@ export function createPlaidSetupRoutes({ plaidSetup, webLogin }) {
       }
     });
 
-    app.post('/api/setup/plaid/remove', stepUp, async (req, res, next) => {
+    app.post('/api/setup/plaid/remove', async (req, res, next) => {
       try {
+        if (!isRecentSignIn(req)) {
+          res.setHeader('Cache-Control', 'no-store');
+          return res.status(403).json({
+            code: 'REAUTH_REQUIRED',
+            error: 'Please enter your password again to continue.',
+          });
+        }
         const result = await plaidSetup.removeKeys(req.body ?? {});
         sendResult(res, result);
       } catch (err) {

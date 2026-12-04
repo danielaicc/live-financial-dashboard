@@ -366,7 +366,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
           'POST /api/setup/plaid/keys': {
             expectedStatus: 200,
             body: { clientId: 'client-canary-9999', secret: CANARIES.plaidSandboxSecret, expect: 'sandbox' },
-            failBody: { expect: 'invalid' },
+            failBody: { clientId: 'client-canary-9999', secret: CANARIES.plaidProductionSecret, expect: 'invalid' },
           },
           'POST /api/setup/plaid/self-test': { expectedStatus: 200, body: {} },
           'POST /api/setup/plaid/go-live': {
@@ -402,3 +402,185 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('PR-06 (D6): setup error paths (400, 403, 409, 422, 429, 500 reload/rollback) never leak secrets, client IDs, or self-test tokens in responses or logs', async () => {
+  const dir = mkTmpDir('pfd-canary-edge-');
+  const plantedSecret = CANARIES.plaidProductionSecret;
+  const plantedSandbox = CANARIES.plaidSandboxSecret;
+  const plantedClientB = 'CANARY_CLIENT_ID_OTHER_ACCOUNT_77777';
+  const plantedSelfTestAccessToken = 'CANARY_SELF_TEST_ACCESS_TOKEN_88888';
+  const plantedSelfTestPublicToken = 'CANARY_SELF_TEST_PUBLIC_TOKEN_88888';
+  const markers = [
+    ...Object.values(CANARIES),
+    plantedClientB,
+    plantedSelfTestAccessToken,
+    plantedSelfTestPublicToken,
+  ];
+
+  let clockMs = Date.UTC(2026, 11, 4, 14, 0, 0);
+  const password = 'canary-remote-password-9876';
+  let failSelfTestRead = false;
+  let failReload = false;
+
+  const { logs } = await captureLogs(async () => {
+    const store = createSettingsStore(dir);
+    store.update((s) => {
+      s.mode = 'real';
+      s.plaid.clientId = 'client-canary-orig-1111';
+      s.plaid.secrets.sandbox = plantedSandbox;
+      s.plaid.secrets.production = plantedSecret;
+      s.plaid.verifiedAt.sandbox = '2026-12-04T12:00:00Z';
+      s.plaid.verifiedAt.production = '2026-12-04T12:00:00Z';
+      s.plaid.liveSince = '2026-12-04T12:05:00Z';
+    });
+
+    const runtime = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        WEB_PUBLIC_PORT: '0',
+        WEB_PUBLIC_URL: 'https://dash.example.com',
+        APP_PASSWORD: password,
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dir,
+      now: () => clockMs,
+      plaidFactory: (cfg) => {
+        const base = createSucceedingPlaidAdapter(cfg);
+        return {
+          ...base,
+          async createSandboxPublicToken() {
+            return { publicToken: plantedSelfTestPublicToken };
+          },
+          async exchangePublicToken() {
+            return { accessToken: plantedSelfTestAccessToken, itemId: 'self-test-item-1' };
+          },
+          async getAccounts() {
+            if (failSelfTestRead) {
+              const err = new Error(`Failed reading ${plantedSelfTestAccessToken}`);
+              err.code = 'INTERNAL_SERVER_ERROR';
+              throw err;
+            }
+            return [];
+          },
+          async removeItem() {
+            return { removed: true };
+          },
+        };
+      },
+      linkGuard: {
+        async checkReloadAllowed() {
+          if (failReload) {
+            throw new Error(`Boom with ${plantedSecret}`);
+          }
+        },
+      },
+      log: (...args) => console.log(...args),
+      warn: (...args) => console.warn(...args),
+      error: (...args) => console.error(...args),
+    });
+
+    try {
+      const addrs = await runtime.start();
+      const remoteBase = `http://127.0.0.1:${addrs.public.port}`;
+
+      // Seed a Production connection under the original clientId so client B triggers 409.
+      runtime.current.db
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, plaid_client)
+           VALUES ('plaid', 'production', ?, ?, 'Canary Bank', 'origfp123456')`
+        )
+        .run(CANARIES.itemId, CANARIES.accessToken);
+
+      const login = async () => {
+        const r = await fetch(`${remoteBase}/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password }),
+        });
+        assert.equal(r.status, 200);
+        return r.headers.get('set-cookie').split(';')[0];
+      };
+
+      const staleCookie = await login();
+      clockMs += 20 * 60 * 1000;
+      const freshCookie = await login();
+
+      const post = async (reqPath, body, { cookie = freshCookie, label }) => {
+        const res = await fetch(`${remoteBase}${reqPath}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: cookie,
+          },
+          body: JSON.stringify(body),
+        });
+        const text = await res.text();
+        assertNoCanaries(text, { markers, label });
+        return { status: res.status, text };
+      };
+
+      // 1. 400 invalid input with planted secret & clientId
+      const r400 = await post(
+        '/api/setup/plaid/keys',
+        { clientId: plantedClientB, secret: `${plantedSecret}\x00x`, expect: 'production' },
+        { label: '400 invalid input' }
+      );
+      assert.equal(r400.status, 400);
+
+      // 2. 403 REAUTH_REQUIRED with planted secret (using 20-min-old session)
+      const r403 = await post(
+        '/api/setup/plaid/keys',
+        { clientId: plantedClientB, secret: plantedSecret, expect: 'production' },
+        { cookie: staleCookie, label: '403 REAUTH_REQUIRED' }
+      );
+      assert.equal(r403.status, 403);
+
+      // 3. 409 KEYS_BELONG_TO_ANOTHER_ACCOUNT with planted clientId B & secret
+      const r409 = await post(
+        '/api/setup/plaid/keys',
+        { clientId: plantedClientB, secret: plantedSecret, expect: 'production' },
+        { label: '409 KEYS_BELONG_TO_ANOTHER_ACCOUNT' }
+      );
+      assert.equal(r409.status, 409);
+
+      // 4. 422 SELF_TEST_FAILED with planted self-test accessToken
+      failSelfTestRead = true;
+      const r422 = await post('/api/setup/plaid/self-test', {}, { label: '422 SELF_TEST_FAILED' });
+      assert.equal(r422.status, 422);
+      failSelfTestRead = false;
+
+      // 5. 500 RELOAD_FAILED + rollback logs
+      failReload = true;
+      const r500 = await post('/api/setup/plaid/mode', { mode: 'sandbox' }, { label: '500 RELOAD_FAILED' });
+      assert.equal(r500.status, 500);
+      failReload = false;
+
+      // 6. 429 rate limit with planted secret (exhaust remaining key-check attempts, then hit 429)
+      let got429 = false;
+      for (let i = 0; i < 8; i++) {
+        const r = await post(
+          '/api/setup/plaid/keys',
+          { clientId: 'client-canary-orig-1111', secret: plantedSandbox, expect: 'sandbox' },
+          { label: `429 attempt ${i + 1}` }
+        );
+        if (r.status === 429) {
+          got429 = true;
+          break;
+        }
+      }
+      assert.equal(got429, true, 'must hit 429 rate limit');
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  try {
+    assertNoCanaries(logs.join('\n'), { markers, label: 'edge-case error & rollback logs' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+

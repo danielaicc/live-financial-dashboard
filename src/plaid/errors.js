@@ -16,9 +16,20 @@ export const PLAID_LINKS = Object.freeze({
   api: 'https://dashboard.plaid.com/developers/api',
 });
 
+const PRODUCT_LABELS = Object.freeze({
+  transactions: 'Transactions',
+  liabilities: 'Liabilities',
+  auth: 'Auth',
+  identity: 'Identity',
+  investments: 'Investments',
+  assets: 'Assets',
+  balance: 'Balance',
+});
+
 /**
- * Extracts unauthorized product names from a Plaid `INVALID_PRODUCT` error
- * message, e.g. `client is not authorized to access the following products: ["liabilities"]`.
+ * Extracts known Plaid product names from a Plaid `INVALID_PRODUCT` error
+ * message (only from the fixed `PRODUCT_LABELS` allow-list so arbitrary text
+ * from Plaid's message is never echoed back).
  */
 export function parseInvalidProducts(message) {
   const text = String(message || '');
@@ -26,7 +37,10 @@ export function parseInvalidProducts(message) {
   if (listMatch) {
     const items = [];
     for (const m of listMatch[1].matchAll(/["']?([a-z0-9_]+)["']?/gi)) {
-      items.push(m[1].toLowerCase());
+      const key = m[1].toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(PRODUCT_LABELS, key)) {
+        items.push(key);
+      }
     }
     if (items.length) return [...new Set(items)];
   }
@@ -34,6 +48,27 @@ export function parseInvalidProducts(message) {
   if (/\btransactions\b/i.test(text)) found.push('transactions');
   if (/\bliabilities\b/i.test(text)) found.push('liabilities');
   return found;
+}
+
+const RATE_LIMIT_CODES = new Set([
+  'RATE_LIMIT',
+  'RATE_LIMIT_EXCEEDED',
+  'ACCOUNTS_LIMIT',
+  'ADDITION_LIMIT',
+  'AUTH_LIMIT',
+  'BALANCE_LIMIT',
+  'IDENTITY_LIMIT',
+  'ITEM_GET_LIMIT',
+  'LINK_TOKEN_LIMIT',
+  'TRANSACTIONS_LIMIT',
+]);
+
+/** Returns true when a Plaid error represents a Plaid API rate limit. */
+export function isPlaidRateLimit(err) {
+  if (!err) return false;
+  const type = typeof err.type === 'string' ? err.type.trim().toUpperCase() : '';
+  const code = typeof err.code === 'string' ? err.code.trim().toUpperCase() : '';
+  return type === 'RATE_LIMIT_EXCEEDED' || RATE_LIMIT_CODES.has(code);
 }
 
 const REAUTH_ENTRY = Object.freeze({
@@ -49,6 +84,11 @@ const BANK_UNAVAILABLE_ENTRY = Object.freeze({
 const KEY_MISMATCH_ENTRY = Object.freeze({
   title: 'This connection no longer matches your Plaid keys',
   action: 'This happens after switching to a different Plaid account. Put the original keys back, or link the bank again (uses a new connection).',
+});
+
+const RATE_LIMIT_ENTRY = Object.freeze({
+  title: 'Too many requests',
+  action: 'Wait a minute and try again.',
 });
 
 const ENTRIES = Object.freeze({
@@ -104,10 +144,8 @@ const ENTRIES = Object.freeze({
     title: 'That took too long',
     action: 'Start again; nothing was used.',
   },
-  RATE_LIMIT_EXCEEDED: {
-    title: 'Too many requests',
-    action: 'Wait a minute and try again.',
-  },
+  RATE_LIMIT: RATE_LIMIT_ENTRY,
+  RATE_LIMIT_EXCEEDED: RATE_LIMIT_ENTRY,
   PLAID_UNREACHABLE: {
     title: 'Could not reach Plaid',
     action: 'Check the internet connection and try again.',
@@ -118,23 +156,23 @@ const ENTRIES = Object.freeze({
   },
 });
 
-const PRODUCT_LABELS = Object.freeze({
-  transactions: 'Transactions',
-  liabilities: 'Liabilities',
-});
-
 /**
  * Returns `{ title, action, link? }` for a Plaid error code. Unknown codes get
  * a generic entry that includes the code.
  */
-export function explainPlaidError(code, { message, products } = {}) {
+export function explainPlaidError(code, { message, products, type } = {}) {
   const normalized = typeof code === 'string' ? code.trim().toUpperCase() : '';
+  const normalizedType = typeof type === 'string' ? type.trim().toUpperCase() : '';
+
+  if (normalizedType === 'RATE_LIMIT_EXCEEDED' || RATE_LIMIT_CODES.has(normalized)) {
+    return { ...RATE_LIMIT_ENTRY };
+  }
 
   if (normalized === 'INVALID_PRODUCT') {
     const missing = Array.isArray(products) && products.length
-      ? products.map((p) => String(p).toLowerCase())
+      ? products.map((p) => String(p).toLowerCase()).filter((p) => Object.prototype.hasOwnProperty.call(PRODUCT_LABELS, p))
       : parseInvalidProducts(message);
-    const names = missing.map((p) => PRODUCT_LABELS[p] || p);
+    const names = missing.map((p) => PRODUCT_LABELS[p]);
     const label = names.length ? names.join(' and ') : 'the requested product';
     return {
       title: 'A Plaid feature is not turned on for your account',
@@ -147,7 +185,7 @@ export function explainPlaidError(code, { message, products } = {}) {
     if (!message || /redirect/i.test(String(message))) {
       return {
         title: 'The saved redirect address is not registered with Plaid',
-        action: 'The app falls back to opening Plaid in a new tab by itself, or register the address on Plaid.',
+        action: 'Register the redirect address on Plaid, or clear it in Advanced settings.',
         link: PLAID_LINKS.api,
       };
     }
