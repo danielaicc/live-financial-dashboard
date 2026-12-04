@@ -289,7 +289,10 @@ thrown out mid-wizard:
   new file before the swap with its original `created_at` (D9's 15 minutes
   and D8's password-change rule both read that time), and deleted from the
   old file once the swap has succeeded. Moving means a later sign-out
-  leaves no second copy waiting in the other file;
+  leaves no second copy waiting in the other file. The write leaves the
+  target's sessions exactly equal to the source's: a row left behind by
+  an earlier switch whose delete failed is removed, so a signed-out
+  session can never come back;
 - display preferences (`ui_settings`), copied only if the target has none.
 
 Both tables are created on first use today, not by a migration, so this
@@ -406,7 +409,9 @@ connections. Losing a token burns a slot for good. So:
   fingerprint is that one or is still empty.** Restoring an old backup,
   deleting a connection or losing the database cannot make it go down, and
   connections made with a different Plaid account are not counted against
-  this one.
+  this one. An install that already has Production rows when this count
+  first exists starts with their number. A count that cannot be read or
+  written never fails a request that has already stored a connection.
 - The count reaches the app as a function the runtime hands to
   `createApp`; `src/app.js` never touches the settings store (D6, D12).
   When no function is given, or no client_id is known (tests that build
@@ -506,6 +511,11 @@ with code `REAUTH_REQUIRED` and the page asks for the password again:
   Filling an empty slot does not need it, so the first Sandbox secret and
   the first Production secret both save without it;
 - downloading or restoring a backup.
+
+Nothing else needs it. In particular (PR-06 review): choosing the plan,
+going live, switching mode, the advanced settings, running the self-test
+and making a local backup do not. None of them reads or replaces a secret,
+and each can be undone from the same screen.
 
 Requests on this-computer-only access are exempt (there may be no password).
 

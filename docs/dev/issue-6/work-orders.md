@@ -392,7 +392,9 @@ be split into two pull requests if each half passes on its own.
   kept apart from automatic ones, the migration adding
   `connections.plaid_client`, the high-water connection count and the
   "used" and "limit" rules, `NO_ACCOUNTS` added to `REAUTH_ERROR_CODES`,
-  `help` on Plaid errors, plain-language status in the connections list.
+  `help` on Plaid errors, and the server's side of plain-language status
+  (`status_text` and `error_help` on each connection; the page's side is
+  in PR-07, so this pull request has no screen).
 - **Not here:** link sessions. `connections.pending` is always `0`, and
   the per-link agreement (`acknowledgedSlot`) arrives with PR-08 and PR-09.
   Today's link routes keep working, now counting with the new rules.
@@ -437,6 +439,10 @@ be split into two pull requests if each half passes on its own.
 - **Change:** the seven steps on Banks & sync; practice-mode banner; usage
   line; `docs/PLAID.md` rewritten; other guides, `.env.example`, the README
   agent prompt and `setup.sh` updated; new screenshots (made-up data only).
+- **Also the connections list in plain words:** show each connection's
+  `status_text` and `error_help` from PR-06 in place of "Error: CODE".
+  Text from the server goes in as text, never as HTML (the help route
+  returns the code it was sent).
 - **Also the page's side of step-up** (architecture D9): when a request is
   answered `403 REAUTH_REQUIRED`, ask for the password in a small prompt in
   place, sign in, and retry that one request, keeping what was typed. This
