@@ -240,23 +240,22 @@ be split into two pull requests if each half passes on its own.
 - **Spec:** [hosted-link.md](hosted-link.md) H1, H2, H6, H7 (server part),
   H8, Server API
 - **Change:** the `link_sessions` migration, `src/services/linkSessions.js`
-  (poller, saving a finished link with retries, the check at startup and on
-  entering a mode), the session routes as an optional group, the client
-  methods, the fake, `connections.pending`, and in `runtime.reload()` the
+  (poller; saving a link as soon as Plaid lists it, with retries; several
+  results on one address, each in its own row; watching an address until
+  it runs out; the check at startup and on entering a mode), the session
+  routes as an optional group, the client methods, the fake,
+  `connections.pending`, and in `runtime.reload()` the
   three link steps of architecture D5 step 3 (stop link work, wait for an
   exchange under way, then the `LINK_IN_PROGRESS` check).
-- **A check command for the maintainer:** `npm run plaid:linkcheck`. With
-  Sandbox keys in `.env` it creates a hosted link token (also once with an
-  `http://localhost` completion address, and once in update mode if a
-  Sandbox connection exists), prints the address to open, polls
-  `/link/token/get` and prints the *shape* of each answer with every token
-  masked. It gives the answers to V1, V2 and V4 and the tokens-free
-  evidence for V3 and V5, which are finished by hand in a browser.
 - **Leave alone:** `/api/link/token`, `/api/link/exchange`,
   `/api/link/repaired`, their tests, and `public/app.js`. The page moves in
   PR-09.
-- **Built against the fake.** Questions V1 to V5 do not hold this pull
-  request up.
+- **Built against the fake.** The fake must behave as Plaid was seen to
+  behave in Sandbox on 2026-12-04 (the table and notes under "Checked with
+  real Sandbox keys" in the spec): no `link_sessions` key before anyone
+  opens Plaid, one attempt added per opening, abandoned attempts that
+  never finish, a result that can be listed before its attempt is
+  finished, and an address that can be used again after a success.
 - **Accept when:** every PR-08 test listed at the end of the Hosted Link
   spec passes; the three existing link routes and their tests are
   unchanged.
@@ -269,13 +268,17 @@ be split into two pull requests if each half passes on its own.
 - **Change:** `public/app.js` link flow rebuilt on sessions; the table of
   which way to open; agree first, then open, with the real-link button;
   waiting state with Check now and Cancel; fallback offers; Reconnect
-  offered first when a bank needs a login; `link-done.html`; the
+  offered first when a bank needs a login; `link-done.html`, which shows
+  what the server says about the session and never announces success by
+  itself (H8); links that failed in the last 24 hours shown when the Add
+  account dialog opens; the
   "Advanced" section (how Plaid opens, and the redirect address with the
   exact value to register); `docs/PLAID.md` and `docs/HOSTING.md` phone
   sections rewritten (no redirect address needed).
 - **The page's report of an in-page link is sturdy** (hosted-link H2):
-  it keeps trying while the page is open and survives a reload or a forced
-  sign-in through `sessionStorage`.
+  it carries the attempt's id with the public token, keeps trying while
+  the page is open, and survives a reload or a forced sign-in through
+  `sessionStorage`.
 - **The live demo:** `demo/browser/entry.js` gains its own tiny route
   group for `POST /api/link/sessions` so **Add account** there shows the
   same "turned off in this demo" message as today (architecture D12).
@@ -284,11 +287,10 @@ be split into two pull requests if each half passes on its own.
   the plan where existing tests are rewritten; every behaviour they
   protect today (the limit, access tokens never leaving the server,
   Reconnect not creating a connection) must have a test afterwards.
-- **Before it is accepted:** V1 to V5 are answered with real Sandbox keys
-  (maintainer action M-2) and written into the Hosted Link spec. If V3's
-  first half fails, the spec's fallback section applies and is built here;
-  if V5 says an address can be used again, the handling written beside V5
-  is built here too.
+- **Plaid's behaviour is known.** The five open questions (V1 to V5) were
+  answered in Sandbox on 2026-12-04 and are written into the Hosted Link
+  spec. Nothing is left to ask before this pull request is accepted; the
+  hand script repeats the important parts with real keys.
 - **Accept when:** the PR-09 tests in the Hosted Link spec pass; the hand
   script "Link from anywhere" in [acceptance.md](acceptance.md) passes on
   a desktop browser with pop-ups allowed, with pop-ups blocked, and on a
@@ -364,9 +366,10 @@ be split into two pull requests if each half passes on its own.
   List and restore the automatic copies in `data/backups/` too.
 - **Link sessions:** a restore is refused with `LINK_IN_PROGRESS` while a
   new real-bank link is in flight (D5 step 3). Unfinished link sessions
-  found inside the backup are closed as `expired` without asking Plaid,
-  before the usual look-over runs: they were settled in the database being
-  replaced, and its connections are kept by the rule above.
+  found inside the backup are closed as `expired`, and every link token in
+  it is cleared, without asking Plaid and before the usual look-over runs:
+  they were settled in the database being replaced, and its connections
+  are kept by the rule above.
 - **Who is signed in comes from now, not from the backup:** sign-in
   sessions and AI-app approvals are taken from the database being
   replaced; the ones inside the backup are discarded (D5).

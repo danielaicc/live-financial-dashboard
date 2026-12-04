@@ -89,10 +89,10 @@ Start with PR-00, PR-01, PR-02 and PR-04: none depends on anything. PR-07
 merged. PR-09 is the only pull request that rewrites existing tests: it
 moves the page to link sessions and removes the three old link routes.
 
-Before PR-09 can be accepted, five questions about Plaid's behaviour (V1 to
-V5 in [acceptance.md](acceptance.md)) have to be answered with real Sandbox
-keys, which only the maintainer holds (M-2). PR-08 includes a small
-command that does most of the asking.
+Five questions about Plaid's behaviour (V1 to V5 in
+[acceptance.md](acceptance.md)) were open when this plan was written. All
+five were answered with real Sandbox keys on 2026-12-04, and the Hosted
+Link spec was updated to match.
 
 ### Releases
 
@@ -122,6 +122,7 @@ criteria are all still met.
 | "Move normal password creation/change into the app where the hosting model allows it" | In the app for local installs. On Docker and cloud hosts the password stays in the host's settings, and the app says where. | A remote first visitor must never be able to claim a fresh install. |
 | "Evaluate OS credential storage or encrypted backups" | Encrypted downloaded backups are built (PR-12). The system keychain is a written evaluation (SP-2). | The backup is what leaves the machine. |
 | The per-connection warning (implied to be a notice on screen) | The server refuses to start a real-bank link without the user's agreement, and counts every link in progress toward the limit. For up to about half an hour after agreeing, switching to practice mode, restoring a backup or changing to another Plaid account is refused with the time it frees up. | Plaid may count the connection the moment the user finishes at their bank. Closing the database under a link in progress would lose it for good. |
+| A warning before **every** connection that uses a lifetime slot | One case gets no fresh warning: a Plaid address stays usable for 30 minutes after a bank is linked through it (seen in Sandbox). If the user goes back to that Plaid page and links another bank, the app saves it and counts it, without asking again. | The bank exists at Plaid before the app can know. The only choices are to save it or to lose the slot. The app takes the browser away from Plaid's page when a link ends, and says to use **Add account** for the next bank. |
 
 Also found while reading the code, and fixed first because it costs real
 users a lifetime Plaid connection today: PR-00.

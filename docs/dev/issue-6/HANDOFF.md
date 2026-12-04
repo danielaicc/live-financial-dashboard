@@ -19,10 +19,9 @@ user guides, delivered as one pull request per work order.
 
 ## Where the plan is
 
-Branch `claude/issue-6-architecture-prs-6amv6v`, folder `docs/dev/issue-6/`.
-If that folder is not on `main` yet, read it from the branch
-(`git fetch origin claude/issue-6-architecture-prs-6amv6v`) and do not copy
-the plan files into your own pull requests.
+On `main`, folder `docs/dev/issue-6/`. The specs can still change while
+you work: pull the latest `main` before you start each work order, and do
+not edit the plan files in your own pull requests.
 
 Read in this order:
 
@@ -115,10 +114,9 @@ The full list is in `acceptance.md`. The parts that are easiest to miss:
 ## What you cannot do, and who does it
 
 - Anything that needs real Plaid keys: the maintainer (action M-2). You
-  build and test against the fake. PR-08 includes a small command,
-  `npm run plaid:linkcheck`, that the maintainer runs to settle the open
-  questions about Plaid's behaviour (V1 to V5 in `acceptance.md`) before
-  PR-09 is accepted.
+  build and test against the fake. How Plaid really behaves was checked
+  in Sandbox on 2026-12-04 and is written into `hosted-link.md`; make the
+  fake behave the same way.
 - Double-clicking a starter on a real Mac or Windows machine, a fresh
   cloud deploy, a phone: the hand scripts in `acceptance.md`, run by the
   maintainer.
