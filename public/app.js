@@ -203,7 +203,10 @@ if (skipLink) {
 
 $('ask-cancel')?.addEventListener('click', () => $('ask').close('cancel'));
 
+let activeAskCleanup = null;
+
 function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
+  activeAskCleanup?.();
   const dlg = $('ask');
   const opener = document.activeElement;
   $('ask-title').textContent = title;
@@ -217,12 +220,22 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
   dlg.showModal();
   (dlg.querySelector('#ask-fields input') || $('ask-ok')).focus();
   return new Promise((resolve) => {
-    dlg.addEventListener('close', () => {
+    const onClose = () => {
+      // Ignore a stale queued 'close' event from a prior dialog close if a new dialog is already open.
+      if (dlg.open) return;
+      dlg.removeEventListener('close', onClose);
+      if (activeAskCleanup === cleanup) activeAskCleanup = null;
       if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
       if (dlg.returnValue !== 'ok') return resolve(null);
       if (!fields.length) return resolve(true);
       resolve(Object.fromEntries(fields.map((f) => [f.name, dlg.querySelector(`[name="${f.name}"]`).value])));
-    }, { once: true });
+    };
+    const cleanup = () => {
+      dlg.removeEventListener('close', onClose);
+      resolve(null);
+    };
+    activeAskCleanup = cleanup;
+    dlg.addEventListener('close', onClose);
   });
 }
 
