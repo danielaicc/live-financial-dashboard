@@ -258,8 +258,9 @@ in-process.
    bodies. Never in a URL, a header we set, a cookie, `localStorage` or
    `sessionStorage`. Responses from setup endpoints carry
    `Cache-Control: no-store`. The one token the page may put in
-   `sessionStorage` is a public token waiting to be reported
-   (hosted-link H2); it is not a secret in this sense.
+   `sessionStorage` is a public token waiting to be reported, with its
+   attempt id and session id (hosted-link H2); it is not a secret in this
+   sense.
 6. Inputs for secrets are `type="password"` with `autocomplete="off"`, and
    the field is cleared as soon as the request is sent. If the server
    answers `REAUTH_REQUIRED` (D9), the page may hold the value in memory
@@ -316,6 +317,10 @@ connections. Losing a token burns a slot for good. So:
   rows.
 - While a new real-bank link is in flight, nothing may close or replace the
   real-bank database or its keys (D5 step 3).
+- A bank Plaid has already created is saved even when the limit has been
+  reached. That can happen when a Plaid address the user had agreed to is
+  opened and used a second time (hosted-link H2, "One address, several
+  results"). Refusing to save it would not un-create it.
 
 The app's count is a courtesy: Plaid enforces the real limit. Whether Plaid
 counts a connection when the user finishes or when the token is exchanged
