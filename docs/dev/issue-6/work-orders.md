@@ -15,6 +15,19 @@ be split into two pull requests if each half passes on its own.
 
 ---
 
+## Before PR-00 · Make one existing test reliable
+
+- **Gate:** Standard · **Size:** S · **Depends on:** nothing
+- **Problem:** `test/demo.test.js:30` ("demo database gives the same
+  answers as the real one") fails about one run in four on `main` today.
+  It seeds two databases one after the other and compares them whole; the
+  rows carry an `updated_at` stamp in whole seconds, so when the two seeds
+  fall either side of a second the comparison fails. It has nothing to do
+  with Issue #6, but every pull request below is judged by `npm test`.
+- **Change:** make the two seeds agree on time (seed both with one fixed
+  clock) or compare without the time stamps. Test code only.
+- **Accept when:** the test file passes 50 runs in a row.
+
 ## PR-00 · Never lose a bank connection after Plaid creates it
 
 - **Gate:** Architect · **Size:** S · **Depends on:** nothing

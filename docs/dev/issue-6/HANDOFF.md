@@ -43,18 +43,23 @@ Also read `CONTRIBUTING.md` and `SECURITY.md` in the repository root.
    Branch name like `issue-6/pr-00-store-connection-first`. Title like
    "Issue #6, PR-00: never lose a bank connection after Plaid creates it".
    Use the repository's pull request template and write `Refs #6`.
-2. **Start with the four that need nothing first:** PR-00, PR-01, PR-02,
+2. **First, a five-minute fix outside the numbering:** one existing test
+   (`test/demo.test.js:30`) fails about one run in four on `main` for a
+   reason unrelated to this issue. The work order "Before PR-00" says why
+   and what to do. Do it in its own small pull request so every later test
+   run can be trusted.
+3. **Then the four that need nothing first:** PR-00, PR-01, PR-02,
    PR-04. PR-00 is the smallest and fixes a bug that costs real users a
    lifetime Plaid connection today, so do it first. After that follow the
    "Needs" column in `README.md`; a pull request can start once everything
    it needs is merged.
-3. **Where the gate is "Architect", the spec decides.** If a spec is wrong,
+4. **Where the gate is "Architect", the spec decides.** If a spec is wrong,
    unclear or cannot be built, stop and say so in the pull request or on
    the issue. Do not build something different and explain afterwards. The
    spec is corrected first, in its own commit, and then you continue.
    Where the gate is "Standard", the details are yours within the scope
    written in the work order.
-4. **Stay inside the work order.** Anything else you notice goes in the
+5. **Stay inside the work order.** Anything else you notice goes in the
    pull request description, not in the diff.
 
 ## What "done" means
