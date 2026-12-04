@@ -47,15 +47,22 @@ import { ImportError, commitImport, guessAccount, listImports, planImport, readF
 const MONEY_RE = /^\d+(\.\d{1,2})?$/;
 const toCentsParam = (v, name) => {
   if (v == null || v === '') return undefined;
-  if (!MONEY_RE.test(String(v).trim())) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
-  return Math.round(Number(v) * 100);
+  const cleaned = String(v).trim().replace(/^\$\s*/, '').replace(/,/g, '');
+  if (!cleaned) return undefined;
+  if (!MONEY_RE.test(cleaned)) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
+  return Math.round(Number(cleaned) * 100);
 };
 
 /** Report filters from a query string (?from=&to=&accounts=1,2&group=&type=...). */
 function filterFromQuery(db, q) {
+  let from = q.from || undefined;
+  let to = q.to || undefined;
+  if (from && to && /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && from > to) {
+    [from, to] = [to, from];
+  }
   return {
-    from: q.from || undefined,
-    to: q.to || undefined,
+    from,
+    to,
     accountIds: resolveAccountIds(db, { accounts: q.accounts, group: q.group, scope: q.scope }),
     type: q.type || 'all',
     category: q.category || undefined,

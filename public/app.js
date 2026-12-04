@@ -355,6 +355,7 @@ async function route() {
     document.title = `${VIEW_TITLES[name]} · Finances`;
     $('env-note').hidden = name !== 'settings';
     if (name !== 'overview') setEditing(false);
+    if (name !== 'reports') clearTimeout(reportTypeTimer);
   };
   if (switching && document.startViewTransition && !reduceMotion() && currentView) {
     const vt = document.startViewTransition(show);
@@ -858,11 +859,15 @@ const RANGES = {
 };
 const REPORT_FIELDS = ['range', 'from', 'to', 'scope', 'type', 'category', 'text', 'min', 'max', 'direction', 'sort', 'detailed'];
 let reportOffset = 0;
+let reportTypeTimer = null;
+let reportSyncingFromInput = false;
+let reportRenderSeq = 0;
 
 function reportState(params) {
   const s = Object.fromEntries(REPORT_FIELDS.map((k) => [k, params.get(k) || '']));
   s.range ||= (s.from || s.to ? 'custom' : 'this_month');
   if (s.range !== 'custom') Object.assign(s, (RANGES[s.range] ?? RANGES.this_month)());
+  if (s.from && s.to && s.from > s.to) [s.from, s.to] = [s.to, s.from];
   s.scope ||= 'all';
   s.type ||= 'all';
   s.sort ||= 'date_desc';
@@ -878,7 +883,19 @@ function reportQuery(s, extra = {}) {
 }
 const reportUrl = (params) => `/api/report?${reportQuery(reportState(params), { limit: 100 })}`;
 
+function readReportTextInputs() {
+  return {
+    text: $('rp-text').value.trim(),
+    min: $('rp-min').value.trim(),
+    max: $('rp-max').value.trim(),
+  };
+}
+
 function setupReportControls(s) {
+  const fromInput = reportSyncingFromInput;
+  reportSyncingFromInput = false;
+  if (!fromInput) clearTimeout(reportTypeTimer);
+
   $('rp-range').value = s.range;
   $('rp-from').value = s.from;
   $('rp-to').value = s.to;
@@ -890,15 +907,23 @@ function setupReportControls(s) {
       h('option', { value: c.category, text: c.detailed.length ? `All ${c.label.toLowerCase()}` : c.label }),
       c.detailed.length ? c.detailed.map((d) => h('option', { value: d.category, text: d.label })) : null)));
   $('rp-category').value = s.category;
-  // Don't overwrite what you're typing while the report reloads.
+  // Don't overwrite the field currently being typed into during our own debounced
+  // input sync; on every other navigation (jump palette, reset, chart click),
+  // sync all three text boxes so what is visible always matches what is applied.
   for (const [id, key] of [['rp-text', 'text'], ['rp-min', 'min'], ['rp-max', 'max']]) {
-    if (document.activeElement !== $(id)) $(id).value = s[key];
+    if (!fromInput || document.activeElement !== $(id)) $(id).value = s[key];
   }
   $('rp-direction').value = s.direction;
   $('rp-sort').value = s.sort;
   $('rp-detailed').checked = Boolean(s.detailed);
 
-  const update = (patch) => go('reports', { ...s, ...patch }, { replace: true });
+  const update = (patch, { syncFromInput = false } = {}) => {
+    clearTimeout(reportTypeTimer);
+    const next = { ...s, ...readReportTextInputs(), ...patch };
+    if (next.from && next.to && next.from > next.to) [next.from, next.to] = [next.to, next.from];
+    if (syncFromInput) reportSyncingFromInput = true;
+    go('reports', next, { replace: true });
+  };
   $('rp-range').onchange = (e) => {
     const range = e.target.value;
     update(range === 'custom' ? { range } : { range, from: '', to: '' });
@@ -911,22 +936,26 @@ function setupReportControls(s) {
   $('rp-direction').onchange = (e) => update({ direction: e.target.value });
   $('rp-sort').onchange = (e) => update({ sort: e.target.value });
   $('rp-detailed').onchange = (e) => update({ detailed: e.target.checked ? '1' : '' });
-  let timer;
-  const typed = (key) => (e) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => update({ [key]: e.target.value.trim() }), 450);
+  const scheduleTyped = () => {
+    clearTimeout(reportTypeTimer);
+    reportTypeTimer = setTimeout(() => update({}, { syncFromInput: true }), 450);
   };
-  $('rp-text').oninput = typed('text');
-  $('rp-min').oninput = typed('min');
-  $('rp-max').oninput = typed('max');
-  $('rp-reset').onclick = () => go('reports', {}, { replace: true });
+  $('rp-text').oninput = scheduleTyped;
+  $('rp-min').oninput = scheduleTyped;
+  $('rp-max').oninput = scheduleTyped;
+  $('rp-reset').onclick = () => {
+    clearTimeout(reportTypeTimer);
+    go('reports', {}, { replace: true });
+  };
 }
 
 async function renderReports(params) {
+  const seq = ++reportRenderSeq;
   const s = reportState(params);
   setupReportControls(s);
   reportOffset = 0;
   const r = await api(`/api/report?${reportQuery(s, { limit: 100 })}`);
+  if (seq !== reportRenderSeq) return;
   $('rp-csv').href = `/api/report.csv?${reportQuery(s)}`;
   const sum = r.summary;
   const typeName = meta.report_types[s.type] || 'Transactions';
