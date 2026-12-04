@@ -48,19 +48,50 @@ export function assertNoCanaries(value, { markers = Object.values(CANARIES), lab
   }
 }
 
+function walkStack(stack, out) {
+  for (const layer of stack) {
+    if (layer.route) {
+      const paths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
+      for (const routePath of paths) {
+        if (typeof routePath !== 'string') {
+          throw new Error(`Canary cannot inspect non-string route path: ${String(routePath)}`);
+        }
+        for (const [method, enabled] of Object.entries(layer.route.methods)) {
+          if (!enabled) continue;
+          if (method === '_all') {
+            throw new Error(`Canary cannot inspect wildcard route at ${routePath}; register explicit HTTP methods.`);
+          }
+          out.push({ method: method.toUpperCase(), path: routePath });
+        }
+      }
+      continue;
+    }
+
+    if (layer.name === 'mounted_app') {
+      throw new Error('Canary cannot inspect a mounted sub-application; mount routes on the main app or a root express.Router().');
+    }
+
+    if (!layer.slash) {
+      throw new Error(
+        `Canary cannot inspect path-mounted layer "${layer.name}"; register routes directly on app or mount an express.Router() at "/" with full route paths.`
+      );
+    }
+
+    if (Array.isArray(layer.handle?.stack)) {
+      walkStack(layer.handle.stack, out);
+    }
+  }
+}
+
 /**
- * Extracts every registered `{ method, path }` from an Express 5 app's router stack
- * so the canary test automatically covers every route and fails if one is missed (D6).
+ * Extracts every registered `{ method, path }` from an Express 5 app's router
+ * stack (including root-mounted `express.Router()` stacks) and throws if any
+ * path-mounted layer or sub-app cannot be enumerated (architecture D6).
  */
 export function listRegisteredRoutes(app) {
   const stack = app.router?.stack || app._router?.stack || [];
   const out = [];
-  for (const layer of stack) {
-    if (!layer.route) continue;
-    for (const [method, enabled] of Object.entries(layer.route.methods)) {
-      if (enabled) out.push({ method: method.toUpperCase(), path: layer.route.path });
-    }
-  }
+  walkStack(stack, out);
   return out;
 }
 

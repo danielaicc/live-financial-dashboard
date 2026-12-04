@@ -93,6 +93,9 @@ function normalizeSettings(raw, filePath) {
   if (!isPlainObject(raw)) {
     throw damagedError(filePath, 'expected a JSON object');
   }
+  if (raw.version === undefined) {
+    throw damagedError(filePath, 'missing version');
+  }
   if (raw.version !== SETTINGS_VERSION) {
     throw new SettingsFileError(
       `Your settings file (${filePath}) has an unsupported version (${String(raw.version)}). Update the dashboard, or move the file out of the data folder and start again.`
@@ -241,16 +244,33 @@ export function buildPublicView(settings) {
   };
 }
 
-/** Removes any stale temporary settings files left behind by an earlier crash. */
-function cleanupStaleTempFiles(dir) {
+const STALE_TEMP_RE = /^\.settings\.json\.\d+\.[0-9a-f]{12}\.tmp$/;
+const STALE_TEMP_AGE_MS = 5 * 60 * 1000;
+
+/**
+ * Removes stale temporary settings files left behind by an earlier crash (D1).
+ * Only removes regular files matching this store's exact temp-file pattern that
+ * are several minutes old so another process mid-save is never disturbed.
+ */
+function cleanupStaleTempFiles(dir, now = Date.now()) {
+  let entries;
   try {
-    for (const name of fs.readdirSync(dir)) {
-      if (name.startsWith(`.${SETTINGS_FILENAME}.`) && name.endsWith('.tmp')) {
-        fs.rmSync(path.join(dir, name), { force: true });
-      }
-    }
+    entries = fs.readdirSync(dir);
   } catch {
     // Directory may not exist yet; nothing to clean up.
+    return;
+  }
+  for (const name of entries) {
+    if (!STALE_TEMP_RE.test(name)) continue;
+    const full = path.join(dir, name);
+    try {
+      const stat = fs.lstatSync(full);
+      if (!stat.isFile()) continue;
+      if (now - stat.mtimeMs < STALE_TEMP_AGE_MS) continue;
+      fs.unlinkSync(full);
+    } catch {
+      // Ignore per-file errors (e.g. another process already renamed it, or a matching folder).
+    }
   }
 }
 

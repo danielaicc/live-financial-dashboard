@@ -70,7 +70,7 @@ function filterFromQuery(db, q) {
   };
 }
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const CAPABILITY_NAMES = ['plaidSetup', 'linkSessions', 'password', 'diagnostics', 'backups'];
 
 /**
@@ -142,7 +142,7 @@ export function createApp({
 
   // Refuse cross-site state changes twice over (architecture D10).
   const CROSS_SITE_ERROR =
-    'Cross-site request blocked. If you are using a reverse proxy or tunnel, set WEB_PUBLIC_URL or ALLOWED_HOSTS to your public address and restart.';
+    'Cross-site request blocked. If you are using a reverse proxy or tunnel, set WEB_PUBLIC_URL to your public address, or add its host name to ALLOWED_HOSTS, and restart.';
   app.use((req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
     const fetchSite = req.headers['sec-fetch-site'];

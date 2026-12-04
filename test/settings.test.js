@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import express from 'express';
 import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
@@ -18,7 +20,7 @@ import {
 } from '../src/settings/store.js';
 import { resolveConfig } from '../src/settings/resolve.js';
 import { createFakePlaid } from './fake-plaid.js';
-import { CANARIES, assertNoCanaries, captureLogs, runFullCanarySweep } from './canary.js';
+import { CANARIES, assertNoCanaries, captureLogs, listRegisteredRoutes, runFullCanarySweep } from './canary.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_DIR = path.join(ROOT_DIR, 'src');
@@ -27,32 +29,52 @@ function mkTmpDir(prefix = 'pfd-settings-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+function rawRequest(port, { method = 'GET', reqPath = '/api/status', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, body: data }));
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
 // --- D1 & D6: Settings store -------------------------------------------------
 
-test('settings store: read returns defaults without creating a file; update writes atomically with 0600, cleans stale temps, and accepts BOM', () => {
+test('settings store: read returns defaults without creating a file; update fsyncs and writes atomically with 0600, and accepts BOM', () => {
   const dir = mkTmpDir();
   const dataDir = path.join(dir, 'data');
   try {
-    // Plant a stale temp file from a simulated crash; store init clears it.
-    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    const staleTmp = path.join(dataDir, '.settings.json.99999.abcdef123456.tmp');
-    fs.writeFileSync(staleTmp, '{"leaked":true}', { mode: 0o600 });
-
     const store = createSettingsStore(dataDir);
-    assert.equal(fs.existsSync(staleTmp), false, 'stale temp file must be cleaned up');
     assert.equal(fs.existsSync(store.path), false);
     const initial = store.read();
     assert.equal(initial.version, 1);
     assert.equal(initial.mode, 'real');
     assert.equal(fs.existsSync(store.path), false, 'read() must not create settings.json');
 
-    const saved = store.update((s) => {
-      s.plaid.clientId = 'client-demo-1234';
-      s.plaid.secrets.sandbox = CANARIES.plaidSandboxSecret;
-      s.plaid.verifiedAt.sandbox = '2026-12-04T18:00:00Z';
-      s.plaid.products.sandbox.transactions = 'ok';
-      s.plaid.products.sandbox.liabilities = 'ok';
-    });
+    let fsyncCalls = 0;
+    const origFsync = fs.fsyncSync;
+    fs.fsyncSync = (...args) => {
+      fsyncCalls += 1;
+      return origFsync(...args);
+    };
+    let saved;
+    try {
+      saved = store.update((s) => {
+        s.plaid.clientId = 'client-demo-1234';
+        s.plaid.secrets.sandbox = CANARIES.plaidSandboxSecret;
+        s.plaid.verifiedAt.sandbox = '2026-12-04T18:00:00Z';
+        s.plaid.products.sandbox.transactions = 'ok';
+        s.plaid.products.sandbox.liabilities = 'ok';
+      });
+    } finally {
+      fs.fsyncSync = origFsync;
+    }
+    assert.equal(fsyncCalls, 1, 'update() must fsync the temporary file before renaming');
     assert.equal(saved.plaid.clientId, 'client-demo-1234');
     assert.equal(fs.existsSync(store.path), true);
 
@@ -86,6 +108,52 @@ test('settings store: read returns defaults without creating a file; update writ
   }
 });
 
+test('settings store: stale-temp cleanup removes only old exact-pattern regular files and leaves fresh or neighbour files untouched', () => {
+  const dir = mkTmpDir();
+  const dataDir = path.join(dir, 'data');
+  try {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000);
+
+    // Matching name that is a directory (sorts before oldStale): must survive and not abort cleanup.
+    const matchingDir = path.join(dataDir, '.settings.json.11111.fedcba987654.tmp');
+    fs.mkdirSync(matchingDir);
+    fs.utimesSync(matchingDir, tenMinAgo, tenMinAgo);
+
+    // Old regular file matching the exact store pattern: MUST be deleted.
+    const oldStale = path.join(dataDir, '.settings.json.99999.abcdef123456.tmp');
+    fs.writeFileSync(oldStale, '{"crashed":true}', { mode: 0o600 });
+    fs.utimesSync(oldStale, tenMinAgo, tenMinAgo);
+
+    // Fresh regular file matching the exact store pattern (another process mid-save): MUST survive.
+    const freshTmp = path.join(dataDir, '.settings.json.88888.0123456789ab.tmp');
+    fs.writeFileSync(freshTmp, '{"saving":true}', { mode: 0o600 });
+
+    // Neighbour files (even when old): MUST all survive.
+    const survivors = [
+      path.join(dataDir, '.settings.json.backup.tmp'),
+      path.join(dataDir, '.settings.json.tmp'),
+      path.join(dataDir, 'other.tmp'),
+      path.join(dataDir, 'finance-production.db-wal'),
+    ];
+    for (const file of survivors) {
+      fs.writeFileSync(file, 'keep', { mode: 0o600 });
+      fs.utimesSync(file, tenMinAgo, tenMinAgo);
+    }
+
+    createSettingsStore(dataDir);
+
+    assert.equal(fs.existsSync(oldStale), false, 'old exact-pattern temp file must be removed');
+    assert.equal(fs.existsSync(freshTmp), true, 'fresh temp file from an active save must survive');
+    assert.equal(fs.existsSync(matchingDir), true, 'directory with matching name must survive');
+    for (const file of survivors) {
+      assert.equal(fs.existsSync(file), true, `${path.basename(file)} must survive`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('settings store: corrupt, wrong-typed, or bad-enum settings stop startup, leave file untouched, and give D1 recovery action', () => {
   const dir = mkTmpDir();
   try {
@@ -94,11 +162,15 @@ test('settings store: corrupt, wrong-typed, or bad-enum settings stop startup, l
     const badPayloads = [
       ['invalid JSON', '{ not valid json !!!'],
       ['non-object JSON', '[]'],
+      ['missing version', JSON.stringify({ mode: 'real' })],
       ['unsupported version', JSON.stringify({ version: 99 })],
+      ['wrong container type', JSON.stringify({ version: 1, plaid: 'bad' })],
       ['number secret', JSON.stringify({ version: 1, plaid: { secrets: { sandbox: 12345 } } })],
+      ['plain-text password', JSON.stringify({ version: 1, password: 'my-secret-password' })],
       ['password without hash', JSON.stringify({ version: 1, password: { algo: 'scrypt', salt: 'abc' } })],
       ['password without salt', JSON.stringify({ version: 1, password: { algo: 'scrypt', hash: 'abc' } })],
       ['string counter', JSON.stringify({ version: 1, counters: { productionConnections: { abcdef123456: '3' } } })],
+      ['fractional counter', JSON.stringify({ version: 1, counters: { productionConnections: { abcdef123456: 1.5 } } })],
       ['negative counter', JSON.stringify({ version: 1, counters: { productionConnections: { abcdef123456: -1 } } })],
       ['invalid mode', JSON.stringify({ version: 1, mode: 'demo' })],
       ['invalid linkMode', JSON.stringify({ version: 1, plaid: { linkMode: 'popup' } })],
@@ -112,6 +184,9 @@ test('settings store: corrupt, wrong-typed, or bad-enum settings stop startup, l
           assert.ok(err instanceof SettingsFileError, `${label}: expected SettingsFileError`);
           assert.doesNotMatch(err.message, /backup/i, `${label}: must not tell user to restore from a backup`);
           assert.match(err.message, /move/i, `${label}: must tell user to move the file out of the data folder`);
+          if (label === 'missing version') {
+            assert.match(err.message, /damaged/i, 'missing version should report damaged rather than unsupported version');
+          }
           return true;
         }
       );
@@ -348,12 +423,12 @@ test('loadConfig wrapper reads settings.json from explicit dataDir and skips it 
 
 // --- D10: Same-origin check --------------------------------------------------
 
-test('D10 same-origin check refuses cross-origin POSTs, keeps OPTIONS as 415, and allows same-origin and configured public origins', async () => {
+test('D10 same-origin check refuses cross-origin POSTs, keeps OPTIONS as 415, handles ::1 and mixed-case allowedHosts', async () => {
   const db = openDatabase(':memory:');
   const app = createApp({
     db,
     plaid: createFakePlaid({ env: 'sandbox' }),
-    allowedHosts: ['finance.example.com'],
+    allowedHosts: ['Finance.Example.COM'],
   });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
@@ -373,13 +448,32 @@ test('D10 same-origin check refuses cross-origin POSTs, keeps OPTIONS as 415, an
     // Same-origin Sec-Fetch-Site and matching Origin: allowed.
     assert.equal((await post({ 'Sec-Fetch-Site': 'same-origin', Origin: `http://127.0.0.1:${port}` })).status, 200);
     assert.equal((await post({ 'Sec-Fetch-Site': 'none' })).status, 200);
-    // Configured non-loopback public origin (e.g. behind a reverse proxy): allowed.
+    // Mixed-case allowedHosts entry is matched case-insensitively on both Host and Origin.
     assert.equal((await post({ 'Sec-Fetch-Site': 'same-origin', Origin: 'https://finance.example.com' })).status, 200);
+    assert.equal((await rawRequest(port, { headers: { Host: 'finance.example.com' } })).status, 200);
+    assert.equal((await rawRequest(port, { headers: { Host: 'FINANCE.EXAMPLE.COM' } })).status, 200);
 
-    // Cross-site Sec-Fetch-Site: refused with 403 and actionable hint.
+    // IPv6 loopback ([::1] and [::1]:port) is accepted as local.
+    assert.equal((await rawRequest(port, { headers: { Host: '[::1]' } })).status, 200);
+    const v6Post = await rawRequest(port, {
+      method: 'POST',
+      reqPath: '/api/sync',
+      headers: {
+        Host: `[::1]:${port}`,
+        Origin: `http://[::1]:${port}`,
+        'Sec-Fetch-Site': 'same-origin',
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    assert.equal(v6Post.status, 200);
+
+    // Cross-site Sec-Fetch-Site: refused with 403 and host-name hint.
     const crossSite = await post({ 'Sec-Fetch-Site': 'cross-site' });
     assert.equal(crossSite.status, 403);
-    assert.match((await crossSite.json()).error, /WEB_PUBLIC_URL|ALLOWED_HOSTS/);
+    const errMsg = (await crossSite.json()).error;
+    assert.match(errMsg, /WEB_PUBLIC_URL/);
+    assert.match(errMsg, /host name to ALLOWED_HOSTS/);
     assert.equal((await post({ 'Sec-Fetch-Site': 'same-site' })).status, 403);
 
     // Mismatched Origin host or port: refused with 403.
@@ -770,7 +864,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           'POST /api/ui-settings/:key': { params: { key: 'overview-layout' }, body: { value: { a: 1 } } },
         },
       });
-      assert.ok(routeCount >= 30, `expected all web routes to be discovered and tested (got ${routeCount})`);
+      assert.equal(routeCount, 36, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       server.close();
       db.close();
@@ -778,4 +872,45 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('D6 listRegisteredRoutes walks root-mounted express.Router() and throws on uninspectable path-mounted layers', () => {
+  const okApp = express();
+  okApp.get('/direct', (req, res) => res.end());
+  const r1 = express.Router();
+  r1.get('/from-router', (req, res) => res.end());
+  const r2 = express.Router();
+  r2.post('/nested-router', (req, res) => res.end());
+  r1.use(r2);
+  okApp.use(r1);
+
+  assert.deepEqual(listRegisteredRoutes(okApp), [
+    { method: 'GET', path: '/direct' },
+    { method: 'GET', path: '/from-router' },
+    { method: 'POST', path: '/nested-router' },
+  ]);
+
+  // Prefix-mounted router cannot expose its mount path in Express 5 -> must throw.
+  const prefixedRouterApp = express();
+  const sub = express.Router();
+  sub.get('/hidden', (req, res) => res.end());
+  prefixedRouterApp.use('/api/sub', sub);
+  assert.throws(() => listRegisteredRoutes(prefixedRouterApp), /cannot inspect path-mounted layer/i);
+
+  // Path-mounted handler -> must throw.
+  const pathHandlerApp = express();
+  pathHandlerApp.use('/api/secret', (req, res) => res.json({ leaked: true }));
+  assert.throws(() => listRegisteredRoutes(pathHandlerApp), /cannot inspect path-mounted layer/i);
+
+  // Mounted sub-app -> must throw.
+  const parentApp = express();
+  const childApp = express();
+  childApp.get('/child', (req, res) => res.end());
+  parentApp.use(childApp);
+  assert.throws(() => listRegisteredRoutes(parentApp), /mounted sub-application/i);
+
+  // Non-string (RegExp) route path -> must throw.
+  const regexApp = express();
+  regexApp.get(/\/api\/secret/, (req, res) => res.end());
+  assert.throws(() => listRegisteredRoutes(regexApp), /non-string route path/i);
 });
