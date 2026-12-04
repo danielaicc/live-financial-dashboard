@@ -1595,6 +1595,29 @@ function setDiagnosticsButtonsEnabled(enabled) {
   $('dg-download').disabled = !enabled;
 }
 
+const DIAGNOSTICS_LOAD_ERROR = 'Could not load diagnostics right now. Try refreshing in a moment.';
+
+function isValidDiagnosticsPayload(d) {
+  return Boolean(
+    d &&
+      typeof d === 'object' &&
+      typeof d.version === 'string' &&
+      d.runtime &&
+      typeof d.runtime === 'object' &&
+      d.database &&
+      typeof d.database === 'object' &&
+      d.sources &&
+      typeof d.sources === 'object' &&
+      d.keys &&
+      typeof d.keys === 'object' &&
+      d.connections &&
+      typeof d.connections === 'object' &&
+      d.sync &&
+      typeof d.sync === 'object' &&
+      typeof d.bundleText === 'string'
+  );
+}
+
 function showDiagnosticsError(message) {
   currentDiagnosticsBundle = '';
   setDiagnosticsButtonsEnabled(false);
@@ -1611,7 +1634,14 @@ async function renderDiagnostics() {
   try {
     d = await api('/api/diagnostics');
   } catch (err) {
-    showDiagnosticsError(err?.message || 'Could not load diagnostics right now. Try refreshing in a moment.');
+    const rawMsg = typeof err?.message === 'string' ? err.message : '';
+    const isNetworkError =
+      err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(rawMsg);
+    showDiagnosticsError(!isNetworkError && rawMsg ? rawMsg : DIAGNOSTICS_LOAD_ERROR);
+    return;
+  }
+  if (!isValidDiagnosticsPayload(d)) {
+    showDiagnosticsError(DIAGNOSTICS_LOAD_ERROR);
     return;
   }
   currentDiagnosticsBundle = d.bundleText || '';

@@ -7,6 +7,7 @@ import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { createRuntime } from '../src/runtime.js';
 import { createPlaidClient } from '../src/plaid/client.js';
+import { EXPLAINED_ERROR_CODES } from '../src/plaid/errors.js';
 import { createSettingsStore } from '../src/settings/store.js';
 import { addFileAccount } from '../src/services/accounts.js';
 import { saveGroup } from '../src/services/accountSettings.js';
@@ -1223,6 +1224,13 @@ test('PR-11 (Item 6, Browser): Copy, Download, and bundle.txt produce identical 
   });
 
   const cdp = await createCdpClient(chromePath, { prefix: 'pfd-diag-cdp-' });
+  t.after(async () => {
+    await cdp.close();
+    await runtime.stop();
+    noDiagServer.close();
+    noDiagDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   try {
     await runtime.start();
     const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
@@ -1315,45 +1323,106 @@ test('PR-11 (Item 6, Browser): Copy, Download, and bundle.txt produce identical 
     assert.equal(browserResult.copiedText, serverBundleTxt, 'Copy must produce identical text to bundle.txt');
     assert.equal(browserResult.downloadedText, serverBundleTxt, 'Download must produce identical text to bundle.txt');
 
-    // 2. Item 4: failed Refresh shows one error message, disables Copy & Download, and throws zero uncaught errors.
-    const errState = await cdp.evalJs(`(async () => {
-      const uncaught = [];
-      const onReject = (e) => uncaught.push(String(e.reason));
-      window.addEventListener('unhandledrejection', onReject);
-
-      const origFetch = window.fetch.bind(window);
-      window.fetch = (input, init) => {
-        if (String(input).includes('/api/diagnostics')) {
-          return Promise.resolve(
-            new Response(JSON.stringify({ error: 'Diagnostics temporarily unavailable.' }), {
-              status: 500,
-              headers: { 'Content-Type': 'application/json' },
-            })
-          );
+    // 2. Item 4 & Issue #54: failed Refresh across HTTP 500, 200 HTML proxy login page, 200 {},
+    // and offline network failure ("Failed to fetch") shows clean error, hides old rows, disables
+    // Copy & Download, and throws zero uncaught errors or raw property-error toasts.
+    const errCases = await cdp.evalJs(`(async () => {
+      const runCase = async (mockFetch) => {
+        const refreshBtn = document.getElementById('dg-refresh');
+        // First ensure diagnostics is loaded with rows visible and Refresh idle.
+        if (document.getElementById('dg-content').hidden || document.getElementById('dg-copy').disabled) {
+          refreshBtn.click();
         }
-        return origFetch(input, init);
+        for (let i = 0; i < 60; i++) {
+          if (!refreshBtn.disabled && !document.getElementById('dg-content').hidden && !document.getElementById('dg-copy').disabled) break;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+
+        const uncaught = [];
+        const onReject = (e) => uncaught.push(String(e.reason));
+        const onErr = (e) => uncaught.push(String(e.message || e.error));
+        window.addEventListener('unhandledrejection', onReject);
+        window.addEventListener('error', onErr);
+
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          if (String(input).includes('/api/diagnostics')) {
+            return mockFetch();
+          }
+          return origFetch(input, init);
+        };
+
+        refreshBtn.click();
+        for (let i = 0; i < 60; i++) {
+          await new Promise((r) => setTimeout(r, 25));
+          if (!refreshBtn.disabled) break;
+        }
+
+        window.fetch = origFetch;
+        window.removeEventListener('unhandledrejection', onReject);
+        window.removeEventListener('error', onErr);
+        const toastText = Array.from(document.querySelectorAll('.toast, #toast, #msg')).map((el) => el.textContent).join(' ');
+        return {
+          errorHidden: document.getElementById('dg-error').hidden,
+          errorText: document.getElementById('dg-error').textContent,
+          contentHidden: document.getElementById('dg-content').hidden,
+          copyDisabled: document.getElementById('dg-copy').disabled,
+          downloadDisabled: document.getElementById('dg-download').disabled,
+          toastText,
+          uncaught,
+        };
       };
 
-      document.getElementById('dg-refresh').click();
-      await new Promise((r) => setTimeout(r, 80));
-
-      window.fetch = origFetch;
-      window.removeEventListener('unhandledrejection', onReject);
-      return {
-        errorHidden: document.getElementById('dg-error').hidden,
-        errorText: document.getElementById('dg-error').textContent,
-        contentHidden: document.getElementById('dg-content').hidden,
-        copyDisabled: document.getElementById('dg-copy').disabled,
-        downloadDisabled: document.getElementById('dg-download').disabled,
-        uncaught,
-      };
+      const http500 = await runCase(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: 'Diagnostics temporarily unavailable.' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+      );
+      const html200 = await runCase(() =>
+        Promise.resolve(
+          new Response('<!doctype html><html><body>Sign in at proxy</body></html>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html' },
+          })
+        )
+      );
+      const emptyObj200 = await runCase(() =>
+        Promise.resolve(
+          new Response('{}', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+      );
+      const offlineErr = await runCase(() => Promise.reject(new TypeError('Failed to fetch')));
+      return { http500, html200, emptyObj200, offlineErr };
     })()`);
-    assert.equal(errState.errorHidden, false, 'error alert must be shown on failed Refresh');
-    assert.match(errState.errorText, /unavailable/i);
-    assert.equal(errState.contentHidden, true, 'empty panels must be hidden on failed load');
-    assert.equal(errState.copyDisabled, true, 'Copy must be disabled when nothing is loaded');
-    assert.equal(errState.downloadDisabled, true, 'Download must be disabled when nothing is loaded');
-    assert.deepEqual(errState.uncaught, [], 'failed Refresh must not produce unhandled promise rejections');
+
+    const FIXED_MSG = 'Could not load diagnostics right now. Try refreshing in a moment.';
+    assert.equal(errCases.http500.errorHidden, false, 'error alert must be shown on failed Refresh');
+    assert.match(errCases.http500.errorText, /unavailable/i);
+    assert.equal(errCases.http500.contentHidden, true, 'empty panels must be hidden on failed load');
+    assert.equal(errCases.http500.copyDisabled, true);
+    assert.equal(errCases.http500.downloadDisabled, true);
+    assert.deepEqual(errCases.http500.uncaught, []);
+
+    for (const [name, st] of [
+      ['200 HTML proxy page', errCases.html200],
+      ['200 empty object {}', errCases.emptyObj200],
+      ['network Failed to fetch', errCases.offlineErr],
+    ]) {
+      assert.equal(st.errorHidden, false, `${name}: error alert must be visible`);
+      assert.equal(st.errorText, FIXED_MSG, `${name}: must show the fixed plain-language message`);
+      assert.doesNotMatch(st.errorText, /Failed to fetch|cloudHost|Cannot read/i, `${name}: must not expose raw browser errors`);
+      assert.doesNotMatch(st.toastText, /cloudHost|Cannot read/i, `${name}: must not show raw JS error toast`);
+      assert.equal(st.contentHidden, true, `${name}: old diagnostic rows must be hidden`);
+      assert.equal(st.copyDisabled, true, `${name}: Copy must be disabled`);
+      assert.equal(st.downloadDisabled, true, `${name}: Download must be disabled`);
+      assert.deepEqual(st.uncaught, [], `${name}: must not throw uncaught errors`);
+    }
 
     // 3. Without capabilities.diagnostics (direct createApp / demo): link is absent and #/diagnostics is not shown.
     await cdp.send('Page.navigate', { url: `${noDiagBase}/#/settings` });
@@ -1375,5 +1444,108 @@ test('PR-11 (Item 6, Browser): Copy, Download, and bundle.txt produce identical 
     noDiagDb.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- Issue #54: Diagnostics follow-up unit tests ---
+
+test('PR-11 (#54): older failed sync run allow-list, exact unreadable Connections block, unlisted cloudHost, symlinked home/defaultData dirs, and KNOWN_ERROR_CODES completeness', () => {
+  // 1. Older failed sync run path: latest run succeeded (error_code NULL), older run failed with an unlisted code -> 'Other'.
+  const db = openDatabase(':memory:');
+  try {
+    const connId = Number(
+      db
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status)
+           VALUES ('plaid', 'production', 'item-older-err', 'tok-older', 'Older Err Bank', 'active')`
+        )
+        .run().lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO sync_runs (connection_id, started_at, finished_at, status, error_code, error_message)
+       VALUES (?, '2026-12-04 17:00:00', '2026-12-04 17:01:00', 'error', 'UNLISTED_OLDER_CODE_999', 'Secret older msg'),
+              (?, '2026-12-04 18:00:00', '2026-12-04 18:01:00', 'ok', NULL, NULL)`
+    ).run(connId, connId);
+    const out = readDatabaseDiagnostics(db, 'production');
+    assert.equal(out.readable, true);
+    assert.equal(out.sync.lastSyncResult, 'ok');
+    assert.equal(out.sync.lastErrorCode, 'Other', 'older failed sync run with unlisted code must collapse to Other');
+    assert.equal(JSON.stringify(out).includes('UNLISTED_OLDER_CODE_999'), false);
+    assert.equal(JSON.stringify(out).includes('Secret older msg'), false);
+
+    // Also verify PLAID_NOT_CONFIGURED is preserved (not collapsed to Other).
+    db.prepare(
+      `INSERT INTO sync_runs (connection_id, started_at, finished_at, status, error_code)
+       VALUES (?, '2026-12-04 19:00:00', '2026-12-04 19:01:00', 'error', 'PLAID_NOT_CONFIGURED')`
+    ).run(connId);
+    const outNotConf = readDatabaseDiagnostics(db, 'production');
+    assert.equal(outNotConf.sync.lastErrorCode, 'PLAID_NOT_CONFIGURED');
+  } finally {
+    db.close();
+  }
+
+  // 2. Unreadable DB bundle: Connections block is strictly the one "Could not read database" line (never Total: null etc.).
+  const unreadableDiag = buildDiagnostics({
+    db: null,
+    databasePath: ':memory:',
+    version: '1.1.0',
+    now: () => Date.parse('2026-12-04T20:00:00Z'),
+  });
+  const connBlockMatch = unreadableDiag.bundleText.match(/\nConnections\n([\s\S]*?)\n\nLast sync\n/);
+  assert.ok(connBlockMatch, 'bundle must contain a Connections section before Last sync');
+  assert.equal(
+    connBlockMatch[1],
+    '  Status: Could not read database',
+    `unreadable Connections block must be exactly one Status line (got:\n${connBlockMatch[1]})`
+  );
+
+  // 3. Unlisted cloudHost collapses to null and never appears in the rendered bundle.
+  const evilCloudDiag = buildDiagnostics({
+    db: null,
+    databasePath: ':memory:',
+    version: '1.1.0',
+    cloudHost: 'SecretInternalCloudCorp',
+    now: () => Date.parse('2026-12-04T20:00:00Z'),
+  });
+  assert.equal(evilCloudDiag.runtime.cloudHost, null);
+  assert.equal(evilCloudDiag.bundleText.includes('SecretInternalCloudCorp'), false);
+  assert.match(evilCloudDiag.bundleText, /How it is run: Node\n/);
+
+  // 4. Symlink resolution for homeDir and defaultDataDir (works deterministically on Linux, macOS, and Windows).
+  const isWin = process.platform === 'win32';
+  const realHome = isWin ? 'C:\\RealUsers\\alice' : '/real/home/alice';
+  const linkHome = isWin ? 'C:\\LinkUsers\\alice' : '/link/home/alice';
+  const realApp = isWin ? 'C:\\RealApp' : '/real/app';
+  const linkApp = isWin ? 'C:\\LinkApp' : '/link/app';
+  const otherTmp = isWin ? 'C:\\OtherTmp' : '/other/tmp';
+  const otherRoot = isWin ? 'C:\\OtherApp' : '/other/app';
+  const otherHome = isWin ? 'C:\\OtherUsers\\alice' : '/other/home/alice';
+
+  const homeSym = classifyDatabaseLocation(path.join(realHome, 'my-ledger', 'finance.db'), {
+    platform: process.platform,
+    homeDir: linkHome,
+    tmpDir: otherTmp,
+    rootDir: otherRoot,
+    realpathSync: (p) => (p === linkHome ? realHome : p),
+  });
+  assert.equal(homeSym.locationKind, 'home_folder', 'homeDir symlink must be resolved via realpathSync');
+
+  const dataSym = classifyDatabaseLocation(path.join(realApp, 'data', 'finance.db'), {
+    platform: process.platform,
+    homeDir: otherHome,
+    tmpDir: otherTmp,
+    rootDir: linkApp,
+    realpathSync: (p) => (p === path.join(linkApp, 'data') ? path.join(realApp, 'data') : p),
+  });
+  assert.equal(dataSym.locationKind, 'app_data_folder', 'defaultDataDir symlink must be resolved via realpathSync');
+
+  // 5. Every error code explained by src/plaid/errors.js (including PLAID_NOT_CONFIGURED) must be in KNOWN_ERROR_CODES.
+  assert.equal(KNOWN_ERROR_CODES.has('PLAID_NOT_CONFIGURED'), true);
+  assert.equal(sanitizeErrorCode('PLAID_NOT_CONFIGURED'), 'PLAID_NOT_CONFIGURED');
+  const missingFromKnown = [...EXPLAINED_ERROR_CODES].filter((code) => !KNOWN_ERROR_CODES.has(code));
+  assert.deepEqual(
+    missingFromKnown,
+    [],
+    `every code in src/plaid/errors.js must be in KNOWN_ERROR_CODES (missing: ${missingFromKnown.join(', ')})`
+  );
 });
 

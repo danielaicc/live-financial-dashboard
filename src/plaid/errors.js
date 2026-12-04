@@ -156,6 +156,11 @@ const ENTRIES = Object.freeze({
   },
 });
 
+/** Every Plaid or app error code that `explainPlaidError` gives a specific explanation for. */
+export const EXPLAINED_ERROR_CODES = Object.freeze(
+  new Set([...Object.keys(ENTRIES), ...RATE_LIMIT_CODES, 'INVALID_PRODUCT', 'INVALID_FIELD'])
+);
+
 /**
  * Returns `{ title, action, link? }` for a Plaid error code. Unknown codes get
  * a generic entry that includes the code.
