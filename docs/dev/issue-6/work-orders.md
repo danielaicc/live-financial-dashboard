@@ -401,6 +401,33 @@ be split into two pull requests if each half passes on its own.
   app through the runtime, the way `src/server.js` does (D6): the new
   routes reach the app only through the runtime's route groups, and both
   sweeps and both route counts must see them.
+- **Left over from PR-05's review. Do these first**, in their own commit
+  or their own small pull request. PR-06's routes are the first thing that
+  can ask for a reload, so until now none of this could happen:
+  - **The copy step is all or nothing.** Today the sessions are written to
+    the new database, then the display preferences. If the second copy
+    fails (a full disk, a locked file), the reload is rejected and the
+    session rows stay in the other database; a sign-out made after that is
+    undone by the next switch. The code meant to remove the written rows
+    never runs. Write both copies in one transaction, or remove what was
+    written when the copy fails. Test: a copy that fails leaves no session
+    row in the other database.
+  - **Nothing after the swap can fail the reload.** Once the new
+    generation is in charge, deleting the moved rows from the old file or
+    retiring the old generation may still throw. Catch there, log the
+    error type, and go on to close the unwanted ports and restart the
+    schedule. `reload()` never rejects after the swap has happened.
+  - **A running sync is counted before the old database closes**, the way
+    a request in flight is. A follow-up sync that starts while the reload
+    is waiting for a new port to open must not have its database closed
+    under it.
+  - **Tests:** every runtime test has a time limit (four have none); the
+    check that the schedule stays with its generation must be able to fail
+    (today an old generation's tick dies on its closed database before the
+    call the test counts: assert that no scheduled sync failed); a port
+    that is no longer wanted and is never closed fails a test instead of
+    hanging the run; `stop()` that does not wait for a running reload
+    fails a test.
 
 ## PR-07 · Plaid setup wizard on screen, and the Plaid guide
 
