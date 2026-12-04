@@ -64,30 +64,53 @@ export function createLoginRateLimiter({ now = () => Date.now() } = {}) {
   return { tooMany, recordFailure };
 }
 
-export function createWebLogin({ db, password, verifyPassword, publicPort, always = false, now = () => Date.now(), rateLimiter }) {
-  if (!password && !verifyPassword) throw new Error('A password is needed for sign-in (APP_PASSWORD).');
-  db.exec(`CREATE TABLE IF NOT EXISTS web_sessions (
+function ensureSessionsTable(targetDb) {
+  targetDb.exec(`CREATE TABLE IF NOT EXISTS web_sessions (
     token_hash  TEXT PRIMARY KEY,
     expires_at  INTEGER NOT NULL,
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
+}
+
+function hasSessionsTable(targetDb) {
+  return Boolean(targetDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'web_sessions'").get());
+}
+
+export function createWebLogin({
+  db,
+  getDb,
+  password,
+  verifyPassword,
+  publicPort,
+  always = false,
+  now = () => Date.now(),
+  rateLimiter,
+}) {
+  if (!password && !verifyPassword) throw new Error('A password is needed for sign-in (APP_PASSWORD).');
+  ensureSessionsTable(db);
+  const currentDb = typeof getDb === 'function' ? getDb : () => db;
   const limiter = rateLimiter || createLoginRateLimiter({ now });
   const nowSeconds = () => Math.floor(now() / 1000);
   const checkPassword = verifyPassword || ((candidate) => secretsEqual(candidate, password));
 
   const remotePort = () => (typeof publicPort === 'function' ? publicPort() : publicPort);
-  const isRemote = (req) => always || req.socket.localPort === remotePort();
+  const isRemote = (req) => always || Boolean(req.isPublicListener) || req.socket.localPort === remotePort();
   // Browsers drop "Secure" cookies on plain http (e.g. a home-network address),
   // so only mark the cookie Secure when the visitor came in over https.
   const viaHttps = (req) =>
-    req.socket.localPort === remotePort() || req.socket.encrypted || /https/i.test(String(req.headers['x-forwarded-proto'] || ''));
+    Boolean(req.isPublicListener) ||
+    req.socket.localPort === remotePort() ||
+    req.socket.encrypted ||
+    /https/i.test(String(req.headers['x-forwarded-proto'] || ''));
   const visitor = (req) =>
     String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
 
   const getSession = (req) => {
     const token = readCookie(req, SESSION_COOKIE);
     if (!token) return null;
-    const row = db
+    const activeDb = currentDb();
+    if (!hasSessionsTable(activeDb)) return null;
+    const row = activeDb
       .prepare("SELECT expires_at, CAST(strftime('%s', created_at) AS INTEGER) AS created_at_epoch FROM web_sessions WHERE token_hash = ?")
       .get(hashHex(token));
     if (!row || row.expires_at <= nowSeconds()) return null;
@@ -114,21 +137,26 @@ export function createWebLogin({ db, password, verifyPassword, publicPort, alway
         limiter.recordFailure(who);
         return res.status(401).json({ error: 'Wrong password.' });
       }
+      const activeDb = currentDb();
+      ensureSessionsTable(activeDb);
       const ts = nowSeconds();
-      db.prepare('DELETE FROM web_sessions WHERE expires_at < ?').run(ts);
+      activeDb.prepare('DELETE FROM web_sessions WHERE expires_at < ?').run(ts);
       const token = crypto.randomBytes(32).toString('base64url');
-      db.prepare("INSERT INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, datetime(?, 'unixepoch'))").run(
-        hashHex(token),
-        ts + SESSION_TTL_SECONDS,
-        ts
-      );
+      activeDb
+        .prepare("INSERT INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, datetime(?, 'unixepoch'))")
+        .run(hashHex(token), ts + SESSION_TTL_SECONDS, ts);
       res.setHeader('Set-Cookie', cookie(req, token, SESSION_TTL_SECONDS));
       res.json({ signedIn: true });
     });
 
     app.post('/logout', (req, res) => {
       const token = readCookie(req, SESSION_COOKIE);
-      if (token) db.prepare('DELETE FROM web_sessions WHERE token_hash = ?').run(hashHex(token));
+      if (token) {
+        const activeDb = currentDb();
+        if (hasSessionsTable(activeDb)) {
+          activeDb.prepare('DELETE FROM web_sessions WHERE token_hash = ?').run(hashHex(token));
+        }
+      }
       res.setHeader('Set-Cookie', cookie(req, '', 0));
       res.json({ signedIn: false });
     });
@@ -157,7 +185,9 @@ export function createWebLogin({ db, password, verifyPassword, publicPort, alway
 
   /** Signs out every device. */
   function revokeAll() {
-    return db.prepare('DELETE FROM web_sessions').run().changes;
+    const activeDb = currentDb();
+    if (!hasSessionsTable(activeDb)) return 0;
+    return activeDb.prepare('DELETE FROM web_sessions').run().changes;
   }
 
   const login = { routes, guard, revokeAll, isRemote, getSession, checkRecentSignIn };

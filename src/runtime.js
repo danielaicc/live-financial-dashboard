@@ -6,19 +6,22 @@
  * and generation-scoped resources (resolved config, SQLite handle, Plaid
  * client, Express web app, optional MCP app, sync schedule, follow-up timers).
  *
- * `reload()` applies settings changes without restarting the process:
+ * `reload()` applies settings changes without restarting the process (D5):
  *   1. Runs one at a time; concurrent callers queue.
  *   2. Skips work if nothing effective changed.
  *   3. Runs the optional link-session guard in exact D5 order (pause -> wait -> check).
  *   4. Pauses the sync schedule and waits for any sync in progress to finish.
  *   5. Builds the entire next generation first (all-or-nothing: any failure leaves
  *      the current generation serving untouched).
- *   6. Swaps atomically; moves unexpired web sessions (preserving `created_at`)
- *      and copies `ui_settings` when switching database files; retires the old
- *      generation and closes its database once in-flight requests drain (or after
- *      the grace timeout).
- *   7. Reconciles public/MCP listeners, restarts the sync schedule, and re-arms
- *      follow-up syncs on the new generation.
+ *   6. Opens any new ports (public / MCP) BEFORE staging sessions or swapping;
+ *      a port failure leaves both databases and the current generation untouched.
+ *   7. Swaps synchronously with no `await` inside: moves unexpired web sessions
+ *      (preserving `created_at`) and copies `ui_settings` when switching DB files,
+ *      switches `current`, deletes moved sessions from the old DB, and cancels
+ *      every timer on the old generation.
+ *   8. Retires unwanted old listeners without waiting for open connections,
+ *      keeps the sync schedule's due time without triggering a fresh 10-second
+ *      sync, re-arms follow-up syncs, and notifies the link-session service.
  */
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -39,6 +42,9 @@ const FOLLOW_UP_WINDOW_MS = 10 * 60 * 1000;
 const DEFAULT_FOLLOW_UP_DELAYS_MS = [60_000, 5 * 60_000];
 const DEFAULT_OLD_DB_CLOSE_GRACE_MS = 30_000;
 const DEFAULT_SYNC_INITIAL_DELAY_MS = 10_000;
+const DEFAULT_LISTENER_CLOSE_GRACE_MS = 2_000;
+const DEFAULT_STOP_CONNECTION_GRACE_MS = 250;
+const DEFAULT_STOP_SYNC_WAIT_MS = 1_000;
 
 function normalizeDbKey(databasePath) {
   return databasePath === ':memory:' ? ':memory:' : path.resolve(databasePath);
@@ -116,37 +122,23 @@ function stageCrossDbState(oldDb, nextDb, nowSeconds) {
   return movedTokenHashes;
 }
 
-/** Removes moved sessions from the old database after a swap succeeds (D5 + I6). */
-function deleteMovedSessions(oldDb, tokenHashes) {
-  if (!tokenHashes.length || !tableExists(oldDb, 'web_sessions')) return;
-  const del = oldDb.prepare('DELETE FROM web_sessions WHERE token_hash = ?');
-  const tx = oldDb.transaction((hashes) => {
+/** Removes moved sessions from a database (after a swap succeeds, or on rollback). */
+function deleteSessionsByHash(targetDb, tokenHashes) {
+  if (!tokenHashes.length || !tableExists(targetDb, 'web_sessions')) return;
+  const del = targetDb.prepare('DELETE FROM web_sessions WHERE token_hash = ?');
+  const tx = targetDb.transaction((hashes) => {
     for (const h of hashes) del.run(h);
   });
   tx(tokenHashes);
 }
 
-/** Verifies a candidate password against a stored scrypt hash record from settings.json. */
-function verifyScryptRecord(candidate, record) {
-  if (!record || typeof record.hash !== 'string' || typeof record.salt !== 'string') return false;
-  try {
-    const expected = Buffer.from(record.hash, 'hex');
-    const salt = Buffer.from(record.salt, 'hex');
-    if (!expected.length || !salt.length) return false;
-    const derived = crypto.scryptSync(candidate, salt, expected.length, {
-      N: Number(record.N) || 32768,
-      r: Number(record.r) || 8,
-      p: Number(record.p) || 1,
-    });
-    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
-  } catch {
-    return false;
-  }
-}
-
-/** Deterministic fingerprint of all effective settings that require a generation swap. */
+/**
+ * Deterministic SHA-256 fingerprint of all effective settings that require a
+ * generation swap. Stores only the hash digest so no plain-text secrets are
+ * kept together in memory (D6).
+ */
 function configFingerprint(cfg) {
-  return JSON.stringify({
+  const payload = JSON.stringify({
     mode: cfg.mode,
     databasePath: cfg.databasePath,
     port: cfg.port,
@@ -183,6 +175,7 @@ function configFingerprint(cfg) {
       host: cfg.mcp.host,
     },
   });
+  return crypto.createHash('sha256').update(payload).digest('hex');
 }
 
 function logResults(label, results, { log, warn }) {
@@ -211,11 +204,36 @@ function listenServer(server, port, host, label) {
   });
 }
 
-function closeServer(server) {
+function closeServerForce(server, graceMs = DEFAULT_STOP_CONNECTION_GRACE_MS) {
   if (!server) return Promise.resolve();
   return new Promise((resolve) => {
-    server.close(() => resolve());
-    server.closeIdleConnections?.();
+    let settled = false;
+    let forceTimer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (forceTimer) {
+        clearTimeout(forceTimer);
+        forceTimer = null;
+      }
+      resolve();
+    };
+    try {
+      server.close(finish);
+      server.closeIdleConnections?.();
+    } catch {
+      finish();
+      return;
+    }
+    forceTimer = setTimeout(() => {
+      try {
+        server.closeAllConnections?.();
+      } catch {
+        // Ignore close errors.
+      }
+      finish();
+    }, graceMs);
+    forceTimer.unref?.();
   });
 }
 
@@ -247,6 +265,8 @@ export function createRuntime({
   followUpDelaysMs = DEFAULT_FOLLOW_UP_DELAYS_MS,
   oldDbCloseGraceMs = DEFAULT_OLD_DB_CLOSE_GRACE_MS,
   syncInitialDelayMs = DEFAULT_SYNC_INITIAL_DELAY_MS,
+  listenerCloseGraceMs = DEFAULT_LISTENER_CLOSE_GRACE_MS,
+  stopConnectionGraceMs = DEFAULT_STOP_CONNECTION_GRACE_MS,
   log = console.log,
   warn = console.warn,
   error = console.error,
@@ -267,6 +287,7 @@ export function createRuntime({
   let nextGenId = 1;
   let current = null;
   let started = false;
+  let stopping = false;
   let stopped = false;
 
   let mainServer = null;
@@ -277,22 +298,89 @@ export function createRuntime({
   let mcpServer = null;
   let mcpListenKey = null;
 
+  // Old listeners closing asynchronously after a reload; tracked so stop() can force-close them.
+  const retiringServers = new Set();
+  // Retired generations waiting for in-flight requests to drain; tracked so stop() closes them too.
+  const retiredGenerations = new Set();
+
+  // Cached update checker so reloads that do not change updateCheck keep the daily cache.
+  let cachedUpdates = null;
+  let cachedUpdatesKey = null;
+
+  // Next scheduled sync due timestamp (ms); preserved across reloads so reloads never trigger a 10s sync.
+  let nextSyncDueAt = null;
+
   // Follow-up sync deadlines armed via afterLink, so a reload re-arms them on the new generation.
   const pendingFollowUps = new Set();
 
-  // Serializes reload() calls so they run strictly one at a time (D5 step 1).
+  // Serializes reload() and stop() calls so they run strictly one at a time (D5 step 1).
   let reloadQueue = Promise.resolve();
+
+  function getUpdateChecker(config) {
+    if (updatesOverride !== undefined) return updatesOverride;
+    const key = `${config.updateCheck}:${config.cloudHost ?? ''}`;
+    if (!cachedUpdates || cachedUpdatesKey !== key) {
+      cachedUpdates = createUpdateChecker({
+        currentVersion: pkg.version,
+        repo: pkg.repo,
+        enabled: config.updateCheck,
+        cloudHost: config.cloudHost,
+      });
+      cachedUpdatesKey = key;
+    }
+    return cachedUpdates;
+  }
+
+  function retireServer(server) {
+    if (!server) return;
+    retiringServers.add(server);
+    let forceTimer = null;
+    const done = () => {
+      if (forceTimer) {
+        clearTimeout(forceTimer);
+        forceTimer = null;
+      }
+      retiringServers.delete(server);
+    };
+    try {
+      server.close(done);
+      server.closeIdleConnections?.();
+    } catch {
+      done();
+      return;
+    }
+    forceTimer = setTimeout(() => {
+      try {
+        server.closeAllConnections?.();
+      } catch {
+        // Ignore close errors.
+      }
+      done();
+    }, listenerCloseGraceMs);
+    forceTimer.unref?.();
+  }
 
   function resolveCurrentConfig() {
     const settings = store.read();
     return resolveConfig(env, settings, { rootDir, dataDir: resolvedDataDir });
   }
 
-  function dispatchWeb(req, res) {
+  function dispatchWeb(req, res, { isPublicListener = false } = {}) {
+    req.isPublicListener = isPublicListener;
     const gen = current;
     if (!gen) {
       res.statusCode = 503;
+      res.setHeader('Connection', 'close');
       res.end('Personal Finance Dashboard is starting up.');
+      return;
+    }
+    // D5: a request arriving on the public listener is ALWAYS refused unless
+    // the generation in charge has the public address enabled and its sign-in
+    // guard active.
+    if (isPublicListener && (!gen.config.web.enabled || !gen.webLogin)) {
+      res.statusCode = 503;
+      res.setHeader('Connection', 'close');
+      res.end('Public web access is turned off.');
       return;
     }
     gen.inFlight += 1;
@@ -312,6 +400,7 @@ export function createRuntime({
     const gen = current;
     if (!gen || !gen.mcpApp) {
       res.statusCode = 503;
+      res.setHeader('Connection', 'close');
       res.end('MCP server is unavailable.');
       return;
     }
@@ -338,9 +427,7 @@ export function createRuntime({
     let mcpUrl = null;
 
     const timers = new Set();
-    const intervals = new Set();
     const scheduleTimers = new Set();
-    const scheduleIntervals = new Set();
     const activeSyncs = new Set();
     let closeGraceTimer = null;
 
@@ -372,38 +459,18 @@ export function createRuntime({
         return handle;
       },
 
-      scheduleInterval(fn, intervalMs, { isSchedule = false } = {}) {
-        if (gen.retired) return null;
-        const handle = setInterval(() => {
-          if (gen.retired) return;
-          fn();
-        }, intervalMs);
-        handle.unref?.();
-        intervals.add(handle);
-        if (isSchedule) scheduleIntervals.add(handle);
-        return handle;
-      },
-
       pauseSchedule() {
         for (const h of scheduleTimers) {
           clearTimeout(h);
           timers.delete(h);
         }
         scheduleTimers.clear();
-        for (const h of scheduleIntervals) {
-          clearInterval(h);
-          intervals.delete(h);
-        }
-        scheduleIntervals.clear();
       },
 
       cancelAllTimers() {
         for (const h of timers) clearTimeout(h);
         timers.clear();
         scheduleTimers.clear();
-        for (const h of intervals) clearInterval(h);
-        intervals.clear();
-        scheduleIntervals.clear();
       },
 
       trackSync(promise) {
@@ -416,13 +483,27 @@ export function createRuntime({
         return promise;
       },
 
-      async waitForActiveSyncs() {
+      async waitForActiveSyncs(maxWaitMs = Infinity) {
+        const deadline = Number.isFinite(maxWaitMs) ? Date.now() + maxWaitMs : Infinity;
         while (true) {
           const pending = [...activeSyncs];
           const httpSync = gen.app?.locals?.getSyncInFlight?.();
           if (httpSync && !activeSyncs.has(httpSync)) pending.push(httpSync);
           if (!pending.length) break;
-          await Promise.allSettled(pending);
+          if (!Number.isFinite(deadline)) {
+            await Promise.allSettled(pending);
+          } else {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) break;
+            await Promise.race([
+              Promise.allSettled(pending),
+              new Promise((resolve) => {
+                const t = setTimeout(resolve, remaining);
+                t.unref?.();
+              }),
+            ]);
+            if (Date.now() >= deadline) break;
+          }
         }
       },
 
@@ -443,11 +524,31 @@ export function createRuntime({
         return gen.trackSync(p);
       },
 
-      startSchedule() {
-        if (gen.retired || gen.config.syncIntervalHours <= 0) return;
-        const tick = () => gen.runBackgroundSync('scheduled sync');
-        gen.scheduleTimeout(tick, syncInitialDelayMs, { isSchedule: true });
-        gen.scheduleInterval(tick, gen.config.syncIntervalHours * 60 * 60 * 1000, { isSchedule: true });
+      /**
+       * Arms the recurring sync schedule using a single next-due timestamp so
+       * reloads preserve the existing cadence instead of triggering a fresh
+       * 10-second sync on every save.
+       */
+      startSchedule(dueAtMs) {
+        gen.pauseSchedule();
+        if (gen.retired || gen.config.syncIntervalHours <= 0 || !Number.isFinite(dueAtMs)) return;
+        const intervalMs = gen.config.syncIntervalHours * 60 * 60 * 1000;
+        const armNext = (targetMs) => {
+          if (gen.retired) return;
+          const delay = Math.max(0, targetMs - now());
+          gen.scheduleTimeout(
+            () => {
+              if (gen.retired) return;
+              const nextDue = now() + intervalMs;
+              nextSyncDueAt = nextDue;
+              armNext(nextDue);
+              gen.runBackgroundSync('scheduled sync');
+            },
+            delay,
+            { isSchedule: true }
+          );
+        };
+        armNext(dueAtMs);
       },
 
       armFollowUps() {
@@ -503,6 +604,7 @@ export function createRuntime({
       closeDbNow() {
         if (gen.closed) return;
         gen.closed = true;
+        retiredGenerations.delete(gen);
         if (closeGraceTimer) {
           clearTimeout(closeGraceTimer);
           closeGraceTimer = null;
@@ -528,6 +630,7 @@ export function createRuntime({
         if (gen.inFlight <= 0) {
           gen.closeDbNow();
         } else {
+          retiredGenerations.add(gen);
           closeGraceTimer = setTimeout(() => {
             gen.closeDbNow();
           }, oldDbCloseGraceMs);
@@ -543,10 +646,10 @@ export function createRuntime({
       if (config.web.enabled || config.web.loginOnMainPort) {
         webLogin = createWebLogin({
           db,
+          // Invariant I6: signing in, signing out, and checking a session act
+          // on the database in charge at that moment, never an outdated DB.
+          getDb: () => (current && !current.closed ? current.db : db),
           password: config.web.password,
-          verifyPassword: config.web.password
-            ? undefined
-            : (candidate) => verifyScryptRecord(candidate, config.web.passwordHash),
           publicPort: config.web.enabled ? () => activePublicPort ?? config.web.port : undefined,
           always: config.web.loginOnMainPort,
           now,
@@ -555,18 +658,19 @@ export function createRuntime({
         gen.webLogin = webLogin;
       }
 
-      const updates =
-        updatesOverride !== undefined
-          ? updatesOverride
-          : createUpdateChecker({
-              currentVersion: pkg.version,
-              repo: pkg.repo,
-              enabled: config.updateCheck,
-              cloudHost: config.cloudHost,
-            });
+      const updates = getUpdateChecker(config);
 
+      // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
+      // never the settings store, the resolved configuration, or the runtime.
       const extra = createRouteGroups
-        ? createRouteGroups({ runtime: api, config, db, plaid, webLogin, store }) || {}
+        ? createRouteGroups({
+            db,
+            plaid,
+            webLogin,
+            mode: config.mode,
+            reload: (opts) => reload(opts),
+            services: {},
+          }) || {}
         : {};
 
       app = createApp({
@@ -612,69 +716,32 @@ export function createRuntime({
     }
   }
 
-  async function reconcilePublicServer(config) {
-    if (!started) return;
-    if (config.web.enabled) {
-      const wantKey = `${config.host}:${config.web.port}`;
-      if (publicServer && publicListenKey !== wantKey) {
-        await closeServer(publicServer);
-        publicServer = null;
-        publicListenKey = null;
-        activePublicPort = null;
-      }
-      if (!publicServer) {
-        const srv = http.createServer(dispatchWeb);
-        const addr = await listenServer(srv, config.web.port, config.host, 'web public port');
-        publicServer = srv;
-        publicListenKey = wantKey;
-        activePublicPort = addr?.port ?? config.web.port;
-        log(`Web app from other devices (password required): ${config.web.publicUrl}`);
-      }
-    } else if (publicServer) {
-      await closeServer(publicServer);
-      publicServer = null;
-      publicListenKey = null;
-      activePublicPort = null;
-    }
-  }
-
-  async function reconcileMcpServer(config, mcpUrl) {
-    if (!started) return;
-    if (config.mcp.enabled) {
-      const wantKey = `${config.mcp.host}:${config.mcp.port}`;
-      if (mcpServer && mcpListenKey !== wantKey) {
-        await closeServer(mcpServer);
-        mcpServer = null;
-        mcpListenKey = null;
-      }
-      if (!mcpServer) {
-        const srv = http.createServer(dispatchMcp);
-        await listenServer(srv, config.mcp.port, config.mcp.host, 'AI agent (MCP) server');
-        mcpServer = srv;
-        mcpListenKey = wantKey;
-        log(`AI agent (MCP) server: ${mcpUrl?.href ?? `http://${config.mcp.host}:${config.mcp.port}/mcp`}`);
-        if (!config.mcp.publicUrl) {
-          log('  (this computer only; set MCP_PUBLIC_URL to use it from anywhere, see docs/MCP.md)');
-        }
-      }
-    } else if (mcpServer) {
-      await closeServer(mcpServer);
-      mcpServer = null;
-      mcpListenKey = null;
-    }
-  }
-
   async function start() {
     if (started) return api.addresses();
     const config = resolveCurrentConfig();
     const initialGen = buildGeneration(config);
     current = initialGen;
 
-    const srv = http.createServer(dispatchWeb);
+    const srv = http.createServer((req, res) => dispatchWeb(req, res, { isPublicListener: false }));
     try {
       const mainAddr = await listenServer(srv, config.port, config.host, 'Personal Finance Dashboard');
       mainServer = srv;
       started = true;
+
+      if (config.web.enabled) {
+        const pubSrv = http.createServer((req, res) => dispatchWeb(req, res, { isPublicListener: true }));
+        const pubAddr = await listenServer(pubSrv, config.web.port, config.host, 'web public port');
+        publicServer = pubSrv;
+        publicListenKey = `${config.host}:${config.web.port}`;
+        activePublicPort = pubAddr?.port ?? config.web.port;
+      }
+
+      if (config.mcp.enabled) {
+        const mSrv = http.createServer(dispatchMcp);
+        await listenServer(mSrv, config.mcp.port, config.mcp.host, 'AI agent (MCP) server');
+        mcpServer = mSrv;
+        mcpListenKey = `${config.mcp.host}:${config.mcp.port}`;
+      }
 
       const banner = !config.plaid.enabled
         ? 'off (bank files only; add Plaid keys to .env to link banks, see docs/PLAID.md)'
@@ -685,15 +752,21 @@ export function createRuntime({
       log(`Plaid: ${banner}`);
       if (config.web.loginOnMainPort) log('Sign-in: password required (APP_PASSWORD in .env).');
       log(`Database: ${config.databasePath}`);
-
-      await reconcilePublicServer(config);
-      await reconcileMcpServer(config, initialGen.mcpUrl);
-      if (!config.mcp.enabled) {
+      if (config.web.enabled) {
+        log(`Web app from other devices (password required): ${config.web.publicUrl}`);
+      }
+      if (config.mcp.enabled) {
+        log(`AI agent (MCP) server: ${initialGen.mcpUrl?.href ?? `http://${config.mcp.host}:${config.mcp.port}/mcp`}`);
+        if (!config.mcp.publicUrl) {
+          log('  (this computer only; set MCP_PUBLIC_URL to use it from anywhere, see docs/MCP.md)');
+        }
+      } else {
         log('AI agent (MCP) server is off. Run `npm run mcp:setup` to turn it on (see docs/MCP.md).');
       }
 
       if (config.syncIntervalHours > 0) {
-        initialGen.startSchedule();
+        nextSyncDueAt = now() + syncInitialDelayMs;
+        initialGen.startSchedule(nextSyncDueAt);
         log(`Automatic sync every ${config.syncIntervalHours} hour(s).`);
       }
       initialGen.armFollowUps();
@@ -702,14 +775,16 @@ export function createRuntime({
       return api.addresses();
     } catch (err) {
       started = false;
-      await closeServer(mcpServer);
+      await Promise.all([
+        closeServerForce(mcpServer, 0),
+        closeServerForce(publicServer, 0),
+        closeServerForce(mainServer, 0),
+      ]);
       mcpServer = null;
       mcpListenKey = null;
-      await closeServer(publicServer);
       publicServer = null;
       publicListenKey = null;
       activePublicPort = null;
-      await closeServer(mainServer);
       mainServer = null;
       initialGen.retire();
       current = null;
@@ -718,7 +793,7 @@ export function createRuntime({
   }
 
   async function doReload(opts = {}) {
-    if (stopped) throw new Error('Runtime has been stopped.');
+    if (stopped || stopping) throw new Error('Runtime has been stopped.');
     if (!current) throw new Error('Runtime has not been started.');
 
     const oldGen = current;
@@ -739,6 +814,10 @@ export function createRuntime({
 
     let schedulePaused = false;
     let nextGen = null;
+    let openedPublicServer = null;
+    let openedPublicAddr = null;
+    let openedMcpServer = null;
+
     try {
       if (linkGuard) {
         await linkGuard.waitForInFlightExchange?.();
@@ -753,40 +832,109 @@ export function createRuntime({
       // Step 5: build the entire next generation first (all or nothing).
       nextGen = buildGeneration(nextConfig);
 
-      // Carry unexpired web sessions (moved after swap) and display preferences when DB changes.
+      // Step 6: open any new ports BEFORE staging sessions or swapping. A taken
+      // port fails here with nothing swapped and nothing written to either DB.
+      const wantPublicKey = nextConfig.web.enabled ? `${nextConfig.host}:${nextConfig.web.port}` : null;
+      const wantMcpKey = nextConfig.mcp.enabled ? `${nextConfig.mcp.host}:${nextConfig.mcp.port}` : null;
+
+      if (wantPublicKey && wantPublicKey !== publicListenKey) {
+        openedPublicServer = http.createServer((req, res) => dispatchWeb(req, res, { isPublicListener: true }));
+        openedPublicAddr = await listenServer(openedPublicServer, nextConfig.web.port, nextConfig.host, 'web public port');
+      }
+      if (wantMcpKey && wantMcpKey !== mcpListenKey) {
+        openedMcpServer = http.createServer(dispatchMcp);
+        await listenServer(openedMcpServer, nextConfig.mcp.port, nextConfig.mcp.host, 'AI agent (MCP) server');
+      }
+
+      // Step 7: swap in one synchronous step with no `await` inside: write
+      // sessions to the new DB, switch `current`, swap listener pointers,
+      // delete moved sessions from the old DB, and cancel all old timers.
       const dbChanged = normalizeDbKey(oldGen.config.databasePath) !== normalizeDbKey(nextConfig.databasePath);
-      const movedTokenHashes = dbChanged ? stageCrossDbState(oldGen.db, nextGen.db, Math.floor(now() / 1000)) : [];
+      let movedTokenHashes = [];
+      let oldPublicToRetire = null;
+      let oldMcpToRetire = null;
 
-      // Step 6 & 7a: swap atomically and reconcile public/MCP listeners; if binding a new
-      // listener fails, roll back to oldGen cleanly before deleting moved sessions or retiring.
-      current = nextGen;
       try {
-        await reconcilePublicServer(nextConfig);
-        await reconcileMcpServer(nextConfig, nextGen.mcpUrl);
-      } catch (listenErr) {
-        current = oldGen;
-        await reconcilePublicServer(oldGen.config).catch(() => {});
-        await reconcileMcpServer(oldGen.config, oldGen.mcpUrl).catch(() => {});
-        throw listenErr;
+        if (dbChanged) {
+          movedTokenHashes = stageCrossDbState(oldGen.db, nextGen.db, Math.floor(now() / 1000));
+        }
+
+        current = nextGen;
+
+        if (!wantPublicKey) {
+          oldPublicToRetire = publicServer;
+          publicServer = null;
+          publicListenKey = null;
+          activePublicPort = null;
+        } else if (openedPublicServer) {
+          oldPublicToRetire = publicServer;
+          publicServer = openedPublicServer;
+          publicListenKey = wantPublicKey;
+          activePublicPort = openedPublicAddr?.port ?? nextConfig.web.port;
+          openedPublicServer = null;
+          log(`Web app from other devices (password required): ${nextConfig.web.publicUrl}`);
+        }
+
+        if (!wantMcpKey) {
+          oldMcpToRetire = mcpServer;
+          mcpServer = null;
+          mcpListenKey = null;
+        } else if (openedMcpServer) {
+          oldMcpToRetire = mcpServer;
+          mcpServer = openedMcpServer;
+          mcpListenKey = wantMcpKey;
+          openedMcpServer = null;
+          log(`AI agent (MCP) server: ${nextGen.mcpUrl?.href ?? `http://${nextConfig.mcp.host}:${nextConfig.mcp.port}/mcp`}`);
+          if (!nextConfig.mcp.publicUrl) {
+            log('  (this computer only; set MCP_PUBLIC_URL to use it from anywhere, see docs/MCP.md)');
+          }
+        }
+
+        if (movedTokenHashes.length > 0) {
+          deleteSessionsByHash(oldGen.db, movedTokenHashes);
+        }
+        oldGen.retire();
+      } catch (swapErr) {
+        if (current !== nextGen && movedTokenHashes.length > 0) {
+          try {
+            deleteSessionsByHash(nextGen.db, movedTokenHashes);
+          } catch {
+            // Ignore cleanup failure during rollback.
+          }
+        }
+        throw swapErr;
       }
 
-      if (movedTokenHashes.length > 0) {
-        deleteMovedSessions(oldGen.db, movedTokenHashes);
-      }
-      oldGen.retire();
+      // Step 8: retire unwanted listeners WITHOUT waiting for open connections,
+      // keep the sync schedule's due time without triggering a fresh 10s sync,
+      // re-arm follow-up syncs, and notify the link guard.
+      if (oldPublicToRetire) retireServer(oldPublicToRetire);
+      if (oldMcpToRetire) retireServer(oldMcpToRetire);
 
-      // Step 7b: restart schedule, re-arm follow-up syncs, notify link guard.
-      nextGen.startSchedule();
+      if (nextConfig.syncIntervalHours <= 0) {
+        nextSyncDueAt = null;
+      } else {
+        const intervalMs = nextConfig.syncIntervalHours * 60 * 60 * 1000;
+        if (nextSyncDueAt === null) {
+          nextSyncDueAt = now() + intervalMs;
+        } else {
+          nextSyncDueAt = Math.min(nextSyncDueAt, now() + intervalMs);
+        }
+        nextGen.startSchedule(nextSyncDueAt);
+      }
+
       nextGen.armFollowUps();
       await linkGuard?.onEnterGeneration?.(nextGen);
 
       return { reloaded: true, generation: nextGen.id, mode: nextConfig.mode, databasePath: nextConfig.databasePath };
     } catch (err) {
+      if (openedPublicServer) await closeServerForce(openedPublicServer, 0);
+      if (openedMcpServer) await closeServerForce(openedMcpServer, 0);
       if (nextGen && current !== nextGen) {
         nextGen.retire();
       }
-      if (schedulePaused && current === oldGen && !oldGen.retired) {
-        oldGen.startSchedule();
+      if (schedulePaused && current === oldGen && !oldGen.retired && nextSyncDueAt !== null) {
+        oldGen.startSchedule(nextSyncDueAt);
       }
       throw err;
     } finally {
@@ -806,25 +954,46 @@ export function createRuntime({
     return run;
   }
 
-  async function stop() {
+  async function doStop() {
     if (stopped) return;
     stopped = true;
     started = false;
+    nextSyncDueAt = null;
     pendingFollowUps.clear();
-    await Promise.all([closeServer(mainServer), closeServer(publicServer), closeServer(mcpServer)]);
+
+    const serversToClose = [mainServer, publicServer, mcpServer, ...retiringServers].filter(Boolean);
     mainServer = null;
     publicServer = null;
     publicListenKey = null;
     activePublicPort = null;
     mcpServer = null;
     mcpListenKey = null;
+    retiringServers.clear();
+
+    await Promise.all(serversToClose.map((srv) => closeServerForce(srv, stopConnectionGraceMs)));
+
     if (current) {
       const gen = current;
       current = null;
       gen.cancelAllTimers();
-      await gen.waitForActiveSyncs();
+      await gen.waitForActiveSyncs(DEFAULT_STOP_SYNC_WAIT_MS);
       gen.closeDbNow();
     }
+    for (const old of [...retiredGenerations]) {
+      old.cancelAllTimers();
+      old.closeDbNow();
+    }
+  }
+
+  /** Queues shutdown behind any in-progress reload so no generation is left open. */
+  function stop() {
+    stopping = true;
+    const run = reloadQueue.then(
+      () => doStop(),
+      () => doStop()
+    );
+    reloadQueue = run.catch(() => {});
+    return run;
   }
 
   const api = {
