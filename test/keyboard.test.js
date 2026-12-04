@@ -235,7 +235,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
 
     // --- 5. Import: file chooser reached by real Tab + focus return for Import, Undo, Add/Balance/Delete account ---
     await cdp.send('Page.navigate', { url: `${base}/#/import` });
-    await cdp.waitFor(`document.getElementById('im-file') != null`);
+    await cdp.waitFor(`!document.querySelector('.view[data-view="import"]').hidden && document.querySelector('#im-accounts button[data-focus-key^="balance-"]') != null`);
     await cdp.evalJs(`document.getElementById('main').focus()`);
     await tabUntil(cdp, `document.activeElement?.id === 'im-file'`, {
       maxTabs: 10,
@@ -339,7 +339,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
 
     // --- 6. Cards: New group + Delete group focus return ---
     await cdp.send('Page.navigate', { url: `${base}/#/cards` });
-    await cdp.waitFor(`document.getElementById('cd-new-wrap') != null`);
+    await cdp.waitFor(`!document.querySelector('.view[data-view="cards"]').hidden && document.querySelector('#cd-new input[type="checkbox"]') != null`);
     await cdp.evalJs(`(() => {
       const wrap = document.getElementById('cd-new-wrap');
       wrap.open = true;
