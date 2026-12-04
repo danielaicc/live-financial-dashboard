@@ -5,6 +5,7 @@ import express from 'express';
 import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { addFileAccount } from '../src/services/accounts.js';
+import { saveGroup } from '../src/services/accountSettings.js';
 import { commitImport, planImport, readFile } from '../src/services/imports.js';
 import { addManualEntry } from '../src/services/manualEntries.js';
 import { createFakePlaid } from './fake-plaid.js';
@@ -469,3 +470,137 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
     db.close();
   }
 });
+
+test('Issue #51: holding Enter on Delete, Delete group, or Undo leaves the confirmation dialog open with zero requests sent; a fresh Enter press confirms', { timeout: 30_000 }, async (t) => {
+  const chromePath = requireChrome(t);
+  if (!chromePath) return;
+
+  const { db } = seedKeyboardDb();
+  const cardRow = db.prepare(`SELECT id FROM accounts WHERE type = 'credit' LIMIT 1`).get();
+  saveGroup(db, { name: 'Everyday Cards', accountIds: [cardRow.id] });
+
+  const destructiveRequests = [];
+  const wrapper = express();
+  wrapper.use((req, res, next) => {
+    if (req.method === 'POST' && (req.path.endsWith('/delete') || req.path.endsWith('/undo'))) {
+      destructiveRequests.push(`${req.method} ${req.path}`);
+    }
+    next();
+  });
+  wrapper.use(createApp({ db, plaid: createFakePlaid() }));
+
+  const server = await new Promise((resolve) => {
+    const s = wrapper.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cdp;
+
+  // Sends an initial Enter keyDown followed by repeated autoRepeat keyDown events (holding the key down).
+  const holdEnterDown = async (repeats = 6) => {
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'Enter',
+      code: 'Enter',
+      text: '\r',
+      unmodifiedText: '\r',
+      windowsVirtualKeyCode: 13,
+      autoRepeat: false,
+    });
+    for (let i = 0; i < repeats; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      await cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Enter',
+        code: 'Enter',
+        text: '\r',
+        unmodifiedText: '\r',
+        windowsVirtualKeyCode: 13,
+        autoRepeat: true,
+      });
+    }
+  };
+  const releaseEnter = async () => {
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+    });
+  };
+
+  try {
+    cdp = await createCdpClient(chromePath, { prefix: 'pfd-hold-enter-' });
+    await cdp.send('Page.bringToFront');
+
+    // 1. Loans & gifts -> Delete: holding Enter opens dialog and leaves it open with zero delete requests.
+    await cdp.send('Page.navigate', { url: `${base}/#/loans` });
+    await cdp.waitFor(`[...document.querySelectorAll('#manual-entries button')].some((b) => b.textContent.trim() === 'Delete')`);
+    await cdp.evalJs(`[...document.querySelectorAll('#manual-entries button')].find((b) => b.textContent.trim() === 'Delete').focus()`);
+
+    await holdEnterDown(6);
+    await new Promise((r) => setTimeout(r, 60));
+    const loansHeld = await cdp.evalJs(`({
+      open: document.getElementById('ask').open,
+      okFocused: document.activeElement?.id === 'ask-ok',
+    })`);
+    assert.equal(loansHeld.open, true, 'Loans Delete dialog must stay open while Enter is held');
+    assert.equal(loansHeld.okFocused, true, 'focus must be on the confirm button while dialog is open');
+    assert.deepEqual(destructiveRequests, [], 'holding Enter on Loans Delete must send zero requests');
+
+    // Release Enter -> Escape still cancels cleanly with zero requests.
+    await releaseEnter();
+    await cdp.pressKey('Escape', 'Escape', 27);
+    await cdp.waitFor(`!document.getElementById('ask').open`);
+    assert.deepEqual(destructiveRequests, [], 'canceling with Escape must send zero requests');
+
+    // Pressing Enter once to open, releasing, and pressing Enter once more confirms and deletes!
+    await cdp.evalJs(`[...document.querySelectorAll('#manual-entries button')].find((b) => b.textContent.trim() === 'Delete').focus()`);
+    await cdp.pressKey('Enter', 'Enter', 13);
+    await cdp.waitFor(`document.getElementById('ask').open`);
+    await cdp.pressKey('Enter', 'Enter', 13);
+    await cdp.waitFor(`!document.getElementById('ask').open`);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(destructiveRequests.length, 1, 'a fresh second Enter press must confirm and delete');
+    assert.match(destructiveRequests[0], /^POST \/api\/manual-entries\/\d+\/delete$/);
+    destructiveRequests.length = 0;
+
+    // 2. Cards -> Delete group: holding Enter leaves dialog open with zero requests; Cancel button still works.
+    await cdp.send('Page.navigate', { url: `${base}/#/cards` });
+    await cdp.waitFor(`[...document.querySelectorAll('#cd-groups button')].some((b) => b.textContent.trim() === 'Delete')`);
+    await cdp.evalJs(`[...document.querySelectorAll('#cd-groups button')].find((b) => b.textContent.trim() === 'Delete').focus()`);
+
+    await holdEnterDown(6);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(await cdp.evalJs(`document.getElementById('ask').open`), true, 'Delete group dialog must stay open while Enter is held');
+    assert.deepEqual(destructiveRequests, [], 'holding Enter on Delete group must send zero requests');
+
+    await releaseEnter();
+    await cdp.evalJs(`document.getElementById('ask-cancel').focus()`);
+    await cdp.pressKey('Enter', 'Enter', 13);
+    await cdp.waitFor(`!document.getElementById('ask').open`);
+    assert.deepEqual(destructiveRequests, [], 'Cancel button must close Delete group without deleting');
+
+    // 3. Import -> Undo import: holding Enter leaves dialog open with zero requests; fresh Enter confirms undo.
+    await cdp.send('Page.navigate', { url: `${base}/#/import` });
+    await cdp.waitFor(`[...document.querySelectorAll('#im-history button')].some((b) => b.textContent.trim() === 'Undo')`);
+    await cdp.evalJs(`[...document.querySelectorAll('#im-history button')].find((b) => b.textContent.trim() === 'Undo').focus()`);
+
+    await holdEnterDown(6);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(await cdp.evalJs(`document.getElementById('ask').open`), true, 'Undo import dialog must stay open while Enter is held');
+    assert.deepEqual(destructiveRequests, [], 'holding Enter on Undo import must send zero requests');
+
+    await releaseEnter();
+    await cdp.pressKey('Enter', 'Enter', 13);
+    await cdp.waitFor(`!document.getElementById('ask').open`);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(destructiveRequests.length, 1, 'a fresh Enter press after release must confirm Undo import');
+    assert.match(destructiveRequests[0], /^POST \/api\/imports\/[^/]+\/undo$/);
+  } finally {
+    await cdp?.close();
+    server.close();
+    server.closeAllConnections?.();
+    db.close();
+  }
+});
+
