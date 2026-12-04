@@ -33,6 +33,11 @@ hosts, so it is already on the saved volume or disk).
 
 - Created with mode `0600` in a `0700` folder. Written atomically: write a
   temporary file in the same folder, `fsync`, rename over the old one.
+  Several processes open the store (the server, `npm run sync`,
+  `npm run status`), so tidying up temporary files left by a crash must
+  not touch one that another process is still writing: remove only files
+  in the store's own exact name pattern, and only when they are minutes
+  old.
 - It is **not** `.env`: a container cannot write its own `.env`, cloud hosts
   have none, and rewriting a file people edit by hand is fragile.
 - It is **not** the database, for three reasons:
@@ -104,6 +109,11 @@ that would throw away saved keys.
   again. Never "restore it from a backup": backups do not hold this file.
 - `mode` and `plaid.linkMode` are checked when they are written, so a bad
   value is refused at once instead of stopping the next start.
+- A value the app does not know in `mode`, `plaid.plan` or `plaid.linkMode`
+  is also read as a damaged file. So adding a value to one of them changes
+  the file's format: it needs a new `version`, which an older dashboard
+  answers with "update the dashboard", not with "damaged, move it away".
+  `demo` (D4) avoids the question by never being saved.
 
 ### D2. The environment wins, and what it sets is read-only in the app
 
@@ -172,6 +182,9 @@ that want a settings file point at a temporary folder.
   real banks count as turned on. `demo` is still available.
 - With `DATABASE_PATH` set there is one database file, so in-app `sandbox`
   mode is not offered.
+- `demo` is never written to `settings.json`. It lasts until the user
+  leaves it or the dashboard restarts; the file keeps naming the mode to
+  go back to.
 
 ### D5. Settings take effect without a restart
 
@@ -307,6 +320,15 @@ diagnostics output or the support bundle.
   route cannot be forgotten.
 - Each route is called signed out, signed in, and with a body that makes
   it fail.
+- The walk follows routes mounted through a router as well, and fails on
+  anything mounted that it cannot list. The number of routes is written in
+  the test, so a route that drops out of the list is noticed as surely as
+  a new one.
+- From "Before PR-06" on, the signed-in call must also succeed: each route
+  gets a valid body and the test names the status it expects, and a second
+  pass uses a Plaid stand-in that answers successfully with markers for
+  everything that must stay on the server. Log capture covers direct
+  writes to the process's output, not only `console`.
 
 ### D7. No Production access token is ever dropped silently
 

@@ -56,7 +56,8 @@ wizard and Hosted Link. P1 follows.
 | PR-03 | Windows starter, stop, and start-at-login | Standard | M | 02 | P0 |
 | PR-04 | Settings file, one resolver, and request hardening | Architect | M | | P0 |
 | PR-05 | Apply settings without a restart | Architect | L | 04 | P0 |
-| PR-06 | Plaid setup on the server | Architect | L | 05 | P0 |
+| Before PR-06 | The canary also checks answers that succeed | Architect | S | 04 | P0 |
+| PR-06 | Plaid setup on the server | Architect | L | 05, Before PR-06 | P0 |
 | PR-07 | Plaid setup wizard on screen, and the Plaid guide | Architect | L | 06 | P0 |
 | PR-08 | Link sessions and Hosted Link on the server | Architect | L | 00, 06 | P0 |
 | PR-09 | Choosing how Plaid opens, and falling back | Architect | M | 07, 08 | P0 |
@@ -82,7 +83,7 @@ request can start once everything in its "Needs" column is merged.
 | Lane | In order |
 | --- | --- |
 | A. Front door | "Before PR-01", then PR-01, PR-02, PR-03, then PR-15 once PR-07 is in |
-| B. Plaid (the critical path) | PR-00, PR-04, PR-05, PR-06, then PR-07 and PR-08 side by side, then PR-09 |
+| B. Plaid (the critical path) | PR-00, PR-04, then PR-05 with "Before PR-06" beside it, PR-06, then PR-07 and PR-08 side by side, then PR-09 |
 | C. Upkeep (P1) | PR-11 (from PR-05 on), then after PR-07: PR-10, PR-12, PR-13, PR-14, then PR-16, PR-17, PR-18 |
 
 Start with PR-00, "Before PR-01" and PR-04: none depends on anything.
