@@ -2,11 +2,12 @@ import { Configuration, PlaidApi, PlaidEnvironments } from 'plaid';
 
 /** A Plaid API error with Plaid's error code (e.g. ITEM_LOGIN_REQUIRED). */
 export class PlaidApiError extends Error {
-  constructor(code, message, type) {
+  constructor(code, message, type, requestId = null) {
     super(message || code);
     this.name = 'PlaidApiError';
     this.code = code;
     this.type = type;
+    this.request_id = requestId ?? null;
   }
 }
 
@@ -53,7 +54,7 @@ export function createPlaidClient({ enabled = true, clientId, secret, env, redir
     } catch (err) {
       const data = err?.response?.data;
       if (data?.error_code) {
-        throw new PlaidApiError(data.error_code, data.error_message, data.error_type);
+        throw new PlaidApiError(data.error_code, data.error_message, data.error_type, data.request_id ?? null);
       }
       // Re-throw a plain error: the original carries the request headers,
       // including the Plaid secret, and must never be printed or logged.
