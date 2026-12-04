@@ -107,7 +107,7 @@ test('import: matched to the card, categorized, idempotent, and undoable', async
 
     const rows = db.prepare(`SELECT description, category_primary, category_detailed FROM transactions WHERE source = 'import'`).all();
     const cat = (d) => rows.find((r) => r.description.startsWith(d));
-    assert.equal(cat('AMAZON').category_detailed, 'GENERAL_MERCHANDISE_ONLINE_MARKETPLACES', 'learned from synced data');
+    assert.equal(cat('AMAZON').category_detailed, 'GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE', "from Chase's own Shopping category");
     assert.equal(cat('STARBUCKS').category_primary, 'FOOD_AND_DRINK', "from Chase's own category");
     assert.equal(cat('Payment Thank You').category_detailed, 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT');
     assert.equal(cat('PURCHASE INTEREST').category_detailed, 'BANK_FEES_INTEREST_CHARGE');
@@ -166,6 +166,106 @@ test('import: overlapping files and OFX ids never duplicate; a bad account choic
     assert.equal((await post('/api/import/preview', { filename: 'x.csv', content: CITI, accountId: 999 })).status, 400);
     const unsure = await post('/api/import/preview', { filename: 'x.csv', content: 'Date,Description,Amount\n05/01/2023,THING,-5\n' });
     assert.equal(unsure.body.account_id, null, 'asks which account when it cannot tell');
+  } finally {
+    server.close();
+  }
+});
+
+test('Issue #32: bank category wins over learned category; learned category needs a strong match and only fills missing categories', async () => {
+  const db = openDatabase(':memory:');
+  const plaid = createFakePlaid({ env: 'production' });
+  plaid.pages.set(null, {
+    added: [
+      txn('p1', {
+        account_id: 'acc-card',
+        date: '2024-11-05',
+        amount: 77,
+        name: 'AMAZON MKTPL*ZZ99',
+        merchant_name: 'Amazon',
+        personal_finance_category: { primary: 'GENERAL_MERCHANDISE', detailed: 'GENERAL_MERCHANDISE_ONLINE_MARKETPLACES' },
+      }),
+      txn('p2', {
+        account_id: 'acc-card',
+        date: '2024-11-06',
+        amount: 42,
+        name: 'CORNER GROCERY #101',
+        merchant_name: 'Corner Grocery',
+        personal_finance_category: { primary: 'FOOD_AND_DRINK', detailed: 'FOOD_AND_DRINK_GROCERIES' },
+      }),
+      txn('p3', {
+        account_id: 'acc-card',
+        date: '2024-11-07',
+        amount: 16,
+        name: 'NETFLIX',
+        merchant_name: 'Netflix',
+        personal_finance_category: { primary: 'ENTERTAINMENT', detailed: 'ENTERTAINMENT_TV_AND_MOVIES' },
+      }),
+    ],
+    nextCursor: 'c1',
+    hasMore: false,
+  });
+  const connId = await addPlaidConnection(db, plaid, 'public-x');
+  await syncConnection(db, plaid, connId);
+  const card = db.prepare(`SELECT id FROM accounts WHERE provider_account_id = 'acc-card'`).pluck().get();
+
+  const app = createApp({ db, plaid });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const post = async (reqPath, body) => {
+    const res = await fetch(base + reqPath, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+
+  try {
+    const csv = [
+      'Transaction Date,Post Date,Description,Category,Type,Amount,Memo',
+      // 1. Bank category present ("Gasoline"): must win over learned "Corner Grocery".
+      '06/01/2024,06/02/2024,CORNER GAS #12,Gasoline,Sale,-45.00,',
+      // 2. Bank category absent + strong multi-word match ("AMAZON MKTPL" & "CORNER GROCERY"): learned applies.
+      '06/02/2024,06/03/2024,AMAZON MKTPL*AB12C,,Sale,-19.99,',
+      '06/03/2024,06/04/2024,CORNER GROCERY #45,,Sale,-31.50,',
+      // 3. Bank category absent + exact single-word merchant ("NETFLIX"): learned applies.
+      '06/04/2024,06/05/2024,NETFLIX,,Sale,-15.99,',
+      // 4. Bank category absent + only a shared first word ("CORNER"): must NOT match Corner Grocery.
+      '06/05/2024,06/06/2024,CORNER GAS #99,,Sale,-38.00,',
+    ].join('\n') + '\n';
+
+    const preview = await post('/api/import/preview', { filename: 'Chase3333_Activity.csv', content: csv, accountId: card });
+    assert.equal(preview.status, 200);
+    const byDescPreview = Object.fromEntries(preview.body.sample.map((r) => [r.description, r]));
+    assert.equal(byDescPreview['CORNER GAS #12'].category_primary, 'TRANSPORTATION');
+    assert.equal(byDescPreview['CORNER GAS #12'].category_detailed, 'TRANSPORTATION_GAS');
+
+    const first = await post('/api/import/commit', { filename: 'Chase3333_Activity.csv', content: csv, accountId: card });
+    assert.equal(first.status, 200);
+    assert.equal(first.body.added, 5);
+
+    const rows = db
+      .prepare(`SELECT description, category_primary, category_detailed FROM transactions WHERE source = 'import'`)
+      .all();
+    const byDesc = Object.fromEntries(rows.map((r) => [r.description, r]));
+
+    assert.equal(byDesc['CORNER GAS #12'].category_primary, 'TRANSPORTATION');
+    assert.equal(byDesc['CORNER GAS #12'].category_detailed, 'TRANSPORTATION_GAS');
+    assert.equal(byDesc['AMAZON MKTPL*AB12C'].category_primary, 'GENERAL_MERCHANDISE');
+    assert.equal(byDesc['AMAZON MKTPL*AB12C'].category_detailed, 'GENERAL_MERCHANDISE_ONLINE_MARKETPLACES');
+    assert.equal(byDesc['CORNER GROCERY #45'].category_primary, 'FOOD_AND_DRINK');
+    assert.equal(byDesc['CORNER GROCERY #45'].category_detailed, 'FOOD_AND_DRINK_GROCERIES');
+    assert.equal(byDesc['NETFLIX'].category_primary, 'ENTERTAINMENT');
+    assert.equal(byDesc['NETFLIX'].category_detailed, 'ENTERTAINMENT_TV_AND_MOVIES');
+    assert.equal(byDesc['CORNER GAS #99'].category_primary, null, 'a shared first word alone must not guess a category');
+
+    // 5. Re-importing the exact same file still finds every duplicate.
+    const second = await post('/api/import/commit', { filename: 'Chase3333_Activity.csv', content: csv, accountId: card });
+    assert.equal(second.status, 200);
+    assert.equal(second.body.added, 0);
+    assert.equal(second.body.already_imported, 5);
   } finally {
     server.close();
   }

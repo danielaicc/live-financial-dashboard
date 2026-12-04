@@ -44,11 +44,14 @@ import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
 
-const MONEY_RE = /^\d+(\.\d{1,2})?$/;
+const MONEY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
 const toCentsParam = (v, name) => {
   if (v == null || v === '') return undefined;
-  if (!MONEY_RE.test(String(v).trim())) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
-  return Math.round(Number(v) * 100);
+  if (Array.isArray(v)) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
+  const raw = String(v).trim().replace(/^\$\s*/, '');
+  if (!raw) return undefined;
+  if (!MONEY_RE.test(raw)) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
+  return Math.round(Number(raw.replace(/,/g, '')) * 100);
 };
 
 /** Report filters from a query string (?from=&to=&accounts=1,2&group=&type=...). */
@@ -117,6 +120,7 @@ export function createApp({
   connectionLimit = 0,
   updates,
   version,
+  instanceId,
   routes = [],
   capabilities = {},
 }) {
@@ -132,6 +136,7 @@ export function createApp({
   const anyHost = hosts.has('*');
   const plaidEnabled = plaid.enabled !== false;
   const appVersion = version ?? updates?.currentVersion ?? null;
+  const appInstanceId = typeof instanceId === 'string' && instanceId.trim() ? instanceId.trim() : null;
   const capFlags = Object.fromEntries(CAPABILITY_NAMES.map((name) => [name, Boolean(capabilities[name])]));
 
   // Only answer requests addressed to this machine by an expected name.
@@ -183,10 +188,13 @@ export function createApp({
   });
 
   // Health check for the local launcher, Docker and cloud hosts. No sign-in
-  // required, and reveals nothing except the app identifier and version.
+  // required, and reveals nothing except the app identifier, version, and
+  // (when started by the local launcher) a random per-start instance id.
   app.get('/healthz', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, app: 'personal-finance-dashboard', version: appVersion });
+    const payload = { ok: true, app: 'personal-finance-dashboard', version: appVersion };
+    if (appInstanceId) payload.instance = appInstanceId;
+    res.json(payload);
   });
 
   // Opened from another device through the public address: sign in first.
@@ -203,6 +211,7 @@ export function createApp({
     return syncInFlight;
   };
   app.locals.runSyncAll = runSyncAll;
+  app.locals.getSyncInFlight = () => syncInFlight;
 
   app.get('/api/status', (req, res) => {
     res.json({
