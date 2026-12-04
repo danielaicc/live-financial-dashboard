@@ -227,6 +227,7 @@ test('Before PR-06 (D6): full canary sweep over succeeding responses with succee
         markers,
         requireExpectedStatus: true,
         routeCases: {
+          'GET /healthz': { expectedStatus: 200 },
           'GET /api/session': { expectedStatus: 200 },
           'POST /login': {
             expectedStatus: 200,
@@ -358,7 +359,7 @@ test('Before PR-06 (D6): full canary sweep over succeeding responses with succee
         },
       });
 
-      assert.equal(routeCount, 36, `expected all 36 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 37, `expected all 37 routes to succeed and be checked (got ${routeCount})`);
 
       // Confirm POST /api/link/exchange genuinely saved the exchanged access token & item id in SQLite.
       const savedConn = db
