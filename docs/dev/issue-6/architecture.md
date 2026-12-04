@@ -93,6 +93,18 @@ An unreadable or corrupt file must stop startup with one plain sentence and
 one recovery action. It must never be silently replaced with an empty one:
 that would throw away saved keys.
 
+- "Corrupt" includes a file that parses but holds the wrong kind of value
+  where a key, the password record or a connection counter belongs (a
+  number for a secret, a password record with no hash, a counter that is
+  not a whole number). Reading such a file as "nothing saved" would let the
+  next write throw the value away. Fields that are missing, or `null`, are
+  fine and take their defaults.
+- The one recovery action is to move the file out of the data folder and
+  start again; the app then asks for the Plaid keys and the password
+  again. Never "restore it from a backup": backups do not hold this file.
+- `mode` and `plaid.linkMode` are checked when they are written, so a bad
+  value is refused at once instead of stopping the next start.
+
 ### D2. The environment wins, and what it sets is read-only in the app
 
 Each group of settings has exactly one source.
@@ -244,7 +256,11 @@ in-process.
 
 1. Only `src/runtime.js`, `src/config.js` (the `loadConfig` wrapper, D3)
    and files under `src/settings/` may import the settings store. A test
-   reads every file in `src/` and fails if anything else does.
+   reads every file in `src/` and fails if anything else does. The test
+   treats the whole `src/settings/` folder as the boundary: an import of
+   any file in it from outside the allowed list fails, so a re-export
+   cannot carry the store out, and it reads `import()` calls and
+   back-quoted paths too.
 2. Route handlers never receive the store, the resolved configuration or a
    secret. They receive narrow services (`plaidSetup`, `passwords`) whose
    every return value is safe to send to a browser.
@@ -258,8 +274,9 @@ in-process.
    bodies. Never in a URL, a header we set, a cookie, `localStorage` or
    `sessionStorage`. Responses from setup endpoints carry
    `Cache-Control: no-store`. The one token the page may put in
-   `sessionStorage` is a public token waiting to be reported
-   (hosted-link H2); it is not a secret in this sense.
+   `sessionStorage` is a public token waiting to be reported, with its
+   attempt id and session id (hosted-link H2); it is not a secret in this
+   sense.
 6. Inputs for secrets are `type="password"` with `autocomplete="off"`, and
    the field is cleared as soon as the request is sent. If the server
    answers `REAUTH_REQUIRED` (D9), the page may hold the value in memory
@@ -278,6 +295,18 @@ A "canary" test proves it: every secret is set to a unique marker string,
 every endpoint is exercised including failures, and the test fails if a
 marker appears in any response body or header, any log line, the
 diagnostics output or the support bundle.
+
+- The markers are planted where the real values live: a `settings.json`
+  in a temporary data folder (both Plaid secrets, the password hash and
+  salt) and the database (access tokens), and the app is built from them
+  the way `src/server.js` builds it, with the real Plaid client and only
+  its network call replaced by one that fails with a raw SDK-style error
+  carrying the secret in its request headers.
+- "Every endpoint" is taken from the app's own list of registered routes.
+  The test fails when a route exists that it does not call, so a new
+  route cannot be forgotten.
+- Each route is called signed out, signed in, and with a body that makes
+  it fail.
 
 ### D7. No Production access token is ever dropped silently
 
@@ -316,6 +345,10 @@ connections. Losing a token burns a slot for good. So:
   rows.
 - While a new real-bank link is in flight, nothing may close or replace the
   real-bank database or its keys (D5 step 3).
+- A bank Plaid has already created is saved even when the limit has been
+  reached. That can happen when a Plaid address the user had agreed to is
+  opened and used a second time (hosted-link H2, "One address, several
+  results"). Refusing to save it would not un-create it.
 
 The app's count is a courtesy: Plaid enforces the real limit. Whether Plaid
 counts a connection when the user finishes or when the token is exchanged
