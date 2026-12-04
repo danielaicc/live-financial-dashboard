@@ -6,118 +6,163 @@ keys**, so your bank data goes from Plaid straight to your own machine and
 nowhere else.
 
 Plaid is optional. Without it the dashboard works from bank files
-([IMPORT.md](IMPORT.md)); you can add Plaid at any time.
+([IMPORT.md](IMPORT.md)); you can turn Plaid on at any time without losing
+anything you already imported.
 
-## 1. Get your keys
+You set everything up inside the dashboard on **Banks & sync** — no `.env`
+editing and no restarting the app.
 
-1. Sign up at <https://dashboard.plaid.com/signup>. For yourself, choose the
-   personal / trial option if it is offered. Plaid's plans and prices change;
-   check what your plan includes before linking real banks.
-2. Open <https://dashboard.plaid.com/developers/keys>. You need the
-   **client_id** and the **Sandbox secret**.
-3. Put them in your `.env` file. Either run `./setup.sh` again (it asks for
-   them), or open `.env` in a text editor and fill in:
+![Plaid setup wizard on Banks & sync](screenshots/plaid-wizard.png)
 
-   ```
-   PLAID_CLIENT_ID=your client_id
-   PLAID_SECRET=your Sandbox secret
-   PLAID_ENV=sandbox
-   ```
+## 1. Create a Plaid account and paste your Sandbox keys
 
-4. Restart the app (`docker compose up -d` or stop and `npm start`).
+1. Open the dashboard and go to **Banks & sync**.
+2. Create a free account at <https://dashboard.plaid.com/signup> and verify
+   your email address.
+3. Open <https://dashboard.plaid.com/developers/keys>, copy your
+   **client_id** and **Sandbox secret**, and paste them into **Step 3** on
+   **Banks & sync**.
+4. Click **Check and save**. The dashboard checks your keys with Plaid and
+   runs a quick automatic self-test against Plaid's test bank (writing
+   nothing to your real data), then clears the secret box.
 
-Keep the keys on your machine. Don't paste them into a chat, an email or a
-screenshot. If a key ever leaks, rotate it in the Plaid dashboard.
+Keep your keys private. Never paste them into a chat, an email or a
+screenshot. Keys saved in the app are stored privately in
+`data/settings.json` (readable only by your user).
 
-## 2. Try it in Sandbox
+## 2. Optional: try a pretend bank in Practice mode
 
-Sandbox uses Plaid's fake banks. It is free, unlimited, and never touches
-real accounts or any plan limit.
+Once Step 3 passes, **Step 4** lets you click **Switch to practice mode** to
+try linking Plaid's fake test banks safely:
 
-1. Open the app. The badge at the top says **Sandbox: test data**.
-2. Go to **Banks & sync → Add account**, pick any bank, and log in with
-   username `user_good` and password `pass_good`.
-3. Test accounts and transactions appear within a minute.
+- A **Practice mode** banner stays at the top of the app with a **Back to my
+  real data** button.
+- Click **Add account**, pick any bank, and sign in with username
+  `user_good` and password `pass_good`.
+- Practice data lives in its own separate database file
+  (`data/finance-sandbox.db`), never touches your real data, and never counts
+  against any Plaid limit.
 
-## 3. Switch to your real banks
+## 3. Get approved for real banks — Trial plan (free)
 
-1. In the Plaid dashboard, finish whatever it asks for to turn on
-   **Production**, then copy your **Production secret**.
-2. Edit `.env`:
+For personal use, Plaid's free **Trial plan** allows up to **10 real bank
+logins for life** (removing a connection does not give the slot back) and
+includes **Transactions** and **Liabilities** (credit card interest rates and
+due dates).
 
-   ```
-   PLAID_SECRET=your Production secret
-   PLAID_ENV=production
-   ```
+1. Open <https://dashboard.plaid.com/trial-plan> and fill in the form for
+   your own personal finances. Ask for **Transactions** and **Liabilities**.
+2. Once Plaid approves your account, a **Production secret** appears on
+   <https://dashboard.plaid.com/developers/keys>.
+3. Paste your **Production secret** into **Step 6** on **Banks & sync** and
+   click **Check and save**.
+4. In **Step 7**, pick **Trial plan**, choose **Make a backup now** (or skip
+   explicitly), tick the lifetime-limit box, and click **Turn on real banks**.
+5. Click **Add account** to link your first real bank.
 
-3. Restart. The badge now says **Real accounts**. Sandbox data stays in its
-   own database file and does not appear here.
-4. **Banks & sync → Add account**, find your bank, and log in.
+### Making the 10 Trial connections go further
 
-After that the app pulls new data every 6 hours (change with
-`SYNC_INTERVAL_HOURS`), and **Sync now** does it on demand. Plaid provides up
-to about 2 years of history when a bank is first linked; for older history
-use [bank files](IMPORT.md).
+- **One login = one connection.** A checking account, savings account and
+  credit card under the same bank login count as **one** connection. Select
+  every account you want when Plaid asks.
+- **Repairing never uses a new connection.** If a bank asks you to sign in
+  again, click **Reconnect** next to it on **Banks & sync** instead of
+  adding it again.
+- **Check Plaid's own count** on your
+  [Plaid homepage](https://dashboard.plaid.com/overview). The dashboard shows
+  how many real connections this install has used (`This dashboard has used N
+  of 10`); Plaid's own total can be higher if you linked banks from another
+  app or an earlier copy of this one.
+- **Keep experimenting in Practice mode.** You can switch to Practice mode
+  and back at any time from **Banks & sync**.
+- **Bank files are unlimited.** Import CSV or QFX/OFX files for any bank you
+  prefer not to use a Plaid slot on ([IMPORT.md](IMPORT.md)).
 
-## Connection limits
+## 4. Paid plan path (optional)
 
-Some Plaid plans, including the free trial plan at the time of writing, allow
-a fixed number of real bank logins **for life**: removing a connection does
-not give the slot back. To protect you from wasting them, set in `.env`:
+If you need more than 10 lifetime bank logins or already have a paid Plaid
+plan:
 
-```
-PLAID_CONNECTION_LIMIT=10
-```
+1. In Plaid's dashboard, request Production access and name **both**
+   **Transactions** and **Liabilities** in the form; Production access is
+   kept only for the products you ask for.
+2. Complete the
+   [compliance centre](https://dashboard.plaid.com/settings/company/compliance?tab=companyProfile):
+   application display information, company information, the Master Services
+   Agreement, and the security questionnaire. Submit the questionnaire early;
+   review takes time.
+3. Add billing details. Transactions and Liabilities are charged per linked
+   bank login from then on.
+4. Most banks become available within hours; some (Plaid names Fidelity and
+   Charles Schwab) take longer. Check the
+   [bank access status page](https://dashboard.plaid.com/activity/status/oauth-institutions).
+5. Your keys do not change. Choose **Paid plan** in **Step 7** (or switch
+   from **Manage Plaid keys & setup steps**) so the dashboard stops counting
+   toward 10.
 
-(`.env.example` ships with 10.) The app then shows how many are used, asks
-before each new one, and refuses to go over. Set it to `0` if your plan has
-no such limit.
+## Interest rates (APR), minimum payment and due date
 
-Tips:
-
-- One connection is one login at one bank. A checking account and a credit
-  card under the same login are **one** connection; select all the accounts
-  you want when Plaid asks.
-- If a bank later needs you to log in again, use **Reconnect** next to it.
-  That repairs the existing connection and does not use a new one.
-- Do all your experimenting in Sandbox.
-
-## Interest rates (APR), minimum payment, due date
-
-These come from Plaid's "Liabilities" data. New links ask for it up front. If
-it is not enabled for your Plaid account, turn on the Liabilities product in
-the Plaid dashboard; the app shows "Turn on interest rates" in Banks & sync when
-a bank needs a one-time OK. Interest you were actually charged is always
-shown either way, because it comes from your transactions.
+These come from Plaid's **Liabilities** product. Every new bank link asks for
+it automatically. If Liabilities is not turned on for your Plaid account yet,
+new links still succeed without it, and once you enable Liabilities in your
+Plaid Dashboard, the next link picks it up automatically. For banks linked
+earlier, **Banks & sync → Interest rates (APR)** shows a **Turn on interest
+rates** button (a one-time OK that does **not** use a new connection).
+Interest you were actually charged is always shown either way because it
+comes from your transactions.
 
 ## Banks that log in on their own website (OAuth)
 
-Many large banks send you to their own site to approve access.
+Many large banks send you to their own website to approve access:
 
 - On a computer this normally opens in a pop-up and just works. If nothing
   appears, allow pop-ups for the dashboard's address.
-- On a phone, or when the pop-up is blocked, the bank needs to send you back
-  to your dashboard. That requires an **https** address
-  ([HOSTING.md](HOSTING.md)):
-  1. In the Plaid dashboard, under **Developers → API → Allowed redirect
-     URIs**, add your dashboard's address, for example
-     `https://finance.example.com/`.
-  2. Put the same address in `.env` as `PLAID_REDIRECT_URI=` and restart.
-- Some banks also need Plaid to approve your Plaid account for them first.
-  The Plaid dashboard lists these and their status.
-
-## Other countries and languages
-
-`PLAID_COUNTRY_CODES=US,CA` and `PLAID_LANGUAGE=en` in `.env` are passed to
-Plaid Link. Amounts are shown as US dollars throughout the app for now.
+- On a phone, or when a pop-up is blocked, the bank needs to send you back
+  to your dashboard over **https** ([HOSTING.md](HOSTING.md)): register your
+  dashboard's https address (for example `https://finance.example.com/`)
+  under <https://dashboard.plaid.com/developers/api> (**Allowed redirect
+  URIs**).
+- After Trial or Production approval, some OAuth banks take 1 to 2 days to
+  become available. Check the
+  [bank access status page](https://dashboard.plaid.com/activity/status/oauth-institutions).
 
 ## Troubleshooting
 
+The dashboard explains Plaid errors in plain language on **Banks & sync**.
+If you need to ask for help, open **Banks & sync → Open diagnostics** and
+click **Copy** or **Download** for a safe plain-text support bundle (it
+leaves out secrets, passwords, tokens, bank and account names, amounts, file
+paths and device addresses).
+
 | What you see | What to do |
 | --- | --- |
-| Badge says **Bank files only** | No keys in `.env`, or the app was not restarted after adding them. |
-| `INVALID_API_KEYS` | The secret does not match `PLAID_ENV`. Sandbox needs the Sandbox secret; production needs the Production secret. |
+| "That is your Production secret" / "That is your Sandbox secret" | Paste the secret labelled for the step you are on from <https://dashboard.plaid.com/developers/keys>. |
+| "Plaid did not recognise those keys" | Copy both `client_id` and `secret` again and check they are not swapped or cut off. |
+| "Your Plaid account is not approved for real banks yet" | Finish the Trial plan application at <https://dashboard.plaid.com/trial-plan> and wait for a Production secret to appear. |
 | "Could not load Plaid" | An ad blocker or network filter is blocking `cdn.plaid.com`. Allow it for your dashboard. |
-| A bank shows **Needs login** | Click **Reconnect**. It does not use a new connection. |
+| A bank shows **The bank needs you to sign in again** | Click **Reconnect**. It does not use a new connection. |
+| A bank shows **The bank shared no accounts** | Click **Reconnect** and select the accounts you want to share. |
 | Transactions missing right after linking | Plaid gathers history over a few minutes. The app syncs again after 1 and 5 minutes, or click **Sync now**. |
-| "All N Plaid connections on your plan are used" | You reached `PLAID_CONNECTION_LIMIT`. Import files for further banks, or change the limit if your plan allows more. |
+| "You have used all the bank connections on Plaid's Trial plan" | Import bank files ([IMPORT.md](IMPORT.md)) for additional banks, or upgrade your Plaid plan and switch to **Paid plan** in **Banks & sync**. |
+| Anything else | Open **Banks & sync → Open diagnostics**, copy the support bundle, and share it when asking for help. |
+
+## Advanced: setting keys in `.env` or host environment variables
+
+You do not need `.env` to use Plaid — the in-app wizard handles it without
+restarting. If you prefer to manage keys in `.env` or in a cloud host's
+environment variables instead, set:
+
+```sh
+PLAID_CLIENT_ID=your_client_id
+PLAID_SECRET=your_sandbox_or_production_secret
+PLAID_ENV=sandbox          # or production
+PLAID_CONNECTION_LIMIT=10  # 0 for no limit on a paid plan
+```
+
+When both `PLAID_CLIENT_ID` and `PLAID_SECRET` are set in the environment,
+those values take precedence and the **Banks & sync** wizard switches to a
+read-only view until you remove them from the environment.
+
+Optional environment settings: `PLAID_COUNTRY_CODES=US,CA`,
+`PLAID_LANGUAGE=en`, and `PLAID_REDIRECT_URI=https://your-address/`.
+Amounts are displayed in US dollars throughout the app for now.

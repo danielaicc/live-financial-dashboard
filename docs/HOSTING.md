@@ -1,9 +1,10 @@
 # Ways to host your dashboard
 
 Pick where it runs, then (if you want) how you reach it from other devices.
-Run `./setup.sh` first if you use Docker, need a password for other devices, or
-want to save Plaid keys in `.env`; for bank files on your own computer with
-Node.js, `npm install` and `npm start` work with no `.env` file.
+Run `./setup.sh` first if you use Docker or need a password for other devices;
+on your own computer with Node.js, `npm install` and `npm start` (or
+`node src/cli/launch.js`) work with no `.env` file, and Plaid keys are set
+inside **Banks & sync** once the dashboard opens.
 
 | I want to... | Do this |
 | --- | --- |
@@ -220,7 +221,7 @@ working until you run `npm run mcp:revoke -- --all`.
 | `Cross-site request blocked` | Your reverse proxy or tunnel sent a different `Host` than the address in your browser. Set `WEB_PUBLIC_URL` to your https address (or add the public hostname to `ALLOWED_HOSTS`) and restart. |
 | `HOST=... needs a password` at startup | Run `./setup.sh`, or set `APP_PASSWORD` in `.env`. |
 | `address already in use` / `Port ... is already being used` | Something else uses the port, or the app is already running. Close the other program, set `PORT=3002` in `.env`, or stop the other copy. |
-| `The database library (better-sqlite3) failed to install` | Check your internet connection, confirm you have Node.js 22 or newer (`node -v`), and run `npm ci --omit=dev --ignore-scripts` in the dashboard folder. If it still fails, share `data/dashboard.log`. |
-| `The dashboard stopped while starting up` | Open `data/dashboard.log` to see the startup error (for example a bad `.env` value or a corrupt `settings.json`), fix it, and start again. |
-| `The dashboard did not answer within 60 seconds` | Wait a moment and try opening `http://localhost:3000` in your browser; if it does not load, open `data/dashboard.log` for the error. |
+| `The database library (better-sqlite3) failed to install` | Check your internet connection, confirm you have Node.js 22 or newer (`node -v`), and run `npm ci --omit=dev --ignore-scripts` in the dashboard folder. Once the dashboard opens, open **Banks & sync → Open diagnostics** and copy the support bundle if you need help. |
+| `The dashboard stopped while starting up` | Check the startup message printed by the launcher (for example a bad `.env` value or a corrupt `settings.json`), fix it, and start again. Once running, open **Banks & sync → Open diagnostics** and copy the support bundle if you need help. |
+| `The dashboard did not answer within 60 seconds` | Wait a moment and try opening `http://localhost:3000` in your browser. Once it loads, open **Banks & sync → Open diagnostics** and copy the support bundle if you need help. |
 | "Too many wrong tries" | Wait 15 minutes. |

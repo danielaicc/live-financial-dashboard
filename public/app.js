@@ -150,7 +150,14 @@ async function request(path, body) {
     throw new Error('Please sign in.');
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(data.error || data.help?.title || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.code = data.code || null;
+    err.outcome = data.outcome || null;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -167,6 +174,58 @@ function api(path, body) {
   return promise;
 }
 const prefetch = (path) => { api(path).catch(() => {}); };
+
+/**
+ * Reusable D9 step-up prompt (used by PR-07, PR-10, PR-12): asks for the
+ * dashboard password in place, signs in via POST /login, and returns true when
+ * verified or false if the user cancelled.
+ */
+async function promptStepUp() {
+  let promptText = 'For your safety, enter your dashboard password again to finish this change.';
+  while (true) {
+    const vals = await ask({
+      title: 'Confirm your password',
+      text: promptText,
+      fields: [{ name: 'password', label: 'Dashboard password', type: 'password', placeholder: 'Enter password' }],
+      ok: 'Continue',
+    });
+    if (!vals) return false;
+    try {
+      const res = await fetch('/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: vals.password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) return true;
+      promptText = data.error || 'That password did not work. Try again.';
+    } catch {
+      promptText = 'Could not reach the dashboard. Check the connection and try again.';
+    }
+  }
+}
+
+/**
+ * Sends a JSON POST and, if the server answers 403 REAUTH_REQUIRED (D9),
+ * prompts for the password in place and retries the exact same request
+ * without making the user retype their form inputs.
+ */
+async function apiWithStepUp(path, body) {
+  try {
+    return await api(path, body);
+  } catch (err) {
+    if (err?.status === 403 && err?.code === 'REAUTH_REQUIRED') {
+      const ok = await promptStepUp();
+      if (!ok) {
+        const cancelErr = new Error('Cancelled.');
+        cancelErr.cancelled = true;
+        throw cancelErr;
+      }
+      return api(path, body);
+    }
+    throw err;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Toasts and dialogs (instead of the browser's alert/confirm/prompt)
@@ -1513,36 +1572,698 @@ async function previewFile(file) {
 }
 
 // ---------------------------------------------------------------------------
-// Banks & sync: bank connections and interest-rate permission
+// Banks & sync: Plaid setup wizard (PR-07), practice banner, connections list
+
+let plaidSetupStatus = null;
+const wizardUi = {
+  sandboxChecks: null,
+  sandboxHelp: null,
+  sandboxInfo: null,
+  productionHelp: null,
+  productionInfo: null,
+  plan: 'trial',
+  backupChoice: null, // 'made' | 'skipped' | null
+  backupFilename: null,
+  understood: false,
+  manageOpen: false,
+};
+
+function safeHttpsLink(url, label) {
+  if (typeof url !== 'string' || !url.startsWith('https://')) return null;
+  return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: label });
+}
+
+function formatHelpMessage(err) {
+  const help = err?.data?.help;
+  if (help?.title && help?.action) return `${help.title} ${help.action}`;
+  if (help?.title) return help.title;
+  return err?.message || 'Something went wrong.';
+}
+
+function updatePracticeBanner() {
+  const banner = $('practice-banner');
+  if (!banner) return;
+  const inPractice = Boolean(status && status.mode === 'sandbox');
+  banner.hidden = !inPractice;
+  const backBtn = $('practice-back-btn');
+  if (backBtn) {
+    const canSwitchBack = Boolean(status?.capabilities?.plaidSetup) && plaidSetupStatus?.managedBy !== 'environment';
+    backBtn.hidden = !canSwitchBack;
+  }
+}
+
+async function switchPlaidMode(mode) {
+  try {
+    await apiWithStepUp('/api/setup/plaid/mode', { mode });
+    cache.clear();
+    await loadStatus();
+    await loadMeta();
+    route();
+    showMessage(mode === 'sandbox' ? 'Switched to practice mode.' : 'Back to your real data.');
+  } catch (err) {
+    if (err?.cancelled) return;
+    showMessage(formatHelpMessage(err), true);
+  }
+}
+
+$('practice-back-btn')?.addEventListener('click', (e) => busy(e.currentTarget, () => switchPlaidMode('real')));
 
 async function loadStatus() {
   cache.delete('/api/status');
   status = await api('/api/status');
   const isProd = status.environment === 'production';
+  const inPractice = status.mode === 'sandbox';
   for (const badge of [$('env-badge'), $('env-badge-2')]) {
-    badge.textContent = !status.plaidEnabled ? 'Bank files only' : isProd ? 'Real accounts' : 'Sandbox · test data';
-    badge.className = isProd ? 'badge production' : 'badge';
+    badge.textContent = inPractice
+      ? 'Practice mode'
+      : !status.plaidEnabled
+        ? 'Bank files only'
+        : isProd
+          ? 'Real accounts'
+          : 'Sandbox · test data';
+    badge.className = isProd && !inPractice ? 'badge production' : 'badge';
   }
-  $('env-note').textContent = !status.plaidEnabled
+  updatePracticeBanner();
+  $('env-note').textContent = inPractice || !status.plaidEnabled
     ? ''
     : !isProd
       ? 'Sandbox mode. In Plaid Link pick any bank and log in with username user_good and password pass_good. Nothing here is real, and it does not count against any Plaid limit.'
-      : status.connectionLimit
+      : status.connectionLimit && !status.capabilities?.plaidSetup
         ? `Plaid connections used: ${status.productionConnectionsUsed} of ${status.connectionLimit} (lifetime limit on Plaid's free plan; removing one does not give it back).`
         : '';
 }
 
+const CHECK_LABELS = {
+  keys: 'Keys accepted by Plaid',
+  transactions: 'Transactions turned on',
+  liabilities: 'Credit card interest rates (Liabilities)',
+  test_bank: 'Connected a pretend test bank',
+  read_accounts: 'Read test accounts',
+  clean_up: 'Cleaned up test bank',
+};
+
+function renderChecksList(checks) {
+  if (!Array.isArray(checks) || !checks.length) return null;
+  return h('ul', { class: 'wizard-checks' }, checks.map((c) => {
+    const label = CHECK_LABELS[c.id] || c.id;
+    const suffix = c.skipped ? ' (skipped — nothing to clean up)' : c.detail ? ` (${c.detail})` : '';
+    return h('li', { class: `wizard-check ${c.ok ? 'ok' : 'fail'}` },
+      icon(c.ok ? 'check' : 'alert'),
+      h('span', { text: `${label}${suffix}` }));
+  }));
+}
+
+function renderHelpBox(help, { isInfo = false, code = null, requestId = null } = {}) {
+  if (!help) return null;
+  const linkEl = safeHttpsLink(help.link, 'Open Plaid Dashboard');
+  const parts = [];
+  if (help.title) parts.push(h('strong', { text: help.title }));
+  if (help.action) parts.push(h('span', { text: help.action }));
+  if (code || requestId) {
+    const metaText = [code ? `Code: ${code}` : null, requestId ? `Request ID: ${requestId}` : null].filter(Boolean).join(' · ');
+    parts.push(h('span', { class: 'muted', text: metaText }));
+  }
+  if (linkEl) parts.push(linkEl);
+  return h('div', { class: `wizard-help${isInfo ? ' info' : ''}`, role: isInfo ? 'status' : 'alert' }, ...parts);
+}
+
+function renderWizardStep(num, title, state, bodyNodes) {
+  const badgeText = state === 'done' ? 'Done' : state === 'current' ? 'Current' : state === 'optional' ? 'Optional' : 'Locked';
+  return h('li', { class: 'wizard-step', 'data-step': String(num), 'data-state': state },
+    h('div', { class: 'wizard-step-head' },
+      h('span', { class: 'wizard-step-num', text: state === 'done' ? '✓' : String(num), 'aria-hidden': 'true' }),
+      h('h3', { class: 'wizard-step-title', text: title }),
+      h('span', { class: 'wizard-step-badge', text: badgeText })),
+    bodyNodes.length ? h('div', { class: 'wizard-step-body' }, ...bodyNodes.filter(Boolean)) : null);
+}
+
+async function submitPlaidKeys({ clientId, secret, expect, formKind }) {
+  const send = async (confirmValue) => {
+    const payload = { secret, expect };
+    if (clientId && clientId.trim()) payload.clientId = clientId;
+    if (confirmValue) payload.confirm = confirmValue;
+    return apiWithStepUp('/api/setup/plaid/keys', payload);
+  };
+
+  let res;
+  try {
+    res = await send(null);
+  } catch (err) {
+    if (err?.cancelled) return null;
+    if (err?.status === 409 && err?.code === 'KEYS_BELONG_TO_ANOTHER_ACCOUNT') {
+      const ok = await ask({
+        title: 'Switch to a different Plaid account?',
+        text: 'Existing real bank connections were made with a different Plaid account and will stop syncing until you put the original keys back or link those banks again. Switch accounts anyway?',
+        ok: 'Switch Plaid account',
+        danger: true,
+      });
+      if (!ok) return null;
+      try {
+        res = await send('REPLACE');
+      } catch (err2) {
+        if (err2?.cancelled) return null;
+        return handleKeySubmitError(err2, formKind);
+      }
+    } else {
+      return handleKeySubmitError(err, formKind);
+    }
+  }
+
+  if (formKind === 'sandbox') {
+    wizardUi.sandboxChecks = res.checks || null;
+    wizardUi.sandboxHelp = null;
+    wizardUi.sandboxInfo = res.help || null;
+  } else {
+    wizardUi.productionHelp = null;
+    wizardUi.productionInfo = res.help || null;
+  }
+  showMessage(expect === 'sandbox' ? 'Sandbox keys verified and saved.' : 'Production secret verified and saved.');
+  await renderSettings();
+  return res;
+}
+
+async function handleKeySubmitError(err, formKind) {
+  const data = err?.data || {};
+  const help = data.help || {
+    title: data.error || err?.message || 'Could not check those keys.',
+    action: data.retryAfterSeconds ? `Wait ${data.retryAfterSeconds} seconds and try again.` : '',
+  };
+  const extra = data.outcome === 'PLAID_ERROR' ? { code: data.code || null, requestId: data.request_id || null } : {};
+  if (formKind === 'sandbox') {
+    wizardUi.sandboxChecks = Array.isArray(data.checks) ? data.checks : null;
+    wizardUi.sandboxHelp = { ...help, ...extra };
+    wizardUi.sandboxInfo = null;
+  } else {
+    wizardUi.productionHelp = { ...help, ...extra };
+    wizardUi.productionInfo = null;
+  }
+  await renderSettings();
+  return null;
+}
+
+async function removeSavedPlaidKeys(which) {
+  const label = which === 'all' ? 'all saved Plaid keys' : which === 'production' ? 'your Production secret' : 'your Sandbox secret';
+  const ok = await ask({
+    title: `Remove ${label}?`,
+    text: 'Your linked bank data stays in your database. Automatic syncing stops until you save keys again.',
+    ok: 'Remove',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await apiWithStepUp('/api/setup/plaid/remove', { which, confirm: true });
+    wizardUi.sandboxChecks = null;
+    wizardUi.sandboxHelp = null;
+    wizardUi.sandboxInfo = null;
+    wizardUi.productionHelp = null;
+    wizardUi.productionInfo = null;
+    showMessage('Saved Plaid keys removed.');
+    await loadMeta();
+    await renderSettings();
+  } catch (err) {
+    if (err?.cancelled) return;
+    showMessage(formatHelpMessage(err), true);
+  }
+}
+
+function renderPlaidWizard(setup) {
+  const host = $('plaid-wizard');
+  if (!host) return;
+  const links = setup.links || {};
+
+  // Environment-managed keys: read-only summary, zero input fields (D2).
+  if (setup.managedBy === 'environment') {
+    const prodStatus = (envObj) =>
+      envObj?.liabilities === 'missing' ? 'Transactions on · Interest rates (Liabilities) off' : 'Transactions on';
+    const items = [
+      h('div', { class: 'wizard-head' },
+        h('h2', { text: 'Plaid setup' }),
+        h('span', { class: 'badge', text: 'Managed by environment' })),
+      h('p', { class: 'note', id: 'plaid-env-locked', text: setup.lockedReason || 'Your keys are set in your environment.' }),
+      h('p', {
+        class: 'muted',
+        text: `${setup.clientIdHint ? `client_id ending in ••••${setup.clientIdHint} · ` : ''}${setup.keys?.production?.saved ? 'Production' : 'Sandbox'} · ${prodStatus(setup.products?.[setup.keys?.production?.saved ? 'production' : 'sandbox'])}`,
+      }),
+    ];
+    host.replaceChildren(...items);
+    return;
+  }
+
+  const next = setup.nextStep || 'enter_keys';
+  const sbDone = Boolean(setup.keys?.sandbox?.saved && setup.keys?.sandbox?.verifiedAt);
+  const prodDone = Boolean(setup.keys?.production?.saved && setup.keys?.production?.verifiedAt);
+  const isDone = next === 'done';
+
+  // Sync Step 7 default plan with server value if saved.
+  if (setup.plan === 'trial' || setup.plan === 'paid') wizardUi.plan = setup.plan;
+
+  const buildSandboxForm = () => {
+    const idInput = h('input', {
+      id: 'wiz-sb-client-id',
+      name: 'clientId',
+      type: 'text',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      placeholder: setup.clientIdHint ? `Saved (ending in ••••${setup.clientIdHint})` : 'Paste your client_id',
+    });
+    const secretInput = h('input', {
+      id: 'wiz-sb-secret',
+      name: 'secret',
+      type: 'password',
+      autocomplete: 'off',
+      placeholder: 'Paste your Sandbox secret',
+    });
+    const submitBtn = h('button', { type: 'submit', class: 'primary', id: 'wiz-sb-save', text: 'Check and save' });
+    const form = h('form', { class: 'wizard-form', id: 'wiz-sb-form' },
+      h('label', { class: 'field' }, 'Plaid client_id', idInput),
+      h('label', { class: 'field' }, 'Sandbox secret', secretInput),
+      h('div', { class: 'wizard-actions' }, submitBtn));
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const clientId = idInput.value;
+      const secret = secretInput.value;
+      // Clear secret input immediately after reading so it never stays in the DOM.
+      secretInput.value = '';
+      busy(submitBtn, () => submitPlaidKeys({ clientId, secret, expect: 'sandbox', formKind: 'sandbox' }));
+    };
+    return form;
+  };
+
+  const buildProductionForm = () => {
+    const secretInput = h('input', {
+      id: 'wiz-pr-secret',
+      name: 'secret',
+      type: 'password',
+      autocomplete: 'off',
+      placeholder: 'Paste your Production secret',
+    });
+    const otherIdInput = h('input', {
+      id: 'wiz-pr-client-id',
+      name: 'clientId',
+      type: 'text',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      placeholder: 'Leave blank to use your saved client_id',
+    });
+    const submitBtn = h('button', { type: 'submit', class: 'primary', id: 'wiz-pr-save', text: 'Check and save' });
+    const form = h('form', { class: 'wizard-form', id: 'wiz-pr-form' },
+      h('label', { class: 'field' }, 'Production secret', secretInput),
+      h('details', { class: 'disclosure' },
+        h('summary', { text: 'Using a different Plaid account? (optional)' }),
+        h('label', { class: 'field' }, 'Different client_id', otherIdInput)),
+      h('div', { class: 'wizard-actions' }, submitBtn));
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const clientId = otherIdInput.value;
+      const secret = secretInput.value;
+      secretInput.value = '';
+      busy(submitBtn, () => submitPlaidKeys({ clientId, secret, expect: 'production', formKind: 'production' }));
+    };
+    return form;
+  };
+
+  // Step 1: What this is
+  const step1 = renderWizardStep(1, 'What this is', sbDone ? 'done' : 'current', [
+    h('p', { text: 'Automatic syncing is optional and uses Plaid with your own free account. It takes about ten minutes and never asks you to edit configuration files or restart the app.' }),
+    h('p', { class: 'muted', text: "Real banks: Plaid's free Trial plan allows 10 real bank logins for life (removing one does not give the slot back). One bank login can cover checking, savings and cards together." }),
+  ]);
+
+  // Step 2: Create your Plaid account
+  const step2 = renderWizardStep(2, 'Create your Plaid account', sbDone ? 'done' : 'current', [
+    h('p', { text: 'Create a free Plaid Dashboard account. Verify your email, then come back.' }),
+    links.signup ? h('div', { class: 'wizard-actions' },
+      h('a', { href: links.signup, target: '_blank', rel: 'noopener noreferrer', class: 'button', text: 'Open Plaid sign-up' })) : null,
+  ]);
+
+  // Step 3: Paste your keys
+  const step3Body = [];
+  if (links.keys) {
+    step3Body.push(h('p', {},
+      'Copy your ', h('strong', { text: 'client_id' }), ' and ', h('strong', { text: 'Sandbox secret' }),
+      ' from your ', safeHttpsLink(links.keys, 'Plaid keys page'), '.'));
+  }
+  if (sbDone) {
+    const savedLine = setup.clientIdHint
+      ? `Saved · client_id ending in ••••${setup.clientIdHint}`
+      : 'Saved and verified';
+    const retestBtn = h('button', {
+      type: 'button',
+      class: 'ghost small',
+      id: 'wiz-retest-btn',
+      text: 'Run self-test again',
+      onclick: (e) => busy(e.currentTarget, async () => {
+        try {
+          const r = await api('/api/setup/plaid/self-test', {});
+          wizardUi.sandboxChecks = r.checks || null;
+          wizardUi.sandboxHelp = null;
+          showMessage('Sandbox self-test passed.');
+          await renderSettings();
+        } catch (err) {
+          const d = err?.data || {};
+          wizardUi.sandboxChecks = Array.isArray(d.checks) ? d.checks : null;
+          wizardUi.sandboxHelp = d.help || { title: formatHelpMessage(err), action: '' };
+          await renderSettings();
+        }
+      }),
+    });
+    const rmSbBtn = h('button', { type: 'button', class: 'ghost small', id: 'wiz-rm-sb', text: 'Remove Sandbox secret', onclick: () => removeSavedPlaidKeys('sandbox') });
+    const rmAllBtn = h('button', { type: 'button', class: 'ghost small', id: 'wiz-rm-all', text: 'Remove all keys', onclick: () => removeSavedPlaidKeys('all') });
+    step3Body.push(
+      h('p', { class: 'paid-off', id: 'wiz-sb-saved' }, icon('check'), savedLine),
+      h('div', { class: 'wizard-actions' }, retestBtn),
+      renderChecksList(wizardUi.sandboxChecks),
+      wizardUi.sandboxInfo ? renderHelpBox(wizardUi.sandboxInfo, { isInfo: true }) : null,
+      wizardUi.sandboxHelp ? renderHelpBox(wizardUi.sandboxHelp, { code: wizardUi.sandboxHelp.code, requestId: wizardUi.sandboxHelp.requestId }) : null,
+      h('details', { class: 'disclosure', id: 'wiz-sb-manage' },
+        h('summary', { text: 'Replace or remove Sandbox keys' }),
+        buildSandboxForm(),
+        h('div', { class: 'wizard-actions', style: 'margin-top:10px' }, rmSbBtn, rmAllBtn))
+    );
+  } else {
+    step3Body.push(
+      buildSandboxForm(),
+      setup.keys?.sandbox?.saved
+        ? h('div', { class: 'wizard-actions' },
+            h('button', {
+              type: 'button',
+              class: 'ghost small',
+              id: 'wiz-retest-btn',
+              text: 'Run self-test again',
+              onclick: (e) => busy(e.currentTarget, async () => {
+                try {
+                  const r = await api('/api/setup/plaid/self-test', {});
+                  wizardUi.sandboxChecks = r.checks || null;
+                  wizardUi.sandboxHelp = null;
+                  showMessage('Sandbox self-test passed.');
+                  await renderSettings();
+                } catch (err) {
+                  const d = err?.data || {};
+                  wizardUi.sandboxChecks = Array.isArray(d.checks) ? d.checks : null;
+                  wizardUi.sandboxHelp = d.help || { title: formatHelpMessage(err), action: '' };
+                  await renderSettings();
+                }
+              }),
+            }))
+        : null,
+      renderChecksList(wizardUi.sandboxChecks),
+      wizardUi.sandboxInfo ? renderHelpBox(wizardUi.sandboxInfo, { isInfo: true }) : null,
+      wizardUi.sandboxHelp ? renderHelpBox(wizardUi.sandboxHelp, { code: wizardUi.sandboxHelp.code, requestId: wizardUi.sandboxHelp.requestId }) : null
+    );
+  }
+  const step3 = renderWizardStep(3, 'Paste your keys', sbDone ? 'done' : 'current', step3Body);
+
+  // Step 4: Optional: try a pretend bank
+  const step4State = sbDone ? 'optional' : 'locked';
+  const step4Body = [];
+  if (!sbDone) {
+    step4Body.push(h('p', { class: 'muted', text: 'Finish step 3 first to try a pretend bank in Practice mode.' }));
+  } else if (status.mode === 'sandbox') {
+    step4Body.push(
+      h('p', {}, 'You are in Practice mode. Pick any test bank and sign in with username ', h('code', { text: 'user_good' }), ' and password ', h('code', { text: 'pass_good' }), '. Nothing here touches your real data.'),
+      h('div', { class: 'wizard-actions' },
+        h('button', { type: 'button', class: 'primary small', text: 'Add pretend bank', onclick: () => openLink() }),
+        h('button', { type: 'button', class: 'ghost small', id: 'wiz-exit-practice', text: 'Back to my real data', onclick: (e) => busy(e.currentTarget, () => switchPlaidMode('real')) }))
+    );
+  } else {
+    step4Body.push(
+      h('p', {}, 'Optional: switch to Practice mode to try linking a pretend bank with ', h('code', { text: 'user_good' }), ' / ', h('code', { text: 'pass_good' }), '. Your real data stays untouched and comes right back when you leave Practice mode.'),
+      h('div', { class: 'wizard-actions' },
+        h('button', { type: 'button', class: 'ghost small', id: 'wiz-try-practice', text: 'Switch to practice mode', onclick: (e) => busy(e.currentTarget, () => switchPlaidMode('sandbox')) }))
+    );
+  }
+  const step4 = renderWizardStep(4, 'Optional: try a pretend bank', step4State, step4Body);
+
+  // Step 5: Get approved for real banks
+  const step5State = prodDone ? 'done' : sbDone ? 'current' : 'locked';
+  const step5Body = [
+    h('p', { text: 'Apply for Plaid’s free Trial plan for your own personal finances. Ask for Transactions and Liabilities. When Plaid approves it, a Production secret appears on your keys page.' }),
+    links.trial ? h('div', { class: 'wizard-actions' },
+      h('a', { href: links.trial, target: '_blank', rel: 'noopener noreferrer', class: 'button', text: 'Open Plaid Trial application' })) : null,
+    h('details', { class: 'disclosure', id: 'wiz-paid-details' },
+      h('summary', { text: 'I am on a paid plan' }),
+      h('ol', { class: 'wizard-paid-list' },
+        h('li', { text: 'In Plaid’s dashboard, request Production access and name both Transactions and Liabilities in the form; access is kept only for the products you ask for.' }),
+        h('li', {}, 'Complete the ', safeHttpsLink(links.compliance, 'compliance centre') || 'compliance centre', ': application display information, company information, the Master Services Agreement, and the security questionnaire. Submit the questionnaire early; review takes time.'),
+        h('li', { text: 'Add billing details. Transactions and Liabilities are charged per linked bank login from then on.' }),
+        h('li', {}, 'Most banks become available within hours; some (Plaid names Fidelity and Charles Schwab) take longer. Check the ', safeHttpsLink(links.oauthStatus, 'bank access status page') || 'bank access status page', '.'),
+        h('li', { text: 'Your keys do not change. Choose "Paid plan" in step 7 so the dashboard stops counting toward 10.' }))),
+  ];
+  const step5 = renderWizardStep(5, 'Get approved for real banks', step5State, step5Body);
+
+  // Step 6: Paste your Production secret
+  const step6State = prodDone ? 'done' : sbDone ? 'current' : 'locked';
+  const step6Body = [];
+  if (!sbDone && !prodDone) {
+    step6Body.push(h('p', { class: 'muted', text: 'Finish step 3 first, then paste your Production secret once Plaid approves your account.' }));
+  } else if (prodDone) {
+    const rmProdBtn = h('button', { type: 'button', class: 'ghost small', id: 'wiz-rm-pr', text: 'Remove Production secret', onclick: () => removeSavedPlaidKeys('production') });
+    step6Body.push(
+      h('p', { class: 'paid-off', id: 'wiz-pr-saved' }, icon('check'), 'Production secret verified and saved.'),
+      setup.products?.production?.liabilities === 'missing'
+        ? renderHelpBox({
+            title: 'Saved without credit card details (Liabilities)',
+            action: 'Interest rates and due dates will be missing until you turn on Liabilities in your Plaid Dashboard.',
+            link: links.overview,
+          }, { isInfo: true })
+        : null,
+      wizardUi.productionInfo ? renderHelpBox(wizardUi.productionInfo, { isInfo: true }) : null,
+      wizardUi.productionHelp ? renderHelpBox(wizardUi.productionHelp, { code: wizardUi.productionHelp.code, requestId: wizardUi.productionHelp.requestId }) : null,
+      h('details', { class: 'disclosure', id: 'wiz-pr-manage' },
+        h('summary', { text: 'Replace or remove Production secret' }),
+        buildProductionForm(),
+        h('div', { class: 'wizard-actions', style: 'margin-top:10px' }, rmProdBtn))
+    );
+  } else {
+    step6Body.push(
+      links.keys
+        ? h('p', {}, 'Copy your ', h('strong', { text: 'Production secret' }), ' from your ', safeHttpsLink(links.keys, 'Plaid keys page'), '. It is checked against Plaid before saving.')
+        : null,
+      buildProductionForm(),
+      wizardUi.productionInfo ? renderHelpBox(wizardUi.productionInfo, { isInfo: true }) : null,
+      wizardUi.productionHelp ? renderHelpBox(wizardUi.productionHelp, { code: wizardUi.productionHelp.code, requestId: wizardUi.productionHelp.requestId }) : null
+    );
+  }
+  const step6 = renderWizardStep(6, 'Paste your Production secret', step6State, step6Body);
+
+  // Step 7: Turn on real banks
+  const step7State = isDone ? 'done' : prodDone ? 'current' : 'locked';
+  const step7Body = [];
+  if (!prodDone && !isDone) {
+    step7Body.push(h('p', { class: 'muted', text: 'Finish step 6 first to turn on real banks.' }));
+  } else if (isDone) {
+    const planLabel = setup.plan === 'paid' ? 'Paid plan (no app limit)' : 'Trial plan (10 lifetime connections)';
+    const switchPlanTo = setup.plan === 'paid' ? 'trial' : 'paid';
+    const switchPlanBtn = h('button', {
+      type: 'button',
+      class: 'ghost small',
+      id: 'wiz-switch-plan',
+      text: switchPlanTo === 'paid' ? 'Switch to paid plan' : 'Switch to Trial plan',
+      onclick: (e) => busy(e.currentTarget, async () => {
+        try {
+          await apiWithStepUp('/api/setup/plaid/plan', { plan: switchPlanTo });
+          showMessage(switchPlanTo === 'paid' ? 'Plan set to Paid.' : 'Plan set to Trial (10 lifetime connections).');
+          await renderSettings();
+        } catch (err) {
+          if (err?.cancelled) return;
+          showMessage(formatHelpMessage(err), true);
+        }
+      }),
+    });
+    step7Body.push(
+      h('p', { class: 'paid-off' }, icon('check'), `Real banks are turned on · ${planLabel}.`),
+      h('div', { class: 'wizard-actions' }, switchPlanBtn)
+    );
+  } else {
+    const trialRadio = h('input', {
+      type: 'radio',
+      name: 'wiz-plan',
+      value: 'trial',
+      id: 'wiz-plan-trial',
+      checked: wizardUi.plan === 'trial',
+      onchange: () => {
+        wizardUi.plan = 'trial';
+        renderPlaidWizard(setup);
+      },
+    });
+    const paidRadio = h('input', {
+      type: 'radio',
+      name: 'wiz-plan',
+      value: 'paid',
+      id: 'wiz-plan-paid',
+      checked: wizardUi.plan === 'paid',
+      onchange: () => {
+        wizardUi.plan = 'paid';
+        renderPlaidWizard(setup);
+      },
+    });
+    const backupBtn = h('button', {
+      type: 'button',
+      class: wizardUi.backupChoice === 'made' ? 'ghost small' : 'primary small',
+      id: 'wiz-backup-btn',
+      text: wizardUi.backupChoice === 'made' ? 'Make another backup' : 'Make a backup now',
+      onclick: (e) => busy(e.currentTarget, async () => {
+        try {
+          const r = await api('/api/backups', {});
+          wizardUi.backupChoice = 'made';
+          wizardUi.backupFilename = r.filename || 'backup saved';
+          showMessage(`Backup saved: ${wizardUi.backupFilename}`);
+          renderPlaidWizard(setup);
+        } catch (err) {
+          showMessage(formatHelpMessage(err), true);
+        }
+      }),
+    });
+    const skipBackupBtn = h('button', {
+      type: 'button',
+      class: 'ghost small',
+      id: 'wiz-skip-backup-btn',
+      text: wizardUi.backupChoice === 'skipped' ? 'Backup skipped ✓' : 'Skip backup for now',
+      onclick: () => {
+        wizardUi.backupChoice = 'skipped';
+        wizardUi.backupFilename = null;
+        renderPlaidWizard(setup);
+      },
+    });
+    const backupStatusText =
+      wizardUi.backupChoice === 'made'
+        ? `Backup saved (${wizardUi.backupFilename}).`
+        : wizardUi.backupChoice === 'skipped'
+          ? 'Backup skipped for now.'
+          : 'Choose whether to save a backup of your real data before turning on real banks.';
+
+    const ackInput = h('input', {
+      type: 'checkbox',
+      id: 'wiz-ack-limit',
+      checked: wizardUi.understood,
+      onchange: () => {
+        wizardUi.understood = ackInput.checked;
+        goLiveBtn.disabled = !canGoLive();
+      },
+    });
+    const canGoLive = () => Boolean(wizardUi.backupChoice) && (wizardUi.plan !== 'trial' || wizardUi.understood);
+    const goLiveBtn = h('button', {
+      type: 'button',
+      class: 'primary',
+      id: 'wiz-go-live-btn',
+      text: 'Turn on real banks',
+      disabled: !canGoLive(),
+      onclick: (e) => busy(e.currentTarget, async () => {
+        try {
+          await apiWithStepUp('/api/setup/plaid/go-live', {
+            plan: wizardUi.plan,
+            backup: wizardUi.backupChoice,
+            understoodLifetimeLimit: wizardUi.plan === 'trial' ? Boolean(wizardUi.understood) : true,
+          });
+          wizardUi.manageOpen = false;
+          showMessage('Real banks are turned on. You can link your first bank now.');
+          cache.clear();
+          await loadMeta();
+          await renderSettings();
+        } catch (err) {
+          if (err?.cancelled) return;
+          showMessage(formatHelpMessage(err), true);
+        }
+      }),
+    });
+
+    step7Body.push(
+      h('div', { class: 'wizard-radio-group', role: 'radiogroup', 'aria-label': 'Plaid plan' },
+        h('label', { class: 'wizard-radio' }, trialRadio, h('span', {}, h('strong', { text: 'Trial plan (free)' }), ' — 10 lifetime real bank logins.')),
+        h('label', { class: 'wizard-radio' }, paidRadio, h('span', {}, h('strong', { text: 'Paid plan' }), ' — no connection limit in this app.'))),
+      h('div', { class: 'wizard-actions' }, backupBtn, skipBackupBtn),
+      h('p', { class: wizardUi.backupChoice === 'made' ? 'paid-off' : 'muted', id: 'wiz-backup-status', text: backupStatusText }),
+      wizardUi.plan === 'trial'
+        ? h('label', { class: 'wizard-checkbox' },
+            ackInput,
+            h('span', { text: 'I understand each real bank login uses 1 of 10 lifetime connections on Plaid’s Trial plan, removing one does not give it back, and one login can cover several accounts so I should select every account I want.' }))
+        : null,
+      h('div', { class: 'wizard-actions' }, goLiveBtn)
+    );
+  }
+  const step7 = renderWizardStep(7, 'Turn on real banks', step7State, step7Body);
+
+  const stepsList = h('ol', { class: 'wizard-steps' }, step1, step2, step3, step4, step5, step6, step7);
+
+  if (isDone) {
+    const details = h('details', { class: 'disclosure', id: 'wiz-manage-details', open: wizardUi.manageOpen ? true : undefined },
+      h('summary', { text: 'Manage Plaid keys & setup steps' }),
+      stepsList);
+    details.ontoggle = () => {
+      wizardUi.manageOpen = details.open;
+    };
+    const planText = setup.plan === 'paid' ? 'Paid plan' : 'Trial plan';
+    const summaryText = setup.clientIdHint
+      ? `Plaid is connected (client_id ending in ••••${setup.clientIdHint}) · ${planText}`
+      : `Plaid is connected · ${planText}`;
+    host.replaceChildren(
+      h('div', { class: 'wizard-done-bar' },
+        h('div', {},
+          h('h2', { style: 'margin:0 0 4px', text: 'Plaid setup' }),
+          h('p', { class: 'muted', style: 'margin:0', text: summaryText })),
+        status.mode === 'sandbox'
+          ? h('button', { type: 'button', class: 'primary small', text: 'Back to my real data', onclick: (e) => busy(e.currentTarget, () => switchPlaidMode('real')) })
+          : h('button', { type: 'button', class: 'ghost small', text: 'Try practice mode', onclick: (e) => busy(e.currentTarget, () => switchPlaidMode('sandbox')) })),
+      details
+    );
+  } else {
+    host.replaceChildren(
+      h('div', { class: 'wizard-head' },
+        h('h2', { text: 'Set up automatic bank syncing (Plaid)' }),
+        h('span', { class: 'muted', text: 'Optional · works alongside bank files' })),
+      stepsList
+    );
+  }
+}
+
 async function renderSettings() {
   await loadStatus();
+  const hasWizard = Boolean(status.capabilities?.plaidSetup);
+  plaidSetupStatus = null;
+  if (hasWizard) {
+    try {
+      cache.delete('/api/setup/plaid');
+      plaidSetupStatus = await api('/api/setup/plaid');
+    } catch {
+      plaidSetupStatus = null;
+    }
+  }
+  updatePracticeBanner();
+
+  const wizardSection = $('plaid-wizard-section');
+  if (wizardSection) {
+    wizardSection.hidden = !plaidSetupStatus;
+    if (plaidSetupStatus) renderPlaidWizard(plaidSetupStatus);
+  }
+
+  // Usage line for real accounts on Trial plan (plaid-wizard.md).
+  const usageEl = $('plaid-usage');
+  if (usageEl) {
+    const showUsage = Boolean(
+      status.plaidEnabled &&
+      status.environment === 'production' &&
+      status.mode !== 'sandbox' &&
+      status.connectionLimit > 0
+    );
+    usageEl.hidden = !showUsage;
+    if (showUsage) {
+      const overviewUrl = plaidSetupStatus?.links?.overview || 'https://dashboard.plaid.com/overview';
+      usageEl.replaceChildren(
+        `This dashboard has used ${status.productionConnectionsUsed} of ${status.connectionLimit}. Plaid’s own count is on your `,
+        safeHttpsLink(overviewUrl, 'Plaid homepage') || 'Plaid homepage',
+        '; it can be higher if you linked banks from another app or an earlier copy of this one.'
+      );
+    }
+  }
+
   const syncedText = (c) => `${c.account_count} accounts · synced ${c.last_synced_at ? new Date(`${c.last_synced_at}Z`).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}`;
-  $('plaid-off').hidden = status.plaidEnabled;
+  $('plaid-off').hidden = status.plaidEnabled || Boolean(plaidSetupStatus);
   $('link-btn').hidden = !status.plaidEnabled;
   $('sync-btn').hidden = !status.plaidEnabled && !status.connections.length;
   $('apr-section').hidden = !status.connections.length;
   if (!status.connections.length && !status.plaidEnabled) {
     $('connections').replaceChildren(h('li', { class: 'empty' },
       h('strong', { text: 'No banks linked.' }),
-      h('span', { text: 'Add transactions from files your bank lets you download.' }),
+      h('span', { text: 'Follow the Plaid steps above, or add transactions from files your bank lets you download.' }),
       h('button', { type: 'button', class: 'primary', onclick: () => go('import') }, icon('file'), 'Import bank files')));
   } else if (!status.connections.length) {
     $('connections').replaceChildren(h('li', { class: 'empty' },
@@ -1552,13 +2273,22 @@ async function renderSettings() {
   } else {
     $('connections').replaceChildren(...status.connections.map((c) => {
       const right = h('div', { class: 'conn-right' });
+      const leftChildren = [
+        h('strong', { text: c.institution_name || 'Unknown bank' }),
+        h('div', { class: 'muted', style: 'font-size:13px', text: syncedText(c) }),
+      ];
       if (c.status !== 'active') {
-        right.append(h('span', { class: 'status-pill bad', text: c.status === 'needs_reauth' ? 'Needs login' : `Error: ${c.last_error_code || c.last_error_message}` }));
+        const pillText = c.status_text || (c.status === 'needs_reauth' ? 'The bank needs you to sign in again' : 'Bank connection error');
+        right.append(h('span', { class: 'status-pill bad', text: pillText }));
         if (c.status === 'needs_reauth') right.append(h('button', { type: 'button', class: 'small', text: 'Reconnect', onclick: () => openLink(c.id) }));
+        if (c.error_help?.action) {
+          const helpLink = safeHttpsLink(c.error_help.link, 'Open Plaid Dashboard');
+          leftChildren.push(h('div', { class: 'conn-help' }, h('span', { text: c.error_help.action }), helpLink));
+        }
       } else {
         right.append(h('span', { class: 'status-pill', text: 'Working' }));
       }
-      return h('li', {}, h('div', {}, h('strong', { text: c.institution_name || 'Unknown bank' }), h('div', { class: 'muted', style: 'font-size:13px', text: syncedText(c) })), right);
+      return h('li', {}, h('div', {}, ...leftChildren), right);
     }));
   }
   $('sync-btn').disabled = status.connections.length === 0;
@@ -1773,7 +2503,7 @@ async function openLink(connectionId, { addProducts } = {}) {
     localStorage.setItem('plaidLink', JSON.stringify({ linkToken, connectionId: connectionId ?? null }));
     await startLink(linkToken, connectionId ?? null);
   } catch (err) {
-    showMessage(err.message, true);
+    showMessage(formatHelpMessage(err), true);
   }
 }
 
@@ -1811,7 +2541,7 @@ async function startLink(linkToken, connectionId, receivedRedirectUri) {
           ? `Linked: ${s.accounts} accounts, ${s.added} new transactions.${apr} Older history can take a few minutes; it syncs again on its own.`
           : `Linked, but the sync failed: ${s.error}`, !s.ok);
       } catch (err) {
-        showMessage(err.message, true);
+        showMessage(formatHelpMessage(err), true);
       } finally {
         localStorage.removeItem('plaidLink');
         if (receivedRedirectUri) history.replaceState(null, '', '/#/settings');

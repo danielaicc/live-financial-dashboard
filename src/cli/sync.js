@@ -11,7 +11,7 @@ const plaid = createPlaidClient(config.plaid);
 
 const results = await syncAll(db, plaid);
 if (!config.plaid.enabled) {
-  console.log('Plaid is not set up, so there is nothing to sync. Add your keys to .env (see docs/PLAID.md).');
+  console.log('Plaid is not set up, so there is nothing to sync. Open Banks & sync in the dashboard to set up Plaid (see docs/PLAID.md).');
 } else if (results.length === 0) {
   console.log(`No ${config.plaid.env} accounts linked yet. Start the app with "npm start" and click "Add account".`);
 }
