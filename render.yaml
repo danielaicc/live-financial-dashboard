@@ -6,7 +6,7 @@ services:
     runtime: docker
     # The smallest paid plan: a saved disk is not available on the free one.
     plan: starter
-    healthCheckPath: /login.html
+    healthCheckPath: /healthz
     # New versions are installed when you choose (Manual Deploy), not by themselves.
     autoDeployTrigger: "off"
     disk:

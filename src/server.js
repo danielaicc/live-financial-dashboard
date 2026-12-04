@@ -38,6 +38,7 @@ const updates = createUpdateChecker({ currentVersion: pkg.version, repo: pkg.rep
 const app = createApp({
   db,
   updates,
+  version: pkg.version,
   plaid,
   webLogin,
   connectionLimit: config.plaid.connectionLimit,
@@ -51,7 +52,15 @@ const app = createApp({
   },
 });
 
-app.listen(config.port, config.host, () => {
+const failListen = (label, host, port, err) => {
+  console.error(`Could not start ${label} on ${host}:${port}: ${err?.message || err}`);
+  process.exit(1);
+};
+
+const onMainListenError = (err) => failListen('Personal Finance Dashboard', config.host, config.port, err);
+const mainServer = app.listen(config.port, config.host, (err) => {
+  if (err) return onMainListenError(err);
+  mainServer.off('error', onMainListenError);
   const banner = !config.plaid.enabled
     ? 'off (bank files only; add Plaid keys to .env to link banks, see docs/PLAID.md)'
     : config.plaid.env === 'sandbox' ? 'SANDBOX (test data only)' : 'PRODUCTION (real accounts)';
@@ -60,13 +69,18 @@ app.listen(config.port, config.host, () => {
   if (config.web.loginOnMainPort) console.log('Sign-in: password required (APP_PASSWORD in .env).');
   console.log(`Database: ${config.databasePath}`);
 });
+mainServer.once('error', onMainListenError);
 
 // Other devices: the same app on its own port, password always required.
 // Point your tunnel or reverse proxy at this port (see docs/HOSTING.md).
 if (config.web.enabled) {
-  app.listen(config.web.port, config.host, () => {
+  const onPublicListenError = (err) => failListen('web public port', config.host, config.web.port, err);
+  const publicServer = app.listen(config.web.port, config.host, (err) => {
+    if (err) return onPublicListenError(err);
+    publicServer.off('error', onPublicListenError);
     console.log(`Web app from other devices (password required): ${config.web.publicUrl}`);
   });
+  publicServer.once('error', onPublicListenError);
 }
 
 if (config.syncIntervalHours > 0) {
@@ -83,10 +97,12 @@ if (config.syncIntervalHours > 0) {
 // AI agent access (MCP). Its own port, so only it is shared on the internet.
 if (config.mcp.enabled) {
   const { app: mcpApp, mcpUrl } = createMcpHttpApp({ db, environment: config.plaid.env, ...config.mcp });
-  mcpApp.listen(config.mcp.port, config.mcp.host, () => {
+  const mcpServer = mcpApp.listen(config.mcp.port, config.mcp.host, (err) => {
+    if (err) return failListen('AI agent (MCP) server', config.mcp.host, config.mcp.port, err);
     console.log(`AI agent (MCP) server: ${mcpUrl.href}`);
     if (!config.mcp.publicUrl) console.log('  (this computer only; set MCP_PUBLIC_URL to use it from anywhere, see docs/MCP.md)');
   });
+  mcpServer.on('error', (err) => failListen('AI agent (MCP) server', config.mcp.host, config.mcp.port, err));
 } else {
   console.log('AI agent (MCP) server is off. Run `npm run mcp:setup` to turn it on (see docs/MCP.md).');
 }

@@ -233,7 +233,7 @@ export async function runFullCanarySweep({
   cookie,
   markers = Object.values(CANARIES),
   routeCases = {},
-  skipSignedOut = new Set(['GET /api/session', 'POST /login', 'POST /logout']),
+  skipSignedOut = new Set(['GET /healthz', 'GET /api/session', 'POST /login', 'POST /logout']),
   requireExpectedStatus = false,
 }) {
   const registered = listRegisteredRoutes(app);

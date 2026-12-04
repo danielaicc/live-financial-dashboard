@@ -219,5 +219,8 @@ working until you run `npm run mcp:revoke -- --all`.
 | `Host not allowed` | You opened the app by a name it does not expect. Set `WEB_PUBLIC_URL` to your https address, or add the name or address to `ALLOWED_HOSTS`, and restart. |
 | `Cross-site request blocked` | Your reverse proxy or tunnel sent a different `Host` than the address in your browser. Set `WEB_PUBLIC_URL` to your https address (or add the public hostname to `ALLOWED_HOSTS`) and restart. |
 | `HOST=... needs a password` at startup | Run `./setup.sh`, or set `APP_PASSWORD` in `.env`. |
-| `address already in use` | Something else uses the port, or the app is already running. Set `PORT=3002` in `.env`, or stop the other copy. |
+| `address already in use` / `Port ... is already being used` | Something else uses the port, or the app is already running. Close the other program, set `PORT=3002` in `.env`, or stop the other copy. |
+| `The database library (better-sqlite3) failed to install` | Check your internet connection, confirm you have Node.js 22 or newer (`node -v`), and run `npm ci --omit=dev --ignore-scripts` in the dashboard folder. If it still fails, share `data/dashboard.log`. |
+| `The dashboard stopped while starting up` | Open `data/dashboard.log` to see the startup error (for example a bad `.env` value or a corrupt `settings.json`), fix it, and start again. |
+| `The dashboard did not answer within 60 seconds` | Wait a moment and try opening `http://localhost:3000` in your browser; if it does not load, open `data/dashboard.log` for the error. |
 | "Too many wrong tries" | Wait 15 minutes. |
