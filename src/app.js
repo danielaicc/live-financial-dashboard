@@ -71,6 +71,32 @@ function filterFromQuery(db, q) {
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const CAPABILITY_NAMES = ['plaidSetup', 'linkSessions', 'password', 'diagnostics', 'backups'];
+
+/**
+ * Checks whether an `Origin` header matches the request's `Host` header
+ * (host and port) or one of the configured non-loopback public hostnames (D10).
+ */
+function isAllowedOrigin(originHeader, hostHeader, publicHostnames) {
+  let originUrl;
+  try {
+    originUrl = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+
+  const originHostname = originUrl.hostname.toLowerCase();
+  if (publicHostnames.has(originHostname)) return true;
+
+  if (!hostHeader) return false;
+  try {
+    const expected = new URL(`${originUrl.protocol}//${hostHeader}`);
+    return originUrl.host.toLowerCase() === expected.host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Builds the web app. `plaid` is the client from plaid/client.js (or a fake
@@ -78,20 +104,60 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
  * `connectionLimit` is how many real Plaid bank logins your plan allows for
  * life (10 on the free Trial plan); 0 means no limit. `updates` is the
  * checker from updates.js; without it the app never looks for new versions.
+ * `routes` is an optional list of route-group registrars handed in by the
+ * runtime (architecture D12), and `capabilities` declares which optional
+ * groups are active.
  */
-export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, webLogin, connectionLimit = 0, updates }) {
+export function createApp({
+  db,
+  plaid,
+  allowedHosts = [],
+  afterLink = () => {},
+  webLogin,
+  connectionLimit = 0,
+  updates,
+  routes = [],
+  capabilities = {},
+}) {
   const app = express();
   app.disable('x-powered-by');
   const env = plaid.env;
-  const hosts = new Set([...LOCAL_HOSTS, ...allowedHosts]);
+  const hosts = new Set([...LOCAL_HOSTS, ...allowedHosts.map((h) => h.toLowerCase())]);
+  const publicHostnames = new Set(
+    allowedHosts
+      .map((h) => h.trim().toLowerCase())
+      .filter((h) => h && h !== '*' && !LOCAL_HOSTS.has(h))
+  );
   const anyHost = hosts.has('*');
   const plaidEnabled = plaid.enabled !== false;
+  const capFlags = Object.fromEntries(CAPABILITY_NAMES.map((name) => [name, Boolean(capabilities[name])]));
 
   // Only answer requests addressed to this machine by an expected name.
   // Blocks "DNS rebinding" tricks where a website tries to reach the app.
   app.use((req, res, next) => {
     const host = (req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
     if (!anyHost && !hosts.has(host)) return res.status(403).send('Host not allowed. Add it to ALLOWED_HOSTS in .env.');
+    next();
+  });
+
+  // Refuse cross-site state changes twice over (architecture D10).
+  const CROSS_SITE_ERROR =
+    'Cross-site request blocked. If you are using a reverse proxy or tunnel, set WEB_PUBLIC_URL to your public address, or add its host name to ALLOWED_HOSTS, and restart.';
+  app.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+    const fetchSite = req.headers['sec-fetch-site'];
+    if (typeof fetchSite === 'string' && fetchSite.trim()) {
+      const site = fetchSite.trim().toLowerCase();
+      if (site !== 'same-origin' && site !== 'none') {
+        return res.status(403).json({ error: CROSS_SITE_ERROR });
+      }
+    }
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin.trim()) {
+      if (!isAllowedOrigin(origin.trim(), req.headers.host || '', publicHostnames)) {
+        return res.status(403).json({ error: CROSS_SITE_ERROR });
+      }
+    }
     next();
   });
 
@@ -137,6 +203,7 @@ export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, 
       productionConnectionsUsed: productionConnectionsUsed(db),
       connectionLimit,
       syncing: Boolean(syncInFlight),
+      capabilities: capFlags,
     });
   });
 
@@ -386,17 +453,32 @@ export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, 
     res.json(r);
   });
 
+  // Optional server-only route groups handed in by the runtime (architecture D12).
+  for (const register of routes) {
+    register(app);
+  }
+
   app.use(express.static(path.join(ROOT_DIR, 'public')));
 
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
     if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big. Download a shorter date range.' });
+    // D6 rule 8 & D12 limit 4: malformed JSON returns a generic 400 and logs only
+    // the error type, because Node's JSON SyntaxError message can quote raw input.
+    if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400 && 'body' in err)) {
+      console.error(err.name || 'SyntaxError');
+      return res.status(400).json({ error: 'Invalid JSON request body.' });
+    }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
       || err instanceof UiSettingsError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {
-      return res.status(502).json({ error: err.message, code: err.code });
+      return res.status(502).json({
+        error: err.message,
+        code: err.code,
+        ...(err.request_id ? { request_id: err.request_id } : {}),
+      });
     }
     console.error(err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'Something went wrong. Check the app log for details.' });

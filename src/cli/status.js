@@ -13,7 +13,7 @@ const money = (c) => (c == null ? '—' : (c / 100).toLocaleString('en-US', { st
 
 console.log(`Plaid: ${config.plaid.enabled ? env : 'off (bank files only)'}`);
 console.log(`Database: ${config.databasePath}`);
-const limit = config.plaid.connectionLimit;
+const limit = config.plaid.enabled ? config.plaid.connectionLimit : 0;
 console.log(`Real bank logins linked through Plaid: ${productionConnectionsUsed(db)}${limit ? ` of ${limit}` : ''}\n`);
 
 for (const c of listConnections(db, env)) {
