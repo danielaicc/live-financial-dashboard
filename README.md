@@ -9,9 +9,10 @@ all your accounts and transactions in one place.
   Bank of America, Wells Fargo, Capital One, American Express, Citi, Discover,
   Apple Card, U.S. Bank and most other banks, or any QFX/OFX (Quicken) file.
   No extra account or keys needed.
-- **Add automatic syncing later with Plaid (optional):** connect your banks
-  using your own free Plaid keys so balances and transactions update by
-  themselves every few hours.
+- **Add automatic syncing later with Plaid (optional):** **Plaid** is the
+  service many finance apps use for the "connect your bank" window. Using your
+  own free Plaid keys, balances and transactions update by themselves every few
+  hours and go straight from Plaid to your own machine.
 - **See the big picture:** net worth, cash, card balances, spending by
   category and merchant, income, interest and fees, month by month.
 - **Reports** over any dates with filters and a CSV download.
@@ -59,11 +60,11 @@ this site to download the app.
 | Option | Where the data lives | What it costs | Computer must stay on? | Works on a phone? |
 | --- | --- | --- | --- | --- |
 | **[1. Try the live demo](#1-try-the-live-demo)** | In your browser tab only (made-up data, erased on reload) | Free | No | Yes, open the demo link on your phone |
-| **[2. Easiest real setup (a cloud host)](#2-easiest-real-setup-a-cloud-host)** | On that cloud host's servers (protected by your password and https) | A few dollars a month for a saved disk (free plans do not keep your database) | No — always on | Yes, from any phone or computer |
+| **[2. Easiest real setup (a cloud host)](#2-easiest-real-setup-a-cloud-host)** | On that cloud host's servers (protected by your password and https — an encrypted web address) | A few dollars a month for a saved disk (free plans do not keep your database) | No — always on | Yes, from any phone or computer |
 | **[3. Keep data on your own computer](#3-keep-data-on-your-own-computer)** | In one file on your own computer, never sent anywhere | Free (optional Plaid keys are also free up to 10 bank logins) | Yes, while you view it or sync automatically | On this computer by default; optional phone access via a free private network ([docs/HOSTING.md](docs/HOSTING.md)) |
 
-Already comfortable with a terminal? Jump to
-**[Developer setup](#developer-setup)** at the bottom.
+Already comfortable with a **terminal** (the text command window on your
+computer)? Jump to **[Developer setup](#developer-setup)** at the bottom.
 
 ## 2. Easiest real setup (a cloud host)
 
@@ -82,9 +83,10 @@ that works from any phone or laptop and a password on every page.
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/danielaicc/live-financial-dashboard)
 
 That button sets everything up on Render in one click. Railway, Fly.io and
-any server that runs containers work too. See [docs/CLOUD.md](docs/CLOUD.md)
-for step-by-step instructions, current pricing notes, and why hosts like
-Vercel cannot run it.
+any server that runs **containers** (isolated boxes that package the app and
+everything it needs) work too. See [docs/CLOUD.md](docs/CLOUD.md) for
+step-by-step instructions, current pricing notes, and why hosts like Vercel
+cannot run it.
 
 ## 3. Keep data on your own computer
 
@@ -107,48 +109,66 @@ project. Pick either way:
    click **Download ZIP**.
 2. **Or from the Releases page:** open
    [**Releases**](https://github.com/danielaicc/live-financial-dashboard/releases)
-   and download the latest source ZIP file.
+   and click **`Source code (zip)`** under the newest release.
 
-Unzip the downloaded folder somewhere private inside your personal folder
-(for example, inside your Documents or Home folder).
+Unzip the downloaded file and move the unzipped folder directly inside your
+personal home folder — **not** inside Documents, Desktop or Downloads, because
+many computers sync those folders to OneDrive or iCloud, which would upload
+your database.
+
+- **On Windows:** open File Explorer, click the address bar at the top, type
+  `%USERPROFILE%` and press Enter — that is your home folder
+  (`C:\Users\<your name>`). Note that Windows' **Extract All** often creates an
+  extra outer folder; open the inner folder that contains `package.json`.
+- **On macOS:** open Finder and press **Shift + Command + H** to open your Home
+  folder, then drag the unzipped folder there.
 
 ### Step 2: Install Node.js
 
 Install [**Node.js 22 or newer**](https://nodejs.org) — **Node.js** is the
 free runtime that lets this app run directly on your computer. Download the
-LTS installer from nodejs.org and click through it with the default options.
+installer from nodejs.org and click through it with the default options.
 
 ### Step 3: Start the dashboard
 
-- **On Windows:** open the unzipped folder in File Explorer, click the address
-  bar at the top, type `powershell` and press Enter. (No WSL or Git Bash is
-  needed.) Run these two commands:
+- **On Windows (Command Prompt — no WSL or Git Bash needed):** open the
+  unzipped folder that contains `package.json` in File Explorer, click the
+  address bar at the top, type `cmd` and press Enter. Run these two commands:
 
-  ```powershell
+  ```cmd
   npm install
   npm start
   ```
 
-- **On macOS or Linux:** open Terminal in the unzipped folder and run:
+- **On macOS:** open the **Terminal** app (press **Command + Space**, type
+  `Terminal`, press **Return**). Type `cd ` (with a space after `cd`), drag
+  the unzipped folder that contains `package.json` onto the Terminal window,
+  and press **Return**. Then run:
 
   ```sh
   npm install
   npm start
   ```
 
+- **On Linux:** open a terminal in the unzipped folder that contains
+  `package.json` and run `npm install` followed by `npm start`.
+
 When you see `running at http://localhost:3000`, open **http://localhost:3000**
 in your browser. **`localhost`** is an address that means "this computer only"
 — no other device on your network or the internet can open it, so no password
 is asked for on this computer.
 
-Press **Control + C** in that window to stop the dashboard.
+Press **Control + C** in that window to stop the dashboard (press **Y** if
+Windows asks to confirm).
 
 > **Want a password (for phone access) or automatic Plaid syncing right now?**
 > That uses a private settings file called **`.env`** — a plain text file in
 > the dashboard folder that holds your private settings and is never uploaded.
 > On macOS or Linux, run `./setup.sh` to create it. On Windows, copy
-> `.env.example` to `.env` in Notepad and edit the lines you want (see
-> [docs/PLAID.md](docs/PLAID.md) and [docs/HOSTING.md](docs/HOSTING.md)).
+> `.env.example` to `.env`, open `.env` in Notepad, set `APP_PASSWORD=` to a
+> password of 12 or more characters (and any Plaid keys you want), save, and
+> restart the dashboard (see [docs/PLAID.md](docs/PLAID.md) and
+> [docs/HOSTING.md](docs/HOSTING.md)).
 
 ## First steps in the app
 
@@ -160,7 +180,11 @@ Press **Control + C** in that window to stop the dashboard.
    transactions to update automatically, get your own free Plaid keys by
    following [docs/PLAID.md](docs/PLAID.md).
    - You start in **Sandbox** — Plaid's practice mode with fake test banks —
-     so you can test linking safely (`user_good` / `pass_good`).
+     so you can test linking safely. Open **Banks & sync → Add account**,
+     pick any bank, and log in with `user_good` / `pass_good`. (Note: today,
+     adding Sandbox keys switches to a separate practice database, so any bank
+     files you imported earlier will seem to disappear — they are untouched
+     and come back when you switch to Production.)
    - When you are ready for your real banks, you switch to **Production** —
      Plaid's live mode for real bank logins.
    - Each bank login you link in Production uses one **Plaid connection** (all
@@ -187,7 +211,8 @@ Repository: https://github.com/danielaicc/live-financial-dashboard
    and follow them; do not guess at steps they already describe.
 2. Check whether I have Node.js 22 or newer (or Docker). If I have neither,
    tell me which one you recommend for my computer and help me install it.
-3. Ask me where to put the folder, then download or clone the repository there.
+3. Ask me where to put the folder (inside my home folder, not Documents,
+   Desktop or Downloads), then download or clone the repository there.
 4. Run ./setup.sh from that folder (or help me create .env on Windows if I want
    a password or Plaid keys). Tell me to save any password in my password manager.
 5. Ask whether I want to start with bank files (CSV) only or link banks with
@@ -214,7 +239,7 @@ when I say so. Do not expose the app to the internet unless I ask for it.
 | [docs/PLAID.md](docs/PLAID.md) | Getting your own Plaid keys, Sandbox, going live in Production, Plaid connection limits, banks that log in on their own site |
 | [docs/HOSTING.md](docs/HOSTING.md) | Every way to run it: your computer, Docker, a home server, a cloud server, and opening it from your phone with Tailscale, Cloudflare Tunnel or a reverse proxy |
 | [docs/CLOUD.md](docs/CLOUD.md) | Running it on a cloud host instead: one-click Render, Railway, Fly.io, and what any host needs |
-| [docs/UPDATING.md](docs/UPDATING.md) | Getting new versions: the update notice, `./update.sh`, automatic backups, going back |
+| [docs/UPDATING.md](docs/UPDATING.md) | Getting new versions: the update notice, `./update.sh`, updating from a ZIP ("Without git" — keep your `data/` folder!), automatic backups, going back |
 | [docs/DASHBOARD.md](docs/DASHBOARD.md) | What each page shows and how the numbers are worked out |
 | [docs/MCP.md](docs/MCP.md) | Connecting Claude, ChatGPT and other AI apps |
 | [docs/DATA_MODEL.md](docs/DATA_MODEL.md) | How the data is stored (for developers) |
@@ -241,9 +266,7 @@ when I say so. Do not expose the app to the internet unless I ask for it.
 
 ## Developer setup
 
-For developers or self-hosters who prefer Git and **Docker** (a tool that
-packages the app and everything it needs into an isolated container so you do
-not have to install Node.js separately):
+For developers or self-hosters who prefer Git and Docker:
 
 - **Where the data lives:** in `data/` (with Node.js) or the `finance-data`
   Docker volume on your machine or server.
@@ -280,6 +303,9 @@ npm start
 
 Open **http://localhost:3000**. With Docker it asks for the password from
 setup; with Node.js on your own computer it opens straight away.
+
+No `bash`? Copy `.env.example` to `.env` and set `APP_PASSWORD` to 12 or more
+characters by hand.
 
 ### Commands
 
