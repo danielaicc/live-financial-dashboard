@@ -37,16 +37,43 @@ function readCookie(req, name) {
   return undefined;
 }
 
-export function createWebLogin({ db, password, publicPort, always = false, now = () => Date.now() }) {
-  if (!password) throw new Error('A password is needed for sign-in (APP_PASSWORD).');
+/**
+ * Shared sign-in failure rate limiter (architecture D5). Owned by the runtime
+ * so reloading settings never resets wrong-password counts.
+ */
+export function createLoginRateLimiter({ now = () => Date.now() } = {}) {
+  const failures = new Map(); // visitor -> [timestamps]
+  let allFailures = [];
+
+  function tooMany(who) {
+    const cutoff = now() - FAILURE_WINDOW_MS;
+    allFailures = allFailures.filter((t) => t > cutoff);
+    const mine = (failures.get(who) ?? []).filter((t) => t > cutoff);
+    failures.set(who, mine);
+    return mine.length >= MAX_FAILURES_PER_WINDOW || allFailures.length >= MAX_FAILURES_TOTAL;
+  }
+
+  function recordFailure(who) {
+    const ts = now();
+    const mine = failures.get(who) ?? [];
+    mine.push(ts);
+    failures.set(who, mine);
+    allFailures.push(ts);
+  }
+
+  return { tooMany, recordFailure };
+}
+
+export function createWebLogin({ db, password, verifyPassword, publicPort, always = false, now = () => Date.now(), rateLimiter }) {
+  if (!password && !verifyPassword) throw new Error('A password is needed for sign-in (APP_PASSWORD).');
   db.exec(`CREATE TABLE IF NOT EXISTS web_sessions (
     token_hash  TEXT PRIMARY KEY,
     expires_at  INTEGER NOT NULL,
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
-  const failures = new Map(); // visitor -> [timestamps]
-  let allFailures = [];
+  const limiter = rateLimiter || createLoginRateLimiter({ now });
   const nowSeconds = () => Math.floor(now() / 1000);
+  const checkPassword = verifyPassword || ((candidate) => secretsEqual(candidate, password));
 
   const remotePort = () => (typeof publicPort === 'function' ? publicPort() : publicPort);
   const isRemote = (req) => always || req.socket.localPort === remotePort();
@@ -69,14 +96,6 @@ export function createWebLogin({ db, password, publicPort, always = false, now =
 
   const validSession = (req) => Boolean(getSession(req));
 
-  const tooMany = (who) => {
-    const cutoff = now() - FAILURE_WINDOW_MS;
-    allFailures = allFailures.filter((t) => t > cutoff);
-    const mine = (failures.get(who) ?? []).filter((t) => t > cutoff);
-    failures.set(who, mine);
-    return mine.length >= MAX_FAILURES_PER_WINDOW || allFailures.length >= MAX_FAILURES_TOTAL;
-  };
-
   const cookie = (req, value, maxAge) =>
     `${SESSION_COOKIE}=${value}; Path=/; HttpOnly;${viaHttps(req) ? ' Secure;' : ''} SameSite=Lax; Max-Age=${maxAge}`;
 
@@ -88,12 +107,11 @@ export function createWebLogin({ db, password, publicPort, always = false, now =
 
     app.post('/login', (req, res) => {
       const who = visitor(req);
-      if (tooMany(who)) {
+      if (limiter.tooMany(who)) {
         return res.status(429).json({ error: 'Too many wrong tries. Wait 15 minutes and try again.' });
       }
-      if (!secretsEqual(String(req.body?.password ?? '').trim(), password)) {
-        failures.get(who).push(now());
-        allFailures.push(now());
+      if (!checkPassword(String(req.body?.password ?? '').trim())) {
+        limiter.recordFailure(who);
         return res.status(401).json({ error: 'Wrong password.' });
       }
       const ts = nowSeconds();

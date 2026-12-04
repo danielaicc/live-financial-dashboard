@@ -194,6 +194,7 @@ export function createApp({
     return syncInFlight;
   };
   app.locals.runSyncAll = runSyncAll;
+  app.locals.getSyncInFlight = () => syncInFlight;
 
   app.get('/api/status', (req, res) => {
     res.json({
