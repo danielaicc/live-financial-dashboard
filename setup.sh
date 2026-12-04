@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # One-time setup (Docker and developer path). Run it from this folder:  ./setup.sh
-# It creates your private .env file, makes a strong password, optionally
-# saves your Plaid keys, checks that Docker is running or Node 22+ is ready,
-# and offers to start the dashboard and open it in your browser.
+# It creates your private .env file, makes a strong password, checks that
+# Docker is running or Node 22+ is ready, and offers to start the dashboard
+# and open it in your browser. Plaid keys are added inside the app on
+# Banks & sync (no .env editing needed).
 # Safe to run again: it never overwrites a value you already have.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -78,25 +79,8 @@ if [ -z "$(get APP_PASSWORD)" ]; then
   say "You need it to open the dashboard from another device, in Docker, and to connect AI apps."
 fi
 
-# Plaid keys are optional. Typed here, they go straight into .env on this computer.
-if [ -z "$(get PLAID_CLIENT_ID)" ] && [ -t 0 ]; then
-  say ""
-  say "Plaid links your banks so they sync by themselves. It is optional:"
-  say "press Enter twice to skip and use bank files (CSV) only. You can add keys later."
-  say "Free keys: https://dashboard.plaid.com/developers/keys  (guide: docs/PLAID.md)"
-  read -r -p "Plaid client_id: " client_id || true
-  if [ -n "${client_id:-}" ]; then
-    read -r -s -p "Plaid Sandbox secret (hidden as you paste): " secret || true
-    say ""
-    if [ -n "${secret:-}" ]; then
-      put PLAID_CLIENT_ID "$client_id"
-      put PLAID_SECRET "$secret"
-      say "Saved. The app starts in Sandbox (test banks). docs/PLAID.md explains going live."
-    else
-      say "No secret entered, so Plaid was left off."
-    fi
-  fi
-fi
+say ""
+say "To link banks automatically with Plaid later, open Banks & sync inside the dashboard (no .env editing needed)."
 
 # Check prerequisites: Docker running, and/or Node.js 22+.
 DOCKER_READY=0

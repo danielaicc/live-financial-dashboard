@@ -1226,7 +1226,7 @@ export function createRuntime({
       }
 
       const banner = !config.plaid.enabled
-        ? 'off (bank files only; add Plaid keys to .env to link banks, see docs/PLAID.md)'
+        ? 'off (bank files only; open Banks & sync to set up Plaid, see docs/PLAID.md)'
         : config.plaid.env === 'sandbox'
           ? 'SANDBOX (test data only)'
           : 'PRODUCTION (real accounts)';
