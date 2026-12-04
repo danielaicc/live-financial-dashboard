@@ -356,6 +356,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
     await cdp.waitFor(`document.getElementById('ask')?.open === true`);
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`document.getElementById('ask')?.open === false && !document.getElementById('im-accounts').textContent.includes('Temp Savings')`);
+    await cdp.waitFor(`document.activeElement?.tagName === 'SUMMARY'`);
     assert.equal(
       await cdp.evalJs(`document.activeElement?.tagName + ':' + document.activeElement?.closest('details')?.id`),
       'SUMMARY:im-account-wrap',
@@ -528,6 +529,15 @@ test('Issue #51: holding Enter on Delete, Delete group, or Undo leaves the confi
     });
   };
 
+  const waitForRequests = async (minCount, timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (destructiveRequests.length >= minCount) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.fail(`Timed out waiting for ${minCount} destructive request(s) (got ${destructiveRequests.length})`);
+  };
+
   try {
     cdp = await createCdpClient(chromePath, { prefix: 'pfd-hold-enter-' });
     await cdp.send('Page.bringToFront');
@@ -559,7 +569,7 @@ test('Issue #51: holding Enter on Delete, Delete group, or Undo leaves the confi
     await cdp.waitFor(`document.getElementById('ask').open`);
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`!document.getElementById('ask').open`);
-    await new Promise((r) => setTimeout(r, 120));
+    await waitForRequests(1);
     assert.equal(destructiveRequests.length, 1, 'a fresh second Enter press must confirm and delete');
     assert.match(destructiveRequests[0], /^POST \/api\/manual-entries\/\d+\/delete$/);
     destructiveRequests.length = 0;
@@ -593,7 +603,7 @@ test('Issue #51: holding Enter on Delete, Delete group, or Undo leaves the confi
     await releaseEnter();
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`!document.getElementById('ask').open`);
-    await new Promise((r) => setTimeout(r, 120));
+    await waitForRequests(1);
     assert.equal(destructiveRequests.length, 1, 'a fresh Enter press after release must confirm Undo import');
     assert.match(destructiveRequests[0], /^POST \/api\/imports\/[^/]+\/undo$/);
   } finally {
