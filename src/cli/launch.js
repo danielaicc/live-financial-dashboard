@@ -21,6 +21,7 @@ export const APP_ID = 'personal-finance-dashboard';
 export const MIN_NODE_MAJOR = 22;
 export const DEFAULT_HEALTH_TIMEOUT_MS = 60_000;
 const NPM_INSTALL_TIMEOUT_MS = 180_000;
+const LOCK_STALE_MS = 15 * 60_000;
 const EMPTY_LOCK_STALE_MS = 10_000;
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -192,7 +193,7 @@ export function canBindPort(port, host = '127.0.0.1') {
 /** Best-effort lookup of the program listening on `port` (macOS and Linux). */
 export function findPortOwner(port, { platform = process.platform, run = spawnSync } = {}) {
   if (platform !== 'darwin' && platform !== 'linux') return null;
-  const res = run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'c'], {
+  const res = run('lsof', ['+c', '0', '-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'c'], {
     stdio: 'pipe',
     encoding: 'utf8',
     timeout: 3000,
@@ -408,8 +409,7 @@ export function isDashboardProcess(pid, rootDir = ROOT_DIR, { platform = process
   if (platform === 'linux') {
     try {
       const args = fsImpl.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
-      if (!args.length || !NODE_EXE_RE.test(args[0])) return false;
-      return args.slice(1).some((arg) => targets.includes(arg));
+      return args.length === 2 && NODE_EXE_RE.test(args[0]) && targets.includes(args[1]);
     } catch {
       return false;
     }
@@ -419,12 +419,12 @@ export function isDashboardProcess(pid, rootDir = ROOT_DIR, { platform = process
     const res = run('ps', ['-p', String(pid), '-o', 'args='], { stdio: 'pipe', encoding: 'utf8' });
     if (res.error || res.status !== 0) return false;
     const line = String(res.stdout || '').trim();
-    const firstSpace = line.indexOf(' ');
-    if (firstSpace <= 0) return false;
-    const exe = line.slice(0, firstSpace);
-    if (!NODE_EXE_RE.test(exe)) return false;
-    const rest = line.slice(firstSpace);
-    return targets.some((target) => rest.endsWith(` ${target}`) || rest.includes(` ${target} `));
+    return targets.some((target) => {
+      const suffix = ` ${target}`;
+      if (!line.endsWith(suffix)) return false;
+      const exe = line.slice(0, -suffix.length).trim();
+      return NODE_EXE_RE.test(exe);
+    });
   }
 
   return 'unknown';
@@ -457,7 +457,8 @@ export function removePidRecord(pidFile, fsImpl = fs) {
 /**
  * Acquires an exclusive start lock in the data folder so two simultaneous
  * double-clicks serialize cleanly instead of racing on `npm ci` or starting two
- * servers. Clears dead-holder locks and old empty/unreadable locks atomically.
+ * servers. Clears dead-holder locks, locks older than 15 minutes (e.g. reused
+ * PID after a reboot), and old empty/unreadable locks atomically.
  */
 async function acquireStartLock(
   lockFile,
@@ -493,14 +494,15 @@ async function acquireStartLock(
     } catch (err) {
       if (err?.code !== 'EEXIST') throw err;
 
-      // Check if the lock holder is dead, or if an empty/unreadable lock is a few seconds old.
+      // Check if the lock holder is dead, the lock is older than 15 minutes (e.g.
+      // reused PID after a reboot), or an empty/unreadable lock is a few seconds old.
       let rawText = null;
       let stale = false;
       try {
         rawText = fsImpl.readFileSync(lockFile, 'utf8');
         const info = JSON.parse(rawText);
         if (Number.isInteger(info?.pid) && typeof info?.startedAt === 'number') {
-          stale = !isAlive(info.pid);
+          stale = !isAlive(info.pid) || now() - info.startedAt >= LOCK_STALE_MS;
         } else {
           const st = fsImpl.statSync(lockFile);
           stale = now() - st.mtimeMs >= EMPTY_LOCK_STALE_MS;

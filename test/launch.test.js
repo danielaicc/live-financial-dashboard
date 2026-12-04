@@ -426,6 +426,88 @@ test('launch recovers from an old empty or unreadable launcher.lock instead of b
   }
 });
 
+test('launch takes over a 2-day-old lock naming a live unrelated PID, but waits for a 30-second-old live lock', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-lock-age-'));
+  const dbPath = path.join(dir, 'finance-production.db');
+  const lockFile = path.join(dir, 'launcher.lock');
+  const nowMs = Date.now();
+
+  try {
+    // 1. Two-day-old well-formed lock naming a live unrelated process (process.pid): taken over immediately.
+    fs.writeFileSync(
+      lockFile,
+      JSON.stringify({ pid: process.pid, token: 'old-token', startedAt: nowMs - 48 * 60 * 60 * 1000 }),
+      { mode: 0o600 }
+    );
+    let healthy1 = false;
+    const res1 = await launch({
+      env: { PORT: '3461', DATABASE_PATH: dbPath },
+      readDotenv: false,
+      open: false,
+      log: () => {},
+      now: () => nowMs,
+      probePort: async () => !healthy1,
+      fetchImpl: async () => {
+        if (!healthy1) throw new Error('ECONNREFUSED');
+        return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) };
+      },
+      runNpmCi: () => ({ ok: true, output: '' }),
+      verifySqlite: () => true,
+      spawnServer: () => {
+        healthy1 = true;
+        return process.pid;
+      },
+      isAlive: () => true,
+      intervalMs: 20,
+      timeoutMs: 2000,
+    });
+    assert.equal(res1.status, 'started', '2-day-old lock naming a live reused PID must be taken over');
+
+    // 2. 30-second-old lock naming a live holder: waited for until the holder releases it.
+    fs.writeFileSync(
+      lockFile,
+      JSON.stringify({ pid: process.pid, token: 'recent-token', startedAt: nowMs - 30_000 }),
+      { mode: 0o600 }
+    );
+    const waitLogs = [];
+    let sleeps = 0;
+    let healthy2 = false;
+    const res2 = await launch({
+      env: { PORT: '3461', DATABASE_PATH: dbPath },
+      readDotenv: false,
+      open: false,
+      log: (l) => waitLogs.push(l),
+      now: () => nowMs,
+      sleep: async () => {
+        sleeps += 1;
+        if (sleeps === 2) {
+          // Holder finishes and removes its lock; server is now healthy.
+          fs.rmSync(lockFile, { force: true });
+          healthy2 = true;
+        }
+      },
+      probePort: async () => !healthy2,
+      fetchImpl: async () => {
+        if (!healthy2) throw new Error('ECONNREFUSED');
+        return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) };
+      },
+      runNpmCi: () => ({ ok: true, output: '' }),
+      verifySqlite: () => true,
+      spawnServer: () => {
+        throw new Error('must not steal a 30-second-old live lock');
+      },
+      isAlive: () => true,
+      intervalMs: 20,
+      timeoutMs: 2000,
+    });
+    assert.equal(res2.status, 'already_running');
+    assert.ok(sleeps >= 2, 'must wait for a 30-second-old live lock instead of taking it over');
+    assert.ok(waitLogs.some((l) => /waiting for it/i.test(l)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('launch takes over a stale lock atomically via rename so two starters never both enter', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-stale-lock-'));
   const dbPath = path.join(dir, 'finance-production.db');
@@ -489,28 +571,33 @@ test('launch takes over a stale lock atomically via rename so two starters never
   }
 });
 
-test('isDashboardProcess requires Node + this folder full path (rejects bare src/server.js, other folders, and tail -f)', () => {
+test('isDashboardProcess requires Node + this folder full path (supports spaces in Node path, rejects bare src/server.js, other folders, tail -f, and node -e)', () => {
   const myRoot = '/Users/Jane Doe/live-financial-dashboard';
   const myServer = path.resolve(myRoot, 'src', 'server.js');
   const otherServer = path.resolve('/Users/Jane Doe/other-project', 'src', 'server.js');
+  const fnmNode = '/Users/Jane Doe/Library/Application Support/fnm/node-versions/v22.0.0/installation/bin/node';
 
   const linuxFs = (argv) => ({
     realpathSync: (p) => p,
     readFileSync: () => argv.join('\0'),
   });
 
-  // Linux: node + exact full path matches; relative, other folder, or tail -f does NOT.
+  // Linux: node + exact full path matches; relative, other folder, tail -f, or node -e does NOT.
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', myServer]) }), true);
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs([fnmNode, myServer]) }), true);
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', 'src/server.js']) }), false);
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', otherServer]) }), false);
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/tail', '-f', myServer]) }), false);
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', '-e', '1', myServer]) }), false);
 
-  // macOS: node + full path (including spaces) matches; relative, other folder, or tail -f does NOT.
+  // macOS: node (including fnm path with spaces) + full path matches; relative, other folder, tail -f, or node -e does NOT.
   const darwinRun = (stdout) => () => ({ status: 0, stdout });
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/local/bin/node ${myServer}\n`) }), true);
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`${fnmNode} ${myServer}\n`) }), true);
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun('/usr/local/bin/node src/server.js\n') }), false);
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/local/bin/node ${otherServer}\n`) }), false);
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/bin/tail -f ${myServer}\n`) }), false);
+  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/local/bin/node -e 1 ${myServer}\n`) }), false);
 
   // Windows (until PR-03): returns 'unknown'.
   assert.equal(isDashboardProcess(123, myRoot, { platform: 'win32' }), 'unknown');
