@@ -43,7 +43,7 @@ accepted.
 | I3 | Only the runtime, the `loadConfig` wrapper in `src/config.js`, and `src/settings/` can read the settings file | PR-04 | Import-boundary test |
 | I4 | A setting managed by the environment cannot be changed from the app | PR-04 | Precedence tests; write routes refuse |
 | I5 | Every change needs a same-origin JSON request to an expected host | Today, PR-04 | Tests for `415`, `403` on host, `403` on cross-origin |
-| I6 | From another device, nothing is readable or changeable without signing in; a password cannot be created remotely; changing the password ends every older session and AI-app approval | Today, PR-10 | Existing sign-in tests; create-refused-remotely test; older-session and older-token tests in both database files and after a restore |
+| I6 | From another device, nothing is readable or changeable without signing in; a password cannot be created remotely; changing the password ends every older session and every AI-app approval made through sign-in; a sign-out is never undone by a mode switch or a restore | Today, PR-05, PR-10, PR-12 | Existing sign-in tests; create-refused-remotely test; older-session and older-token tests in both database files, with an older database file put in place (PR-10) and through a restore (PR-12) |
 | I7 | Changing the password, replacing or removing keys, and backup download or restore from another device need a sign-in within 15 minutes | Rule in PR-04; applied by PR-06, PR-10 and PR-12 as each action arrives | `403 REAUTH_REQUIRED` tests, one per action |
 | I8 | A bank connection Plaid has created is stored before any other step can fail; a public token is exchanged exactly once; a link the user finished is still saved if Plaid was unreachable for a while, the page never came back, or the app was closed and reopened within the time Plaid allows | PR-00, PR-08 | Failing bank-name test; concurrent poller and browser test; retry tests; the startup and mode-entry tests |
 | I9 | The Production connection count for a Plaid account never goes down, whatever is restored or deleted | PR-06, PR-12 | High-water tests; restore test |
@@ -73,14 +73,15 @@ accepted.
 
 PR-08 is built against the fake Plaid and does not wait for these. All five
 must be answered before PR-09 is accepted. Run by whoever holds Sandbox
-keys (maintainer action M-2), results written into
+keys (maintainer action M-2), with `npm run plaid:linkcheck` from PR-08
+for V1, V2 and V4 and a browser for V3 and V5. Results are written into
 [hosted-link.md](hosted-link.md).
 
 | Id | Question | If yes | If no |
 | --- | --- | --- | --- |
 | V1 | Does Plaid accept `http://localhost:3000/link-done.html` as `completion_redirect_uri`? | Use it on localhost too | Leave it out on localhost (the default) |
 | V2 | What does `/link/token/get` show for a finished update-mode hosted session? | Record it | Nothing changes; completion is judged by the sync |
-| V3 | Does the in-page SDK accept a link token created with `hosted_link: {}` (documented), and does `/link/token/get` then report that session's result? | One session serves both ways (the design); the poller is a second safety net for in-page links | If the SDK rejects it: use the fallback written in the Hosted Link spec. If only the reporting is missing: nothing changes. |
+| V3 | Does the in-page SDK accept a link token created with `hosted_link: {}` (documented), and does `/link/token/get` then report that session's result? | One session serves both ways (the design); the poller is a second safety net for in-page links | If the SDK rejects it: use the fallback written in the Hosted Link spec. If only the reporting is missing: nothing changes in the code, but the page's own report is then the only channel for in-page links, so its retry and storage rules (H2) must be tested by hand with the network cut. |
 | V4 | Is there a rate limit on `/link/token/get` near one call every 5 seconds? | Slow the poller to fit inside it | Nothing changes |
 | V5 | After a hosted session ends in success, can the same address be used to link another bank before it expires? | Keep watching the session until it expires and store any further result (the spec has the detail) | Nothing changes |
 
@@ -142,6 +143,12 @@ cases.
    linked.
 9. Reload the dashboard page after the Plaid tab is open: the page picks
    the same link up again and no second one is started.
+10. In-page path: cut the network just before finishing at the bank,
+    finish, restore the network a minute later: the bank is linked. The
+    same with a page reload in between.
+11. Build the live demo and open it: **Add account** shows the same
+    "turned off in this demo" message as before, and no other screen has
+    changed.
 
 ### Real banks on a Trial plan (PR-07, PR-09, PR-12)
 

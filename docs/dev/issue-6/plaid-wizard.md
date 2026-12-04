@@ -129,7 +129,7 @@ optional group the runtime hands to the app (architecture D12);
 | `POST /api/setup/plaid/plan` | `{ plan }` `"trial"` or `"paid"` | Saves the plan. The limit follows from it (architecture D1). |
 | `POST /api/setup/plaid/go-live` | `{ plan, backup: "made" or "skipped", understoodLifetimeLimit }` | Sets `liveSince`, reloads. Refused unless a verified Production secret is saved, and, for Trial, `understoodLifetimeLimit` is `true`. |
 | `POST /api/setup/plaid/mode` | `{ mode }` `"real"` or `"sandbox"` | Switches mode and reloads |
-| `POST /api/setup/plaid/remove` | `{ which, confirm }` | Removes saved keys. Needs a recent sign-in from another device (`403 REAUTH_REQUIRED`, D9). Never touches connections. |
+| `POST /api/setup/plaid/remove` | `{ which, confirm }` with `which` `"sandbox"`, `"production"` or `"all"` | Removes saved keys (`"all"` removes the client_id too). Needs a recent sign-in from another device (`403 REAUTH_REQUIRED`, D9). Never touches connections. Removing the Production secret also clears `liveSince`. |
 | `POST /api/setup/plaid/advanced` | `{ linkMode?, redirectUri? }` | Saves how Plaid opens (`auto`, `hosted`, `embedded`) and the redirect address (`null` clears it; must be https with no query string). Each is refused when the environment sets it (D2). The screen for it is in PR-09. |
 | `POST /api/backups` | | Saves a local copy with `backupDatabase` (`src/db/index.js:40`) and returns its file name and time. No download here; that is PR-12. |
 | `GET /api/plaid/help/:code` | | Returns the plain-language entry for a Plaid error code |
@@ -147,19 +147,41 @@ optional group the runtime hands to the app (architecture D12);
     "sandbox": { "saved": true, "verifiedAt": "2026-12-04T18:00:00Z" },
     "production": { "saved": false, "verifiedAt": null }
   },
-  "products": { "transactions": "ok", "liabilities": "unknown" },
+  "products": {
+    "sandbox": { "transactions": "ok", "liabilities": "ok" },
+    "production": { "transactions": "unknown", "liabilities": "unknown" }
+  },
   "plan": null,
   "liveSince": null,
   "connections": { "used": 0, "limit": 10, "pending": 0 },
-  "nextStep": "apply_for_real_banks",
+  "advanced": {
+    "linkMode": "auto", "linkModeManagedBy": "app",
+    "redirectUri": null, "redirectUriManagedBy": "app",
+    "redirectUriToRegister": null
+  },
+  "nextStep": "enter_production_secret",
   "links": { "signup": "…", "keys": "…", "trial": "…", "overview": "…", "oauthStatus": "…", "compliance": "…" }
 }
 ```
 
 `managedBy` is `"app"`, `"environment"` or `"none"`. `nextStep` is one of
-`enter_keys`, `apply_for_real_banks`, `enter_production_secret`, `go_live`,
-`done`. Steps 1 and 2 on screen are reading and a link; the server cannot
-know whether someone has a Plaid account, so both belong to `enter_keys`.
+`enter_keys`, `enter_production_secret`, `go_live`, `done`, decided only
+from what is saved:
+
+| Saved state | `nextStep` | Steps shown as current |
+| --- | --- | --- |
+| No verified Sandbox secret | `enter_keys` | 1 to 3 |
+| Sandbox verified, no verified Production secret | `enter_production_secret` | 5 and 6 (4 is optional and always open) |
+| Production secret verified, `liveSince` empty | `go_live` | 7 |
+| `liveSince` set | `done` | |
+
+The server cannot know whether someone has a Plaid account or has been
+approved, so there is no step value for either. With keys from the
+environment `nextStep` is `done` (architecture D4).
+
+`advanced.redirectUriToRegister` is the dashboard's known https address
+followed by `/`, or `null` when no https address is known. The two
+`…ManagedBy` values are `"app"` or `"environment"`.
 
 `connections.pending` is always `0` in PR-06. Link sessions fill it in from
 PR-08.
@@ -211,11 +233,31 @@ Notes:
   `KEYS_BELONG_TO_ANOTHER_ACCOUNT` unless the body carries
   `confirm: "REPLACE"` (architecture D7). Same client_id with a new secret
   (a rotated key) saves normally.
-- Replacing keys that are already saved needs a recent sign-in from another
-  device (`403 REAUTH_REQUIRED`, D9). The first save does not.
-- From PR-08, a different client_id or a removal is also refused with
-  `LINK_IN_PROGRESS` while a new real-bank link is in flight (architecture
-  D5 step 3).
+- **A different client_id is a different Plaid account, so nothing from
+  the old one is kept as if it still applied.** There is one client_id for
+  both secrets. Saving a different one clears the *other* environment's
+  secret, its `verifiedAt` and its `products`; when that is the Production
+  secret, `liveSince` is cleared too, so real banks are off until the new
+  account's Production secret is saved and step 7 is done again. The
+  response says what was cleared.
+- Writing over a secret that is already saved, changing the client_id, or
+  removing a key needs a recent sign-in from another device
+  (`403 REAUTH_REQUIRED`, D9). Filling an empty slot does not, so the
+  first Sandbox secret and the first Production secret save without it.
+- From PR-08, a different client_id, or removing the Production secret, is
+  also refused with `LINK_IN_PROGRESS` while a new real-bank link is in
+  flight (architecture D5 step 3).
+- **Interest rates not turned on at Plaid.** Today every new link asks
+  for Liabilities as an extra (`additional_consented_products` in
+  `src/plaid/client.js`). On an account without it that request is
+  refused, so keys saved as `VALID_WITHOUT_CARD_DETAILS` would save and
+  then fail on every **Add account**. So, for keys from either source:
+  creating a link token for a new connection asks for Liabilities first;
+  if Plaid answers `INVALID_PRODUCT` naming only `liabilities`, the server
+  tries once more without it and records `"missing"` for that
+  environment; a success with it records `"ok"`. Turning Liabilities on at
+  Plaid later therefore heals by itself at the next link, and **Turn on
+  interest rates** then works for banks linked before.
 - Saving is atomic with the reload: write `settings.json`, then
   `runtime.reload()`. If the reload fails, restore the previous file and
   report the failure.
@@ -318,10 +360,13 @@ PR-06:
   D7). New rows record it; old rows are filled in when the database is
   opened with keys in use.
 - `connections.used` is the larger of two numbers for the current Plaid
-  account: its Production rows in the database, and its high-water count
-  in `settings.json` (`counters.productionConnections`). The count is
-  raised whenever a Production connection is stored, including through
-  today's link routes.
+  account: its Production rows in the database (rows with its fingerprint
+  or with none yet), and its high-water count in `settings.json`
+  (`counters.productionConnections`). The count is raised whenever a
+  Production connection is stored, including through today's link routes.
+  The app gets the count as a function from the runtime; built without
+  one, as the existing tests and the demo do, `used` is the plain row
+  count (architecture D7).
 - `connections.limit` is 10 for `plan` `"trial"` or not yet chosen, and `0`
   (none) for `"paid"`. With keys in the environment it is
   `PLAID_CONNECTION_LIMIT` exactly as today.
@@ -374,7 +419,17 @@ PR-08 and PR-09 (the Hosted Link spec has the detail):
   is ignored when the keys are app-managed.
 - `NO_ACCOUNTS` on a connection offers Reconnect.
 - `advanced`: saves and clears each value; refuses a value the environment
-  sets; refuses an `http://` redirect address.
+  sets; refuses an `http://` redirect address; `SetupStatus.advanced`
+  reports each value, who manages it and the address to register.
+- A different client_id clears the other environment's secret and, for
+  Production, `liveSince`.
+- Step-up: filling an empty slot needs none; overwriting, changing the
+  client_id and removing do.
+- Liabilities missing: a new link token is retried without it and
+  `"missing"` is recorded; a later success records `"ok"`.
+- `nextStep`: one test per row of its table.
+- `used` with no count function, and with rows that have no fingerprint,
+  equals the Production row count (the existing limit test is unchanged).
 - Manual backups survive six automatic ones.
 - The canary test (architecture D6) extended over every route above,
   including failures.

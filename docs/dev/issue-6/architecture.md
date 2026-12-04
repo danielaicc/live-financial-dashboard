@@ -61,7 +61,10 @@ Shape, version 1:
     "clientId": "…",
     "secrets": { "sandbox": "…", "production": "…" },
     "verifiedAt": { "sandbox": "2026-12-04T18:00:00Z", "production": null },
-    "products": { "transactions": "ok", "liabilities": "unknown" },
+    "products": {
+      "sandbox": { "transactions": "ok", "liabilities": "ok" },
+      "production": { "transactions": "unknown", "liabilities": "unknown" }
+    },
     "plan": null,
     "liveSince": null,
     "linkMode": "auto",
@@ -73,6 +76,9 @@ Shape, version 1:
   "onboarding": { "completedAt": null }
 }
 ```
+
+`products` is kept per environment, like `verifiedAt`, because each secret
+is checked on its own; a value is `"ok"`, `"missing"` or `"unknown"`.
 
 `plan` is `null`, `"trial"` or `"paid"`. The connection limit follows from
 it and is not stored separately: `"paid"` means no limit in the app;
@@ -127,8 +133,9 @@ manages them unless you set them here.
 `resolveConfig(env, settings)` is a pure function that returns the same
 shape `loadConfig` returns today, plus `sources` (which source each group
 came from) and `mode`. `loadConfig` stays as a thin wrapper so the command
-line tools (`npm run sync`, `status`, `mcp:setup`) and existing tests keep
-working, and so the tools see app-managed keys too.
+line tools that use it (`npm run sync`, `status`) and existing tests keep
+working, and so the tools see app-managed keys too. (`npm run mcp:setup`
+does not use it today: it edits `.env` as text. See D8.)
 
 The wrapper reads `settings.json` only when `loadDotenv` is true. Tests
 pass `false`, so `test/config.test.js` is untouched and no test ever reads
@@ -167,14 +174,24 @@ the *current* app.
 1. Runs one at a time; later calls wait.
 2. Resolves the next configuration. If nothing that matters changed, it
    does nothing.
-3. Refuses with `LINK_IN_PROGRESS`, and the time it will be free, when the
-   change could orphan a bank link (from PR-08; see "What a session in
-   flight holds up" in [hosted-link.md](hosted-link.md)). Precisely: while
-   a `new` link session for real banks is in flight, the reload is refused
-   if it would leave `real` mode, replace the real-bank database (a
-   restore), remove the Production keys, or change the Production
-   client_id. Nothing else is held up: not leaving practice mode, not a new
-   secret for the same client_id, not a password or address change.
+3. Protects bank links (from PR-08; see "What a session in flight holds
+   up" in [hosted-link.md](hosted-link.md)), in this order:
+   1. Stops link work: from here until the reload ends, no new link
+      session is created and no token exchange is started. Requests for
+      either wait, and are answered by the new generation.
+   2. Waits for a token exchange already under way (from the poller or
+      from the page) to finish and be written.
+   3. Then refuses with `LINK_IN_PROGRESS`, and the time it will be free,
+      when the change could orphan a link: while a `new` link session for
+      real banks is in flight, the reload is refused if it would leave
+      `real` mode, replace the real-bank database (a restore), remove the
+      Production secret, or change the client_id. Nothing else is held up:
+      not leaving practice mode, not a new secret for the same client_id,
+      not a password or address change.
+
+   Doing 1 and 2 first is what makes 3 safe: no session can appear between
+   the check and the swap, and no exchange is cut in half. A refused
+   reload lets link work carry on at once.
 4. Waits for a sync in progress to finish and pauses the schedule.
 5. Builds the whole next generation first: opens the database (running
    migrations), creates the Plaid client, creates the app. If any step
@@ -196,19 +213,28 @@ promise ends in a `.catch` that logs the error type: today the follow-up
 sync (`src/server.js:47`) has none, and a rejected promise there would stop
 the whole process.
 
-When the database file changes, two things are carried across so the user is
-not thrown out mid-wizard:
+When the database file changes, two things are carried across so nobody is
+thrown out mid-wizard:
 
-- the caller's sign-in session row (the cookie stays valid);
+- **every unexpired sign-in session**, moved, not copied: written into the
+  new file before the swap with its original `created_at` (D9's 15 minutes
+  and D8's password-change rule both read that time), and deleted from the
+  old file once the swap has succeeded. Moving means a later sign-out
+  leaves no second copy waiting in the other file;
 - display preferences (`ui_settings`), copied only if the target has none.
 
-Both tables are created on first use today, not by a migration, so the
-copy must cope with either one not existing yet on either side.
+Both tables are created on first use today, not by a migration, so this
+must cope with either one not existing yet on either side.
 
 AI-app approvals are per database and are not copied; switching between
 `real` and `sandbox` means approving AI apps again in the other one. The
 sign-in rate limiter lives in the runtime, not in an app generation, so a
 reload never resets wrong-password counts.
+
+A restore (PR-12) follows the same idea one step further: sign-in sessions
+and AI-app approvals come from the database being replaced, never from the
+backup. A backup must not bring back a browser or an app that was signed
+out after it was made.
 
 Rejected alternative: exit and let a supervisor restart the app. Plain
 `npm start` has no supervisor, and restart behaviour cannot be tested
@@ -228,11 +254,16 @@ in-process.
 4. What the browser may learn about saved keys: whether each one is saved,
    when it was last verified, and the last four characters of the
    client_id. Never any part of a secret.
-5. Secrets travel only in JSON POST bodies. Never in a URL, a header we
-   set, a cookie, `localStorage` or `sessionStorage`. Responses from setup
-   endpoints carry `Cache-Control: no-store`.
+5. Secrets (the Plaid secret and the password) travel only in JSON POST
+   bodies. Never in a URL, a header we set, a cookie, `localStorage` or
+   `sessionStorage`. Responses from setup endpoints carry
+   `Cache-Control: no-store`. The one token the page may put in
+   `sessionStorage` is a public token waiting to be reported
+   (hosted-link H2); it is not a secret in this sense.
 6. Inputs for secrets are `type="password"` with `autocomplete="off"`, and
-   are cleared as soon as the request is sent.
+   the field is cleared as soon as the request is sent. If the server
+   answers `REAUTH_REQUIRED` (D9), the page may hold the value in memory
+   for the one retry that follows the password prompt, and drops it after.
 7. Nothing logs a request body. Raw Plaid SDK errors are never logged or
    returned (they carry request headers, including the secret); only
    `PlaidApiError` is, as `src/plaid/client.js` already does. Add Plaid's
@@ -266,10 +297,16 @@ connections. Losing a token burns a slot for good. So:
   Plaid account (`counters.productionConnections`), outside the database.
   It is raised every time a Production connection is stored, and when a
   link could not be saved (hosted-link H2). **"Used" is the larger of the
-  count for the current fingerprint and the number of Production rows with
-  that fingerprint.** Restoring an old backup, deleting a connection or
-  losing the database cannot make it go down, and connections made with a
-  different Plaid account are not counted against this one.
+  count for the current fingerprint and the number of Production rows whose
+  fingerprint is that one or is still empty.** Restoring an old backup,
+  deleting a connection or losing the database cannot make it go down, and
+  connections made with a different Plaid account are not counted against
+  this one.
+- The count reaches the app as a function the runtime hands to
+  `createApp`; `src/app.js` never touches the settings store (D6, D12).
+  When no function is given, or no client_id is known (tests that build
+  the app directly, the live demo), "used" is simply the number of
+  Production rows, exactly as today.
 - Restoring a backup keeps any connection that exists now but not in the
   backup (PR-12).
 - Saving keys with a different client_id while Production connections exist
@@ -314,24 +351,39 @@ Plaid's in charge.
   fresh session. Because the rule is a comparison of times and not a
   deletion of rows, it holds in both database files and still holds after
   an older backup is restored.
-  - The session tables keep whole seconds, so be exact: write `changedAt`
-    as the **next** whole second, and create the fresh session with that
-    same time instead of the column's default. Then "created at or after
-    `changedAt`" keeps the new session and drops one made a moment before
-    the change.
+  - Be exact about the format. Both tables store `created_at` as text in
+    UTC, `YYYY-MM-DD HH:MM:SS`. Store `changedAt` as **whole Unix
+    seconds** and compare numbers: `CAST(strftime('%s', created_at) AS
+    INTEGER) >= changedAt`. Never compare the text with an ISO time (the
+    `T` and the space sort differently), and never parse the text in
+    JavaScript without saying it is UTC.
+  - The tables keep whole seconds, so write `changedAt` as the **next**
+    whole second and create the fresh session with that same time instead
+    of the column's default. Then "at or after `changedAt`" keeps the new
+    session and drops one made a moment before the change.
   - The rule covers AI-app refresh tokens too, so an old one cannot be
     traded for a new access token. AI-app approvals still in progress
     (authorization codes, which last minutes and carry no creation time)
     are deleted at the change and whenever a database is opened.
+  - The older rows are also **deleted**: in the open database at the
+    change, and in any other database when it is next opened. The time
+    rule is what makes the change immediate everywhere; the deletion is
+    what stops old rows becoming valid again if the password later moves
+    to the environment, where the time rule does not apply.
+  - Not covered, and the screen must say so: a fixed AI token set in
+    `.env` (`MCP_API_TOKEN`, which `npm run mcp:setup` creates). It is not
+    tied to the password and keeps working until it is changed in `.env`.
 - With `APP_PASSWORD` in the environment (always the case in Docker and on
   cloud hosts), the app says where to change it and offers no form.
   Sessions then behave exactly as today.
 - When a password first exists, sign-in can start to be required without a
   restart (D5).
 - `npm run mcp:setup` writes a new `APP_PASSWORD` into `.env` today when it
-  finds none. It must not do that when a password has been set in the app:
-  it would silently take the password over (D2) and lock the user out of
-  the one they chose.
+  finds none, and refuses to run without a `.env`. It must not write one
+  when a password has been set in the app: it would silently take the
+  password over (D2) and lock the user out of the one they chose. PR-10
+  has it ask `loadConfig` whether a password exists, and run without a
+  `.env`.
 
 ### D9. Step-up for the riskiest actions from other devices
 
@@ -340,7 +392,10 @@ signed in within the last 15 minutes, otherwise the endpoint answers `403`
 with code `REAUTH_REQUIRED` and the page asks for the password again:
 
 - changing the password;
-- replacing or removing saved Plaid keys (the first save does not need it);
+- replacing or removing saved Plaid keys. Exactly: writing a secret into a
+  slot that already holds one, changing the client_id, or removing either.
+  Filling an empty slot does not need it, so the first Sandbox secret and
+  the first Production secret both save without it;
 - downloading or restoring a backup.
 
 Requests on this-computer-only access are exempt (there may be no password).
@@ -356,6 +411,9 @@ Details that matter:
   limiter. There is no second password-checking route.
 - The check is one helper, `requireRecentSignIn`, added in PR-04 with its
   tests. The routes that use it arrive later (PR-06, PR-10, PR-12).
+- The page's side (a small password prompt in place, then one retry of the
+  request that was refused) is built in PR-07, the first screen that can
+  meet it, and reused by PR-10 and PR-12.
 
 ### D10. Cross-site requests are refused twice over
 
@@ -423,8 +481,37 @@ browser, so:
 - New migrations are plain SQL that also runs in the demo's in-browser
   database.
 
-A pull request that breaks the demo build is not done
-([acceptance.md](acceptance.md)).
+Four limits of the stand-ins that are easy to trip over:
+
+1. The `./config.js` stand-in applies only to the import made by
+   `src/app.js` itself. Any other module reachable from `src/app.js` that
+   imports `config.js`, even just for `ROOT_DIR`, breaks the build.
+2. The `node:crypto` stand-in is a default export with `createHash` for
+   SHA-256 only. A named import (`import { createHash } from …`) breaks
+   the build; anything else (`randomBytes`, `timingSafeEqual`, `scrypt`)
+   builds but fails when the demo runs.
+3. The `node:path` stand-in has only `join`.
+4. The Express stand-in takes one handler per route and uses only the
+   first error handler. A second handler on a route, or a second error
+   handler in `src/app.js`, leaves the request unanswered. So the generic
+   answer to malformed JSON (D6 rule 8) goes inside the existing error
+   handler.
+
+`test/demo.test.js` builds the bundle but does not run it, so a pull
+request that changes `src/app.js`, `public/` or `demo/` also opens the
+built demo by hand and clicks through the screens it touched.
+
+**Add account in the demo.** The demo runs with Plaid "on" and a pretend
+client whose link calls answer "Linking a real bank is turned off in this
+demo…" (`demo/browser/entry.js`). That message reaches the user today
+through `POST /api/link/token`. When PR-09 moves the page to link sessions
+and removes that route, the demo hands `createApp` its own tiny route
+group: `POST /api/link/sessions` answering with the same message, with
+`capabilities.linkSessions` true. **Add account** in the demo then behaves
+exactly as it does now.
+
+A pull request that breaks the demo build, or changes what the demo shows
+without meaning to, is not done ([acceptance.md](acceptance.md)).
 
 ## Threats considered
 

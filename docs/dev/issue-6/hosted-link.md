@@ -61,8 +61,10 @@ updated, before PR-09 is accepted.
 - V3. That the in-page SDK really does accept a link token created with
   `hosted_link` (documented, see above), and whether `/link/token/get` then
   reports that in-page session's result. The first half is assumed by H1;
-  if it turns out false, see "If one token cannot serve both ways". The
-  second half is a bonus only.
+  if it turns out false, see "If one token cannot serve both ways". If the
+  second half is false, the page's own report is the only way an in-page
+  link is saved, which is why that report is made as sturdy as it is (H2,
+  "The page's own report").
 - V4. Whether there is a rate limit on `/link/token/get` near one call
   every 5 seconds. If there is, slow the poller to fit inside it; nothing
   else changes.
@@ -161,17 +163,22 @@ Rules:
 in the current mode's environment:
 
 - `/link/token/get` every 5 seconds for the first 3 minutes after the
-  session is created, then every 15 seconds, until Plaid reports the
-  session finished or `expires_at` plus one minute passes (one last check,
-  then `expired`).
+  session is created, then every 15 seconds.
 - A browser request to "check now" triggers an immediate check (at most one
   every 2 seconds per session).
-- An error from `/link/token/get` is not a failure of the session; it stays
-  `pending` and is tried again.
 - An attempt that ended in `exit` with no results: record the exit and stay
   `pending`. The page shows why (plain-language help for the code) and
   offers to try again or to open Plaid in a new tab.
-- Out of time with nothing linked: `expired`.
+- **How a session with no result ends.** Only a check that Plaid
+  *answered* can end it. The first answered check after `expires_at` plus
+  one minute that still shows no result makes it `expired`.
+- **A check that fails is not an answer.** An error from `/link/token/get`
+  (no network, a Plaid error) leaves the session `pending` and it is tried
+  again. If no check has been answered by 30 minutes after `expires_at`,
+  the session ends `failed` with code `OUTCOME_UNKNOWN` (wording below).
+  Nothing could still be saved by then, so nothing is held up any longer.
+- **A session that holds a result never becomes `expired` or
+  `OUTCOME_UNKNOWN`.** It is either saved or ends `LINK_NOT_SAVED` (below).
 - **Cancel never abandons a session.** "Cancel" in the page sets
   `cancel_requested` and stops the page waiting. The poller keeps watching
   until the session runs out; if the user finishes in the forgotten tab
@@ -198,31 +205,69 @@ one over (below):
    time: `failed` with code `LINK_NOT_SAVED` and this help: "Plaid created
    this connection, but the dashboard could not save it in time. It may
    count toward your Plaid limit. Link the bank again when you are ready."
-   In Production the app adds one to its own count (architecture D7).
 6. Any other error from the exchange: `failed`, with Plaid's code and its
    plain-language help.
+
+Two rules apply to all six steps:
+
+- Every write that takes a session out of `exchanging` (to `linked`, back
+  to `pending`, or to `failed`) is itself guarded:
+  `… WHERE id=? AND status='exchanging'`.
+- Whenever a session for real banks that had a result ends `failed`
+  (step 5 or step 6), the app adds one to its own Production count
+  (architecture D7): the user finished at Plaid, so the cautious reading is
+  that Plaid counted it.
 
 **The page's own report.** With the in-page way the SDK hands the page a
 public token. The page sends it to `…/complete`, which goes through the
 same six steps. Whichever arrives first, the poller or the page, does the
-work; the other finds the session already taken. Because the server keeps
-the token while saving is being retried, the page does not have to stay
-open. If Plaid does not report in-page sessions through `/link/token/get`
-(V3), the page's report is simply the one that arrives. The page retries
-its report three times a few seconds apart if the request itself fails, and
-holds the public token only in memory.
+work; the other finds the session already taken. Once the server has the
+token it keeps it while saving is being retried, so from then on the page
+does not have to stay open.
+
+If Plaid does not report in-page sessions through `/link/token/get` (V3),
+this report is the **only** way an in-page link reaches the server, so
+getting it there must survive ordinary trouble:
+
+- The page keeps trying for as long as it is open, with growing waits (2,
+  4, 8 seconds, then every 15), until the server answers. It does not give
+  up after a few tries.
+- Until the server has answered, the page keeps the public token and the
+  session id in `sessionStorage` as well as in memory, and looks there when
+  it loads. A reload, or being sent to the sign-in screen because the
+  session ran out (the page leaves on any `401`), then does not lose it.
+  The entry is removed as soon as the server answers. A public token is
+  useless without the Plaid secret and dies in 30 minutes; this is the one
+  thing the page may put in storage.
+- `…/complete` with a public token is accepted for a `new` session that is
+  `pending`, and also for one the poller has already ended as `expired` or
+  `OUTCOME_UNKNOWN`, until 30 minutes after `expires_at`. The guarded
+  update for this case is `… WHERE id=? AND status IN ('pending',
+  'expired', 'failed') AND result_connection_id IS NULL`, and a `failed`
+  session is taken only when its code is `OUTCOME_UNKNOWN`.
 
 **Starting up, and entering a mode.** The app may have been closed, or
 showing the other mode, while the user was at their bank. So whenever a
-database is opened for use (startup, switching mode, after a restore), the
-service looks at every session in it that is not final:
+database is opened for use (startup, switching mode), the service looks at
+every session in it that is not final. The first row that matches applies:
 
 | Found | Then |
 | --- | --- |
-| `exchanging` | The app stopped in the middle of saving. Back to `pending`, and checked at once. |
-| `pending`, not yet expired | Watched again as normal |
-| `pending`, expired less than six hours ago | One final check with `/link/token/get`. A result goes through "Saving a finished link"; no result means `expired`. |
-| `pending`, expired more than six hours ago | Plaid no longer has the answer. `failed` with code `OUTCOME_UNKNOWN`: "The dashboard was not running when this link ended. If you finished signing in at your bank, Plaid may have counted a connection; compare with the number on your Plaid homepage." The app's count is not changed. |
+| `exchanging` | A process stopped in the middle of saving. Back to `pending` with its token, then the rows below. (A reload waits for any exchange to finish before it swaps, architecture D5, so this can only be left by a process that stopped.) |
+| Holds a public token, and it is not yet 30 minutes after `expires_at` | The exchange is tried again as in step 4 |
+| Holds a public token, later than that | `failed` with `LINK_NOT_SAVED` (count goes up) |
+| No token, not yet 30 minutes after `expires_at` | Watched as normal, by the rules above |
+| No token, later than that, but `expires_at` less than six hours ago | One check with `/link/token/get`. A result goes through "Saving a finished link" (the token will normally be too old: `LINK_NOT_SAVED`). Answered with no result: `expired`. Not answered: `OUTCOME_UNKNOWN`. |
+| No token, `expires_at` more than six hours ago | Plaid no longer has the answer. `OUTCOME_UNKNOWN` without asking. |
+
+`OUTCOME_UNKNOWN` is a `failed` session with this help: "The dashboard
+could not find out how this link ended. If you finished signing in at your
+bank, Plaid may have counted a connection; compare with the number on your
+Plaid homepage." The app's count is not changed.
+
+A restore is different: sessions that arrive **inside a restored backup**
+are closed as `expired` before this look-over runs and are never checked
+with Plaid (PR-12). They were settled in the database that was replaced.
 
 **What a session in flight holds up.** While a `new` session for real banks
 is in flight, the runtime refuses, with code `LINK_IN_PROGRESS` and the
@@ -231,18 +276,25 @@ real-bank database or make its tokens unusable (architecture D5):
 
 - leaving `real` mode;
 - restoring a backup over the real-bank database;
-- removing the Production keys, or replacing them with keys for a different
-  Plaid account (a different client_id).
+- removing the Production secret, or replacing the keys with those of a
+  different Plaid account (a different client_id).
 
-Never held up: leaving practice mode; anything in Sandbox; saving a new
-secret for the same client_id (a rotated key), which is exactly what
-unblocks step 4 above when Plaid stops accepting the old one; `update`
-sessions of either kind.
+Never held up: leaving practice mode; anything in Sandbox, including
+removing the Sandbox secret; saving a new secret for the same client_id (a
+rotated key), which is exactly what unblocks step 4 above when Plaid stops
+accepting the old one; `update` sessions of either kind.
 
 The message names the time: "A bank link is still in progress. Finish it in
-the Plaid tab, or try again after 3:42 pm." That is at most 31 minutes
-after the session was made, and longer only while a finished link is still
-being saved.
+the Plaid tab, or try again after 3:42 pm." That is normally 31 minutes
+after the session was made at most, and never more than an hour (a
+30-minute session plus the 30 minutes in which a finished link can still
+be saved).
+
+A reload that *is* allowed still never cuts across link work: before it
+checks the rule above it stops new link sessions and new exchanges from
+starting, and waits for an exchange already under way to finish
+(architecture D5 step 3). Requests that arrive in that short window wait
+and are answered by the new generation.
 
 The clock and the timer are injected, so tests drive the poller by calling
 `tick()`. The poller's timers belong to the runtime generation that started
@@ -327,11 +379,16 @@ token. No token is exchanged, so no connection is created and no slot is
 used; the server simply never calls the exchange for an `update` session.
 
 Completion does not rely on what Plaid reports for update sessions (V2).
-Whenever an attempt ends for any reason, or the page says the in-page
-window closed, the server runs `syncConnection` with `forceLiabilities` and
-reports **that** result. If the bank still needs a login, the sync says so.
-Status becomes `repaired` when the sync succeeds; otherwise the session
-stays `pending` so the user can try again until it runs out.
+Each time an attempt ends for any reason, or the page says the in-page
+window closed, the server runs `syncConnection` with `forceLiabilities`
+**once** and reports that result. If the bank still needs a login, the sync
+says so. Status becomes `repaired` when the sync succeeds; otherwise the
+session stays `pending` so the user can try again until it runs out.
+
+"Once" matters: a session that stays `pending` after a failed attempt is
+polled every few seconds, and must not sync on every poll. Remember the
+finish time of the last attempt that was synced for (in memory is enough)
+and sync again only for a later one.
 
 ### H7. No redirect address in any default path
 
@@ -469,12 +526,21 @@ PR-08:
   answers that the token is no longer valid: `failed` with
   `LINK_NOT_SAVED`; the Production count goes up by one; no connection row
   is left half-made.
-- Another exchange error: `failed` with Plaid's code.
-- Startup and mode entry, one test per row of the table in H2: an
-  `exchanging` session is retried; an unexpired one is resumed; one that
-  expired an hour ago with a result waiting is linked; one that expired an
-  hour ago with no result is `expired`; one that expired seven hours ago is
-  `OUTCOME_UNKNOWN` and the count is unchanged.
+- Another exchange error: `failed` with Plaid's code, and the Production
+  count goes up by one.
+- Checks that fail: errors from `/link/token/get` past the expiry do not
+  make the session `expired`; an answered empty check does; unanswered
+  until 30 minutes after `expires_at` gives `OUTCOME_UNKNOWN` with the
+  count unchanged.
+- A late report: `complete` with a public token for a session already
+  `expired` or `OUTCOME_UNKNOWN` still links the bank inside the 30
+  minutes, exactly once, and is refused after them.
+- Startup and mode entry, one test per row of the table in H2.
+- A reload while an exchange is under way (a new secret for the same
+  client_id): the reload waits, the token is exchanged exactly once, and
+  the connection is stored. A session cannot be created between the
+  reload's check and its swap.
+- Update mode syncs once per ended attempt, not once per poll.
 - Update mode, both ways: no exchange call is ever made; the connection
   count is unchanged; status follows the sync result. A Reconnect session
   is not reused for "turn on interest rates".

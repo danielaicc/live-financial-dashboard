@@ -159,15 +159,18 @@ be split into two pull requests if each half passes on its own.
 - **Change:** `src/runtime.js`; `src/server.js` shrinks to starting it.
   Modes `real` and `sandbox`. Stable listeners that hand requests to the
   current app; the public and AI ports open and close with the settings;
-  the sync schedule follows; the sign-in session and display preferences
-  are carried across a database change, whether or not those tables exist
-  yet on either side; the sign-in rate limiter survives reloads. Every
+  the sync schedule follows; every unexpired sign-in session is moved
+  across a database change with its original `created_at`, and display
+  preferences are copied, whether or not those tables exist yet on either
+  side; the sign-in rate limiter survives reloads. Every
   timer belongs to a generation and is cancelled at the swap; follow-up
   syncs are armed again; every background promise has a `.catch`. The
   runtime is what hands optional route groups to `createApp` (D12).
 - **Accept when:** a test changes settings, calls `reload()`, and the very
   next request is answered from the other database with the same cookie
-  still signed in; a failing reload (unopenable database) leaves the old
+  still signed in, a second signed-in browser is still signed in too, and
+  a session signed out afterwards is not valid again after switching
+  back; a failing reload (unopenable database) leaves the old
   generation serving; a request in flight during a reload completes; a
   follow-up sync due after a reload runs against the new database and
   nothing touches the closed one; a rejected background sync does not stop
@@ -200,13 +203,21 @@ be split into two pull requests if each half passes on its own.
 - **Change:** the seven steps on Banks & sync; practice-mode banner; usage
   line; `docs/PLAID.md` rewritten; other guides, `.env.example`, the README
   agent prompt and `setup.sh` updated; new screenshots (made-up data only).
+- **Also the page's side of step-up** (architecture D9): when a request is
+  answered `403 REAUTH_REQUIRED`, ask for the password in a small prompt in
+  place, sign in, and retry that one request, keeping what was typed. This
+  is the first screen that can meet it (replacing or removing a key from
+  another device, which is every Docker and cloud user). PR-10 and PR-12
+  reuse it.
 - **Accept when:** starting with no keys and nothing in `.env`, a person can
   paste Sandbox keys, see the checklist pass, paste a Production secret,
   turn on real banks and reach the Plaid window, without a restart and
   without leaving the browser (walked through by hand against the fake, and
   again with real keys in the final acceptance); a wrong-environment secret
   shows the specific message; secret fields empty themselves after sending;
-  no text in the app tells a user to edit `.env` to link banks.
+  replacing a key from another device more than 15 minutes after signing
+  in asks for the password and then saves, without retyping the key; no
+  text in the app tells a user to edit `.env` to link banks.
 
 ## PR-08 · Link sessions and Hosted Link on the server
 
@@ -218,8 +229,16 @@ be split into two pull requests if each half passes on its own.
 - **Change:** the `link_sessions` migration, `src/services/linkSessions.js`
   (poller, saving a finished link with retries, the check at startup and on
   entering a mode), the session routes as an optional group, the client
-  methods, the fake, `connections.pending`, and the `LINK_IN_PROGRESS`
-  guard in `runtime.reload()`.
+  methods, the fake, `connections.pending`, and in `runtime.reload()` the
+  three link steps of architecture D5 step 3 (stop link work, wait for an
+  exchange under way, then the `LINK_IN_PROGRESS` check).
+- **A check command for the maintainer:** `npm run plaid:linkcheck`. With
+  Sandbox keys in `.env` it creates a hosted link token (also once with an
+  `http://localhost` completion address, and once in update mode if a
+  Sandbox connection exists), prints the address to open, polls
+  `/link/token/get` and prints the *shape* of each answer with every token
+  masked. It gives the answers to V1, V2 and V4 and the tokens-free
+  evidence for V3 and V5, which are finished by hand in a browser.
 - **Leave alone:** `/api/link/token`, `/api/link/exchange`,
   `/api/link/repaired`, their tests, and `public/app.js`. The page moves in
   PR-09.
@@ -241,6 +260,12 @@ be split into two pull requests if each half passes on its own.
   "Advanced" section (how Plaid opens, and the redirect address with the
   exact value to register); `docs/PLAID.md` and `docs/HOSTING.md` phone
   sections rewritten (no redirect address needed).
+- **The page's report of an in-page link is sturdy** (hosted-link H2):
+  it keeps trying while the page is open and survives a reload or a forced
+  sign-in through `sessionStorage`.
+- **The live demo:** `demo/browser/entry.js` gains its own tiny route
+  group for `POST /api/link/sessions` so **Add account** there shows the
+  same "turned off in this demo" message as today (architecture D12).
 - **Removes the three old link routes** and rewrites their tests in
   `test/app.test.js` against the session routes. This is the one place in
   the plan where existing tests are rewritten; every behaviour they
@@ -254,39 +279,47 @@ be split into two pull requests if each half passes on its own.
 - **Accept when:** the PR-09 tests in the Hosted Link spec pass; the hand
   script "Link from anywhere" in [acceptance.md](acceptance.md) passes on
   a desktop browser with pop-ups allowed, with pop-ups blocked, and on a
-  phone.
+  phone; in the built demo, **Add account** shows the same message as
+  before.
 
 ## PR-10 · A password you set and change in the app
 
-- **Gate:** Architect · **Size:** M · **Depends on:** PR-05
+- **Gate:** Architect · **Size:** M · **Depends on:** PR-05, PR-07 (the
+  password prompt it reuses)
 - **Spec:** [architecture.md](architecture.md) D8, D9
 - **Change:** `src/settings/password.js` (scrypt with the memory cap
   raised, D8); `verifyPassword` used by `src/webAuth.js` and
   `src/mcp/auth.js`; routes to create and change, using the step-up helper
   from PR-04; the screen under Banks & sync (or a new Settings area);
-  `password.changedAt` deciding which sessions and AI-app tokens are still
-  valid; sign-in switching on without a restart; the page handling
-  `403 REAUTH_REQUIRED` by asking for the password in place, without
-  losing what was typed; `docs/HOSTING.md` "Changing or resetting the
-  password" rewritten.
+  `password.changedAt` (whole Unix seconds, compared as numbers) deciding
+  which sessions and AI-app tokens are still valid, with the older rows
+  also deleted; sign-in switching on without a restart; PR-07's password
+  prompt reused for `403 REAUTH_REQUIRED`; `docs/HOSTING.md` "Changing or
+  resetting the password" rewritten.
 - **Also:** everything that refuses to start without `APP_PASSWORD` today
   (`HOST` beyond this computer, `WEB_PUBLIC_URL`, `MCP_ENABLED`) accepts a
-  password set in the app. `npm run mcp:setup` stops writing a new
-  `APP_PASSWORD` when one is set in the app, and no longer needs a `.env`
-  to exist.
+  password set in the app. `npm run mcp:setup` asks `loadConfig` whether a
+  password exists, stops writing a new `APP_PASSWORD` when one is set in
+  the app, and no longer needs a `.env` to exist. The screen says that a
+  fixed AI token in `.env` (`MCP_API_TOKEN`) is not changed by a new
+  password, and where to change it.
 - **Accept when:** create is refused from a remote request and allowed
   locally; remote change needs the current password and a recent sign-in;
   local change does not; wrong current passwords count against the sign-in
   limit; after a change, every other browser is signed out and AI apps
-  must be approved again, in both database files and after restoring an
-  older backup; with `APP_PASSWORD` in the environment the form is replaced
+  approved through sign-in must be approved again, in both database files
+  and when an older database file is put in place (the test swaps the
+  file by hand; PR-12 repeats it through a real restore), in a time zone
+  other than UTC as well; with `APP_PASSWORD` in the environment the form
+  is replaced
   by where-to-change-it text and sessions behave as today; no plain
   password is ever written to disk by the app; AI-app approval works with a
   hashed password.
 
 ## PR-11 · Diagnostics page and a support bundle that is safe to share
 
-- **Gate:** Architect (redaction only) · **Size:** M · **Depends on:** PR-04
+- **Gate:** Architect (redaction only) · **Size:** M · **Depends on:** PR-05
+  (the mode it reports, and the runtime that hands in its routes)
 - **Change:** `GET /api/diagnostics` and a page showing: version; how it is
   run (Node, Docker, which cloud host); the kind of place the database is
   in (not the path); mode; where each settings group comes from; whether
@@ -304,8 +337,9 @@ be split into two pull requests if each half passes on its own.
 
 ## PR-12 · Download a backup, and restore one without losing banks
 
-- **Gate:** Architect · **Size:** L · **Depends on:** PR-06 (manual
-  backups, the connection count), PR-08 (link sessions)
+- **Gate:** Architect · **Size:** L · **Depends on:** PR-07 (the password
+  prompt it reuses; with it PR-06's manual backups and connection count),
+  PR-08 (link sessions)
 - **Spec:** [architecture.md](architecture.md) D1, D5, D7, D9, D11
 - **Change:** download as a passphrase-encrypted file (scrypt, AES-256-GCM;
   an unencrypted download only behind an explicit warning that the file
@@ -317,9 +351,12 @@ be split into two pull requests if each half passes on its own.
   List and restore the automatic copies in `data/backups/` too.
 - **Link sessions:** a restore is refused with `LINK_IN_PROGRESS` while a
   new real-bank link is in flight (D5 step 3). Unfinished link sessions
-  found inside the backup are closed as `expired` without asking Plaid:
-  they were settled in the database being replaced, and its connections
-  are kept by the rule above.
+  found inside the backup are closed as `expired` without asking Plaid,
+  before the usual look-over runs: they were settled in the database being
+  replaced, and its connections are kept by the rule above.
+- **Who is signed in comes from now, not from the backup:** sign-in
+  sessions and AI-app approvals are taken from the database being
+  replaced; the ones inside the backup are discarded (D5).
 - **Guides:** rewrite "Backups" in `docs/HOSTING.md` (and the matching
   part of `docs/CLOUD.md`): recommend the in-app encrypted download; say
   plainly that a raw copy of the data folder or a host's disk snapshot
@@ -330,7 +367,9 @@ be split into two pull requests if each half passes on its own.
   passphrase and a damaged file fail cleanly with the current data
   untouched; download and restore from a remote session need a recent
   sign-in (`403 REAUTH_REQUIRED`); a restore during a link in flight is
-  refused; the downloaded file contains no Plaid secret and no password
+  refused; a browser or AI app that was signed out after the backup was
+  made is still signed out after restoring it, and one signed in now stays
+  signed in; the downloaded file contains no Plaid secret and no password
   hash.
 
 ## PR-13 · First-run welcome, sample data, and help finding bank files
@@ -356,7 +395,7 @@ be split into two pull requests if each half passes on its own.
 
 ## PR-14 · Cloud hosts: password at deploy, checks after deploy
 
-- **Gate:** Standard · **Size:** M · **Depends on:** PR-11, PR-13
+- **Gate:** Standard · **Size:** M · **Depends on:** PR-09, PR-11, PR-13
 - **Change:** `render.yaml`: ask the user for `APP_PASSWORD` at deploy
   (`sync: false`) instead of generating one; set `PLAID_ENV=sandbox`
   explicitly; drop the Plaid key prompts in favour of the wizard. Use the
@@ -454,6 +493,6 @@ be split into two pull requests if each half passes on its own.
 | Id | Action |
 | --- | --- |
 | M-1 | Set the repository's homepage to the live demo address (repository settings; the first checkbox of workstream 1). |
-| M-2 | Provide Plaid Sandbox keys, and later Trial Production keys, through `.env` on a test machine for the live checks in [acceptance.md](acceptance.md). Never in a chat, an issue or a pull request. |
+| M-2 | Hold the Plaid Sandbox keys, and later Trial Production keys, and run the live checks in [acceptance.md](acceptance.md) with them on a test machine: typed into the wizard for the hand scripts (which start with no keys anywhere), and in `.env` only where a script says so and for `npm run plaid:linkcheck`. Never in a chat, an issue or a pull request. |
 | M-3 | Run the usability test with one person who has never used GitHub; record how long it took and where they stopped. |
 | M-4 | Decide the version number for each release (see the suggested points in [README.md](README.md#releases)). |

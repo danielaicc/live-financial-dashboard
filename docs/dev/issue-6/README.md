@@ -58,11 +58,11 @@ wizard and Hosted Link. P1 follows.
 | PR-07 | Plaid setup wizard on screen, and the Plaid guide | Architect | L | 06 | P0 |
 | PR-08 | Link sessions and Hosted Link on the server | Architect | L | 00, 06 | P0 |
 | PR-09 | Choosing how Plaid opens, and falling back | Architect | M | 07, 08 | P0 |
-| PR-10 | A password you set and change in the app | Architect | M | 05 | P1 |
-| PR-11 | Diagnostics page and a safe support bundle | Architect (redaction) | M | 04 | P1 |
-| PR-12 | Download a backup, restore without losing banks | Architect | L | 06, 08 | P1 |
+| PR-10 | A password you set and change in the app | Architect | M | 05, 07 | P1 |
+| PR-11 | Diagnostics page and a safe support bundle | Architect (redaction) | M | 05 | P1 |
+| PR-12 | Download a backup, restore without losing banks | Architect | L | 07, 08 | P1 |
 | PR-13 | First-run welcome, sample data, bank-file help | Standard | L | 07, 10 | P1 |
-| PR-14 | Cloud hosts: password at deploy, checks after | Standard | M | 11, 13 | P1 |
+| PR-14 | Cloud hosts: password at deploy, checks after | Standard | M | 09, 11, 13 | P1 |
 | PR-15 | Pictures: first run on Windows and macOS, short tour | Standard | M | 03, 07 | P1 |
 | PR-16 | Phone access guided in the app (Tailscale) | Architect (review) | M | 05, 09, 10 | P1 |
 | PR-17 | Restart, stop and update from inside the app | Architect (review) | L | 02, 12 | P1 |
@@ -81,7 +81,7 @@ request can start once everything in its "Needs" column is merged.
 | --- | --- |
 | A. Front door | PR-01, PR-02, PR-03, then PR-15 once PR-07 is in |
 | B. Plaid (the critical path) | PR-00, PR-04, PR-05, PR-06, then PR-07 and PR-08 side by side, then PR-09 |
-| C. Upkeep (P1) | PR-11, PR-10, PR-12, PR-13, PR-14, then PR-16, PR-17, PR-18 |
+| C. Upkeep (P1) | PR-11 (from PR-05 on), then after PR-07: PR-10, PR-12, PR-13, PR-14, then PR-16, PR-17, PR-18 |
 
 Start with PR-00, PR-01, PR-02 and PR-04: none depends on anything. PR-07
 (screens) and PR-08 (link sessions) can run side by side once PR-06 is
@@ -90,7 +90,8 @@ moves the page to link sessions and removes the three old link routes.
 
 Before PR-09 can be accepted, five questions about Plaid's behaviour (V1 to
 V5 in [acceptance.md](acceptance.md)) have to be answered with real Sandbox
-keys, which only the maintainer holds (M-2).
+keys, which only the maintainer holds (M-2). PR-08 includes a small
+command that does most of the asking.
 
 ### Releases
 
