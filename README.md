@@ -151,6 +151,7 @@ company's servers, so pick this only if you are comfortable with that.
 | [docs/IMPORT.md](docs/IMPORT.md) | Bank files: where to download them, which banks are recognized, how duplicates are avoided |
 | [docs/HOSTING.md](docs/HOSTING.md) | Every way to run it: your computer, Docker, a home server, a cloud server, and opening it from your phone with Tailscale, Cloudflare Tunnel or a reverse proxy |
 | [docs/CLOUD.md](docs/CLOUD.md) | Running it on a cloud host instead: one-click Render, Railway, Fly.io, and what any host needs |
+| [docs/UPDATING.md](docs/UPDATING.md) | Getting new versions: the update notice, `./update.sh`, automatic backups, going back |
 | [docs/DASHBOARD.md](docs/DASHBOARD.md) | What each page shows and how the numbers are worked out |
 | [docs/MCP.md](docs/MCP.md) | Connecting Claude, ChatGPT and other AI apps |
 | [docs/DATA_MODEL.md](docs/DATA_MODEL.md) | How the data is stored (for developers) |
@@ -168,6 +169,10 @@ company's servers, so pick this only if you are comfortable with that.
 - The AI (MCP) server is off until you turn it on, is read-only, and each AI
   app must be approved with your password.
 - Sandbox test data and real data are kept in separate database files.
+- Besides your bank connections through Plaid, the app makes one outside
+  request: once a day it asks GitHub for this project's newest release
+  number, so it can tell you about updates. Nothing about you is sent, and
+  `UPDATE_CHECK=false` in `.env` turns it off.
 - This is a personal tool for one person or household. It is not a bank, not
   financial advice, and comes with no warranty.
 
@@ -183,7 +188,8 @@ company's servers, so pick this only if you are comfortable with that.
 | `npm run mcp:setup` | Turn on AI app access |
 | `npm run mcp:revoke` | List AI apps with access (`-- --all` signs them out) |
 | `npm run service:install` | macOS: keep the app running in the background |
-| `docker compose up -d --build` | Start, or update after `git pull`, with Docker |
+| `docker compose up -d --build` | Start with Docker |
+| `./update.sh` | Update to the newest release (the dashboard tells you when there is one) |
 
 ## For developers
 

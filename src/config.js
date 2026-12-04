@@ -75,6 +75,10 @@ export function loadConfig(env = process.env, { loadDotenv = true } = {}) {
       countryCodes: list(env.PLAID_COUNTRY_CODES || 'US').map((c) => c.toUpperCase()),
       language: (env.PLAID_LANGUAGE || 'en').trim(),
     },
+    // Set when a known cloud host runs the app (docs/CLOUD.md); updating differs there.
+    cloudHost: env.RENDER ? 'Render' : env.RAILWAY_PUBLIC_DOMAIN || env.RAILWAY_ENVIRONMENT ? 'Railway' : env.FLY_APP_NAME ? 'Fly.io' : null,
+    // Look for a newer release once a day (UPDATE_CHECK=false turns it off).
+    updateCheck: !/^(0|false|no|off)$/i.test((env.UPDATE_CHECK || '').trim()),
     port: Number(env.PORT || 3000),
     host,
     allowedHosts: [

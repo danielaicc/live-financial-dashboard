@@ -85,5 +85,8 @@ test('demo build produces a page that loads the demo before the app', () => {
   const html = fs.readFileSync(path.join(out, 'index.html'), 'utf8');
   assert.ok(html.indexOf('src="demo.js"') < html.indexOf('src="app.js"'));
   assert.doesNotMatch(html, /(src|href)="\/[^/]/);
+  // The link preview needs full addresses and its picture.
+  assert.match(html, /<meta property="og:image" content="https:\/\/[^"]+\/share\.png">/);
+  assert.ok(fs.existsSync(path.join(out, 'share.png')));
   fs.rmSync(out, { recursive: true, force: true });
 });

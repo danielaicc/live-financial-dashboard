@@ -109,6 +109,9 @@ Anything that runs a Dockerfile with a saved disk works. Give it:
 
 - **Use a strong password.** The sign-in page is on the public internet.
   Wrong password tries are limited.
+- **Updates:** the dashboard shows a note when a new version is out
+  ([UPDATING.md](UPDATING.md)); install it with the host's steps above. A
+  backup of the database is saved on the disk first.
 - **Backups are yours to arrange.** Render, Railway and Fly can take
   snapshots of the disk; turn that on in their dashboard.
 - **AI apps (MCP):** the AI link uses a second port, which one-address hosts

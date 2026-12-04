@@ -1699,6 +1699,26 @@ fetch('/api/session').then((r) => r.json()).then(({ remote }) => {
   }
 }).catch(() => {});
 
+// Show the installed version, and say so when a newer release is out.
+fetch('/api/version').then((r) => r.json()).then((v) => {
+  if (!v.current) return;
+  $('version-line').textContent = v.updateAvailable
+    ? `Version ${v.current} installed.`
+    : `Version ${v.current}${v.checking ? '. You will see a note here when a newer one is out.' : ''}`;
+  if (!v.updateAvailable) return;
+  $('update-pill').hidden = false;
+  const note = $('update-note');
+  note.replaceChildren(
+    h('strong', { text: `Version ${v.latest} is available. ` }),
+    ...(v.cloudHost
+      ? [`To update, redeploy the app from your ${v.cloudHost} dashboard (see docs/CLOUD.md). `]
+      : ['To update, open a terminal in the app\'s folder and run ', h('code', { text: './update.sh' }), '. ']),
+    'Your data and settings are kept, and a backup is saved first. ',
+    h('a', { href: v.url, target: '_blank', rel: 'noopener', text: 'See what\'s new' }),
+  );
+  note.hidden = false;
+}).catch(() => {});
+
 window.addEventListener('hashchange', () => route());
 let resizeTimer;
 let lastWidth = window.innerWidth;

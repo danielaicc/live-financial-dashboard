@@ -69,7 +69,30 @@ const tags = '<script src="sql-wasm.js"></script>\n  <script src="demo.js"></scr
 const at = html.search(/<script\b[^>]*\bsrc="(?!https?:)[^"]*"/);
 if (at === -1) throw new Error('Could not find a local <script> tag in public/index.html.');
 html = html.slice(0, at) + tags + html.slice(at);
-fs.writeFileSync(indexPath, html.replace(/<title>([^<]*)<\/title>/, '<title>$1 (demo)</title>'));
+
+// Link preview (the card shown when the demo address is shared). These need
+// full addresses; set DEMO_URL when publishing somewhere else.
+const siteUrl = (process.env.DEMO_URL || 'https://danielaicc.github.io/live-financial-dashboard/').replace(/\/*$/, '/');
+const title = 'Live Financial Dashboard: try the demo';
+const description = 'Click around a self-hosted personal finance dashboard filled with made-up data. Free and open source; your own copy runs on your machine.';
+if (fs.existsSync(path.join(here, 'share.png'))) fs.copyFileSync(path.join(here, 'share.png'), path.join(out, 'share.png'));
+else console.warn('demo/share.png is missing; run npm run screenshots to make it.');
+const meta = [
+  `<title>${title}</title>`,
+  `<meta name="description" content="${description}">`,
+  `<meta property="og:type" content="website">`,
+  `<meta property="og:title" content="${title}">`,
+  `<meta property="og:description" content="${description}">`,
+  `<meta property="og:url" content="${siteUrl}">`,
+  `<meta property="og:image" content="${siteUrl}share.png">`,
+  `<meta property="og:image:width" content="1200">`,
+  `<meta property="og:image:height" content="630">`,
+  `<meta property="og:image:alt" content="The dashboard's overview screen with made-up data">`,
+  `<meta name="twitter:card" content="summary_large_image">`,
+  `<meta name="twitter:image" content="${siteUrl}share.png">`,
+].join('\n  ');
+if (!/<title>[^<]*<\/title>/.test(html)) throw new Error('Could not find <title> in public/index.html.');
+fs.writeFileSync(indexPath, html.replace(/<title>[^<]*<\/title>/, meta));
 for (const f of fs.readdirSync(out).filter((n) => n.endsWith('.css'))) {
   fs.writeFileSync(path.join(out, f), rel(fs.readFileSync(path.join(out, f), 'utf8')));
 }

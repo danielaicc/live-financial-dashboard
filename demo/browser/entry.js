@@ -76,15 +76,24 @@ document.addEventListener(
   true
 );
 
+const REPO_URL = 'https://github.com/danielaicc/live-financial-dashboard';
+const GITHUB_MARK =
+  '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>';
+
 function showBanner() {
   const bar = document.createElement('div');
-  bar.id = "demo-banner";
+  bar.id = 'demo-banner';
   bar.setAttribute('role', 'note');
-  bar.style.cssText =
-    'background:#1e293b;color:#f8fafc;font:14px/1.4 system-ui,sans-serif;padding:8px 16px;text-align:center';
-  bar.innerHTML =
-    'Live demo with made-up data. Try anything: nothing is saved, and reloading the page starts over. ' +
-    '<a href="https://github.com/danielaicc/live-financial-dashboard" style="color:#5eead4;font-weight:600">Get your own copy</a>';
+  bar.innerHTML = `<style>
+    #demo-banner { display: flex; align-items: center; gap: 12px; background: #1e293b; color: #f8fafc; font: 14px/1.4 system-ui, sans-serif; padding: 6px 16px; }
+    #demo-banner .demo-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    #demo-banner .demo-more { opacity: .8; }
+    #demo-banner a { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #f8fafc; color: #0f172a; font-weight: 600; text-decoration: none; white-space: nowrap; }
+    #demo-banner a:hover { background: #5eead4; }
+    @media (max-width: 700px) { #demo-banner .demo-more { display: none; } }
+  </style>
+  <span class="demo-text"><b>Live demo</b> with made-up data.<span class="demo-more"> Try anything: nothing is saved, and reloading the page starts over.</span></span>
+  <a href="${REPO_URL}" target="_blank" rel="noopener">${GITHUB_MARK}Get it on GitHub</a>`;
   document.body.prepend(bar);
 }
 if (document.body) showBanner();

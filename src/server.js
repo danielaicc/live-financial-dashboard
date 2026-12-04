@@ -4,6 +4,7 @@ import { createPlaidClient } from './plaid/client.js';
 import { createApp } from './app.js';
 import { createMcpHttpApp } from './mcp/http.js';
 import { createWebLogin } from './webAuth.js';
+import { createUpdateChecker, readPackageInfo } from './updates.js';
 
 const config = loadConfig();
 const db = openDatabase(config.databasePath);
@@ -31,8 +32,12 @@ const webLogin = config.web.enabled || config.web.loginOnMainPort
     })
   : undefined;
 
+const pkg = readPackageInfo();
+const updates = createUpdateChecker({ currentVersion: pkg.version, repo: pkg.repo, enabled: config.updateCheck, cloudHost: config.cloudHost });
+
 const app = createApp({
   db,
+  updates,
   plaid,
   webLogin,
   connectionLimit: config.plaid.connectionLimit,
@@ -50,7 +55,7 @@ app.listen(config.port, config.host, () => {
   const banner = !config.plaid.enabled
     ? 'off (bank files only; add Plaid keys to .env to link banks, see docs/PLAID.md)'
     : config.plaid.env === 'sandbox' ? 'SANDBOX (test data only)' : 'PRODUCTION (real accounts)';
-  console.log(`Personal Finance Dashboard running at http://localhost:${config.port}`);
+  console.log(`Personal Finance Dashboard ${pkg.version} running at http://localhost:${config.port}`);
   console.log(`Plaid: ${banner}`);
   if (config.web.loginOnMainPort) console.log('Sign-in: password required (APP_PASSWORD in .env).');
   console.log(`Database: ${config.databasePath}`);
