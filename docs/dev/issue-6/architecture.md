@@ -327,7 +327,9 @@ diagnostics output or the support bundle.
 - From "Before PR-06" on, the signed-in call must also succeed: each route
   gets a valid body and the test names the status it expects, and a second
   pass uses a Plaid stand-in that answers successfully with markers for
-  everything that must stay on the server. Log capture covers direct
+  everything that must stay on the server. The public token the test
+  sends in is a marker as well, so an answer that echoes it, or a line
+  that logs it or the request body, fails. Log capture covers direct
   writes to the process's output, not only `console`.
 
 ### D7. No Production access token is ever dropped silently

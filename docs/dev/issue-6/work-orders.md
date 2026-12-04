@@ -162,6 +162,13 @@ be split into two pull requests if each half passes on its own.
       taken over, and a lock that cannot be read (an empty file after a
       full disk or a power cut) counts as left over once the file itself
       is a few seconds old.
+    - "Its holder is still running" is not proof that a lock is in use.
+      After a crash and a restart of the computer, the same process number
+      is handed to some other program. A lock older than any start can
+      take (about 15 minutes) is left over, whoever holds its number now.
+      Younger than that with a live holder, the start waits. Measured on
+      PR-02 with the age limit removed: a two-day-old lock naming a live,
+      unrelated program blocked every start.
     - Taking over is not "delete, then try again", and renaming the old
       lock away is not enough by itself: measured on PR-02, a second
       starter's rename took the first starter's new lock in one of three
@@ -325,7 +332,9 @@ be split into two pull requests if each half passes on its own.
 - **Change** (tests only, `test/canary.js` and its test):
   - A second pass with a Plaid stand-in that answers successfully. Every
     value Plaid hands back that must stay on the server is a marker: the
-    link token, the hosted address, the access token, the item id.
+    link token, the hosted address, the access token, the item id. The
+    public token the test sends in is a marker too: it must not come back
+    in an answer or reach the log (acceptance I2).
   - Each route gets a valid body and real ids, and the test names the
     status it expects for the signed-in call. A route that cannot be made
     to succeed in the test is listed with the reason.
@@ -334,8 +343,9 @@ be split into two pull requests if each half passes on its own.
 - **Accept when:** each of these, tried by hand on a copy, fails the
   suite: the access token added to the exchange answer; access tokens
   added to the answer that lists accounts; the link token written to the
-  log; a raw Plaid error written with `process.stderr.write`. No change
-  under `src/`.
+  log; a raw Plaid error written with `process.stderr.write`; the public
+  token, or the request body that carries it, written to the log. No
+  change under `src/`.
 
 ## PR-06 · Plaid setup on the server
 
