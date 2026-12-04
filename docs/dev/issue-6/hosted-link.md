@@ -57,6 +57,10 @@ updated, before PR-09 is accepted.
 
 - V1. Whether Plaid accepts an `http://localhost…` value for
   `completion_redirect_uri`. The design does not depend on it.
+  **First half answered in Sandbox on 2026-12-04: yes.**
+  `/link/token/create` accepted
+  `http://localhost:3000/link-done.html` and returned a hosted address.
+  Still to see: that the browser really lands there when a session ends.
 - V2. What `/link/token/get` returns for a finished **update mode** hosted
   session. The design does not depend on it either (see H6).
 - V3. That the in-page SDK really does accept a link token created with
@@ -69,9 +73,8 @@ updated, before PR-09 is accepted.
 - V4. Whether there is a rate limit on `/link/token/get` near one call
   every 5 seconds. **Answered from Plaid's documentation on 2026-12-04:**
   the limit is 30,000 requests a minute by default, so the poller is
-  nowhere near it and nothing changes. Sandbox is not listed separately;
-  the check command reports any "too many requests" answer it meets, as a
-  confirmation.
+  nowhere near it and nothing changes. **Confirmed in Sandbox on
+  2026-12-04:** 15 calls one second apart, all answered, none refused.
 - V5. Whether a hosted address can be used to link **again** after it has
   already ended in success (the user going back to the Plaid tab before
   the 30 minutes are up). The design assumes it cannot. If it can, a
@@ -80,6 +83,14 @@ updated, before PR-09 is accepted.
   minute, store any further result as its own connection, and count the
   session toward the limit until it expires. Record the finding here
   before changing the code.
+
+**Seen in Sandbox on 2026-12-04** (with the checks above):
+
+- The hosted address is on `secure.plaid.com`, path `/hl/<id>`, and a
+  token made with `url_lifetime_seconds: 1800` expires in 30 minutes.
+- Before anyone opens the address, `/link/token/get` has **no
+  `link_sessions` key at all** (not an empty list). `getLinkSession` must
+  treat a missing key and an empty list the same way: not started.
 
 ## Decisions
 
