@@ -127,12 +127,38 @@ optional group the runtime hands to the app (architecture D12);
 | `POST /api/setup/plaid/keys` | `{ clientId?, secret, expect }` with `expect` `"sandbox"` or `"production"` | Checks, and only if valid saves and reloads. `clientId` may be omitted for `production` when one is already saved. |
 | `POST /api/setup/plaid/self-test` | | Runs the Sandbox self-test again |
 | `POST /api/setup/plaid/plan` | `{ plan }` `"trial"` or `"paid"` | Saves the plan. The limit follows from it (architecture D1). |
-| `POST /api/setup/plaid/go-live` | `{ plan, backup: "made" or "skipped", understoodLifetimeLimit }` | Sets `liveSince`, reloads. Refused unless a verified Production secret is saved, and, for Trial, `understoodLifetimeLimit` is `true`. |
+| `POST /api/setup/plaid/go-live` | `{ plan, backup: "made" or "skipped", understoodLifetimeLimit }` | Sets `liveSince`, switches to `real` mode, reloads. Refused unless a verified Production secret is saved, and, for Trial, `understoodLifetimeLimit` is `true`. |
 | `POST /api/setup/plaid/mode` | `{ mode }` `"real"` or `"sandbox"` | Switches mode and reloads |
 | `POST /api/setup/plaid/remove` | `{ which, confirm }` with `which` `"sandbox"`, `"production"` or `"all"` | Removes saved keys (`"all"` removes the client_id too). Needs a recent sign-in from another device (`403 REAUTH_REQUIRED`, D9). Never touches connections. Removing the Production secret also clears `liveSince`. |
 | `POST /api/setup/plaid/advanced` | `{ linkMode?, redirectUri? }` | Saves how Plaid opens (`auto`, `hosted`, `embedded`) and the redirect address (`null` clears it; must be https with no query string). Each is refused when the environment sets it (D2). The screen for it is in PR-09. |
-| `POST /api/backups` | | Saves a local copy with `backupDatabase` (`src/db/index.js:40`) and returns its file name and time. No download here; that is PR-12. |
+| `POST /api/backups` | | Saves a local copy with `backupDatabase` (`src/db/index.js:40`) and returns its file name and time. Always a copy of the real-data file, whatever the mode. No download here; that is PR-12. |
 | `GET /api/plaid/help/:code` | | Returns the plain-language entry for a Plaid error code |
+
+**Saving (every route above that changes a setting).** From the PR-06
+review:
+
+- One save-and-reload at a time, for the whole app. A second save waits
+  for the first to finish or fail. A change that was answered `ok` is still
+  there afterwards; otherwise it was answered as failed.
+- When the reload fails, the earlier settings come back through the
+  store's own write (temporary file, then rename; architecture D1), and
+  only what this request changed is undone. A connection count raised in
+  the meantime is not lowered. If the roll-back itself fails, the answer
+  does not say the settings were restored.
+- Whether a request needs a recent sign-in (D9) is decided at the moment
+  of saving, inside that queue, not before the Plaid check. Two requests
+  sent together must not get past a check either would fail alone.
+- Every answer of these routes carries `Cache-Control: no-store`,
+  including the ones a guard gives first (`401`, `403`, `415`, a malformed
+  body's `400`).
+- The setup code is handed the Plaid group of the settings and nothing
+  else. The password record never comes within its reach.
+
+Codes the page must know, beyond the key-check outcomes below:
+`INVALID_INPUT`, `SELF_TEST_FAILED`, `SANDBOX_KEYS_REQUIRED`,
+`PRODUCTION_SECRET_REQUIRED`, `LIFETIME_LIMIT_ACK_REQUIRED`,
+`MANAGED_BY_ENVIRONMENT`, `DATABASE_PATH_FIXED`, `RELOAD_FAILED`,
+`REAUTH_REQUIRED`.
 
 `SetupStatus`:
 
@@ -193,7 +219,11 @@ and the rest) and gains `mode` and `capabilities` (architecture D12).
 `backupDatabase` keeps the newest five copies and deletes the rest. A
 backup the user asked for before turning on real banks must not be pushed
 out by five routine ones, so manual copies get their own name pattern and
-their own newest-five rule.
+their own newest-five rule. The copy is of the real-data file even in
+practice mode (it is made before real banks are turned on, and that is the
+file worth keeping). It holds access tokens: it is private (mode 600) from
+its first byte, in a folder only the user can open (700, tightened if it
+already exists), and the name in the answer is a file that exists.
 
 ### Checking keys
 
@@ -216,7 +246,7 @@ the two values look swapped, say so as a hint.
 | `INVALID_API_KEYS` | Not accepted there either | `KEYS_NOT_RECOGNISED` | No |
 | `UNAUTHORIZED_ENVIRONMENT` (Production) | | `PRODUCTION_NOT_APPROVED_YET` (link to the Trial application) | No |
 | Could not reach Plaid | | `PLAID_UNREACHABLE` | No |
-| Rate limited | | `TRY_AGAIN_LATER` | No |
+| Rate limited: Plaid's error *type* is `RATE_LIMIT_EXCEEDED` (the code varies, for example `RATE_LIMIT`) | | `TRY_AGAIN_LATER` | No |
 | Anything else | | `PLAID_ERROR`, showing Plaid's code and `request_id` | No |
 
 Notes:
@@ -236,10 +266,10 @@ Notes:
 - **A different client_id is a different Plaid account, so nothing from
   the old one is kept as if it still applied.** There is one client_id for
   both secrets. Saving a different one clears the *other* environment's
-  secret, its `verifiedAt` and its `products`; when that is the Production
-  secret, `liveSince` is cleared too, so real banks are off until the new
-  account's Production secret is saved and step 7 is done again. The
-  response says what was cleared.
+  secret, its `verifiedAt` and its `products`, and always clears
+  `liveSince` and `plan`: also when the new client_id arrives together
+  with its own Production secret. Real banks are off until step 7 is done
+  again for the new account. The response says what was cleared.
 - Writing over a secret that is already saved, changing the client_id, or
   removing a key needs a recent sign-in from another device
   (`403 REAUTH_REQUIRED`, D9). Filling an empty slot does not, so the
@@ -295,8 +325,14 @@ nothing is written to any database:
 3. `/accounts/get`: count the accounts.
 4. `/item/remove`: always attempted, even if step 3 failed.
 
-Whole test limited to 30 seconds. Each step becomes one line of the
-checklist. Success sets `plaid.verifiedAt.sandbox`.
+Whole test limited to 30 seconds, clean-up included: the answer always
+arrives within the limit, whatever Plaid does. Every Plaid request that
+setup makes (the key checks too) has its own time limit, so none can hang.
+A test item that gets created is removed, also when it is created after
+the limit has passed. At most 6 self-tests per 10 minutes for the whole
+app, counted apart from key checks; beyond that, `429` with the wait time.
+Each step becomes one line of the checklist. Success sets
+`plaid.verifiedAt.sandbox`.
 
 There is no equivalent for Production; the key check is the proof there.
 
@@ -374,6 +410,14 @@ PR-06:
   the plain row count, and keep their present answers.
 - If Plaid itself answers `TRIAL_CONNECTION_LIMIT`, raise the high-water
   count to the limit so the app stops offering new links.
+- An install upgraded from a version without the count starts with the
+  number of Production rows it already has, so deleting an old row does
+  not lower `used`.
+- Once a connection's row is stored, the answer is success. A count that
+  cannot be written (a damaged `settings.json`) is logged by error type
+  and never turns a stored link into an error: the person would link the
+  same bank again and use a second slot. Reading `used` falls back to the
+  row count the same way, and never opens a database per request.
 
 PR-08 and PR-09 (the Hosted Link spec has the detail):
 
@@ -433,6 +477,22 @@ PR-08 and PR-09 (the Hosted Link spec has the detail):
 - Manual backups survive six automatic ones.
 - The canary test (architecture D6) extended over every route above,
   including failures.
-- Rate limit on key checks.
+- Rate limit on key checks, and on self-tests; a rate limit from Plaid
+  shaped the way Plaid sends it (type `RATE_LIMIT_EXCEEDED`, code
+  `RATE_LIMIT`) gives `TRY_AGAIN_LATER`.
+- Two saves at once: one whose reload fails does not undo the other; a
+  link stored meanwhile keeps its count.
+- The self-test answers within its limit when a step never answers, and
+  removes an item created after the limit passed.
+- An install with Production rows from before the count: `used` does not
+  drop when one is deleted.
+- A stored link is answered as stored with `settings.json` damaged.
+- A backup made in practice mode is a copy of the real-data file, and is
+  never readable by others.
+- A different client_id saved with its Production secret clears
+  `liveSince` and `plan`.
+- The canary reaches the answers most likely to echo: bad input that
+  carries the planted secret, `403 REAUTH_REQUIRED`, the `429`, another
+  account's `409`, `RELOAD_FAILED` and a failed self-test.
 - With the setup routes absent, `/api/status` reports
   `capabilities.plaidSetup` as false and the demo build still passes.

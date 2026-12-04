@@ -200,7 +200,7 @@
             <label>Max $ <input id="rp-max" inputmode="decimal" placeholder="Any"></label>
             <label>Direction <select id="rp-direction"><option value="">In and out</option><option value="out">Money out</option><option value="in">Money in</option></select></label>
           </div>
-          <div class="actions"><button type="button" id="rp-reset" class="ghost"><svg class="icon"><use href="#i-undo"/></svg>Reset filters</button></div>
+          <div class="actions"><button type="button" id="rp-reset" class="ghost"><svg class="icon"><use href="#i-undo"/></svg>Reset filters</button><span id="rp-date-note" class="muted" role="status" aria-live="polite" hidden></span></div>
         </section>
         <div id="rp-tiles" class="stats panel"></div>
         <section class="panel">
@@ -528,7 +528,7 @@
       <p id="ask-text" class="muted"></p>
       <div id="ask-fields"></div>
       <div class="actions">
-        <button type="submit" value="cancel" class="ghost" formnovalidate>Cancel</button>
+        <button type="button" id="ask-cancel" class="ghost">Cancel</button>
         <button type="submit" value="ok" class="primary" id="ask-ok">OK</button>
       </div>
     </form>

@@ -44,11 +44,14 @@ import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
 
-const MONEY_RE = /^\d+(\.\d{1,2})?$/;
+const MONEY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
 const toCentsParam = (v, name) => {
   if (v == null || v === '') return undefined;
-  if (!MONEY_RE.test(String(v).trim())) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
-  return Math.round(Number(v) * 100);
+  if (Array.isArray(v)) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
+  const raw = String(v).trim().replace(/^\$\s*/, '');
+  if (!raw) return undefined;
+  if (!MONEY_RE.test(raw)) throw new SettingsError(`${name} must be an amount like 25 or 25.50.`);
+  return Math.round(Number(raw.replace(/,/g, '')) * 100);
 };
 
 /** Report filters from a query string (?from=&to=&accounts=1,2&group=&type=...). */

@@ -410,11 +410,11 @@ main { padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 2
 .chart .c-interest { fill: var(--c-interest); }
 .chart .c-s0 { fill: var(--s0); } .chart .c-s1 { fill: var(--s1); } .chart .c-s2 { fill: var(--s2); }
 .chart .c-s3 { fill: var(--s3); } .chart .c-s4 { fill: var(--s4); } .chart .c-s5 { fill: var(--s5); }
-.chart .col-bg { fill: var(--text); opacity: 0; transition: opacity var(--t-fast); }
-.chart .col.selected .col-bg { opacity: 0.05; }
-.chart .col:hover .col-bg, .chart .col:focus-visible .col-bg { opacity: 0.07; }
+.chart .col-bg { fill: var(--text); fill-opacity: 0; stroke: none; transition: fill-opacity var(--t-fast); }
+.chart .col.selected .col-bg { fill-opacity: 0.06; }
+.chart .col:hover .col-bg { fill-opacity: 0.08; }
 .chart .col { cursor: pointer; outline: none; }
-.chart .col:focus-visible .col-bg { opacity: 0.12; }
+.chart .col:focus-visible .col-bg { fill-opacity: 0.12; stroke: var(--accent); stroke-opacity: 1; stroke-width: 2; }
 .chart-empty { padding: 28px 0; text-align: center; color: var(--muted); font-size: 14px; }
 .chart-tip {
   position: fixed; z-index: 60; pointer-events: none; min-width: 160px; padding: 10px 12px; border-radius: 10px;
@@ -455,7 +455,13 @@ th:last-child, td:last-child { padding-right: 0; }
 th { color: var(--muted); font-weight: 500; font-size: 12.5px; border-top: 0; padding-top: 0; }
 th.num, td.num { text-align: right; }
 tr.clickable { cursor: pointer; }
-tr.clickable:hover td { background: var(--surface-2); }
+tr.clickable:hover td, tr.clickable:has(.row-link:focus-visible) td { background: var(--surface-2); }
+.row-link {
+  background: transparent; border: 0; padding: 2px 4px; margin: -2px -4px; border-radius: 6px;
+  font: inherit; font-weight: 500; color: inherit; text-align: left; cursor: pointer; height: auto;
+}
+.row-link:hover { color: var(--accent-text); text-decoration: underline; }
+.row-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; color: var(--accent-text); }
 td.desc { white-space: normal; min-width: 180px; max-width: 420px; overflow-wrap: anywhere; }
 td.desc .merchant { font-weight: 550; }
 td.empty { color: var(--muted); text-align: center; padding: 28px 0; white-space: normal; }
@@ -533,10 +539,12 @@ td.row-actions > div { display: inline-flex; gap: 6px; justify-content: flex-end
 .status-pill.off { background: var(--surface-3); color: var(--muted); }
 .conn-right { display: flex; gap: 8px; align-items: center; }
 
-.drop { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 32px 20px; border: 1.5px dashed var(--line-strong); border-radius: var(--radius); cursor: pointer; text-align: center; margin: 0 0 14px; transition: border-color var(--t), background var(--t), transform var(--t) var(--ease-out); }
+.drop { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 32px 20px; border: 1.5px dashed var(--line-strong); border-radius: var(--radius); cursor: pointer; text-align: center; margin: 0 0 14px; transition: border-color var(--t), background var(--t), transform var(--t) var(--ease-out); }
 .drop:hover { border-color: var(--accent); }
+.drop:has(input:focus-visible) { border-color: var(--accent); background: var(--accent-soft); outline: 2px solid var(--accent); outline-offset: 2px; }
+main:focus { outline: none; }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); transform: scale(1.01); }
-.drop input { display: none; }
+.drop input { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .drop strong { color: var(--accent-text); }
 .drop-icon { width: 28px; height: 28px; color: var(--muted); margin-bottom: 4px; }
 .import-card { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 14px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; background: var(--surface-2); animation: drop-in 260ms var(--ease-out); }

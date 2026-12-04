@@ -392,7 +392,9 @@ be split into two pull requests if each half passes on its own.
   kept apart from automatic ones, the migration adding
   `connections.plaid_client`, the high-water connection count and the
   "used" and "limit" rules, `NO_ACCOUNTS` added to `REAUTH_ERROR_CODES`,
-  `help` on Plaid errors, plain-language status in the connections list.
+  `help` on Plaid errors, and the server's side of plain-language status
+  (`status_text` and `error_help` on each connection; the page's side is
+  in PR-07, so this pull request has no screen).
 - **Not here:** link sessions. `connections.pending` is always `0`, and
   the per-link agreement (`acknowledgedSlot`) arrives with PR-08 and PR-09.
   Today's link routes keep working, now counting with the new rules.
@@ -437,6 +439,14 @@ be split into two pull requests if each half passes on its own.
 - **Change:** the seven steps on Banks & sync; practice-mode banner; usage
   line; `docs/PLAID.md` rewritten; other guides, `.env.example`, the README
   agent prompt and `setup.sh` updated; new screenshots (made-up data only).
+- **Guides point to the support bundle, not the log.** The log has the
+  database's full path and the public address in it. Once PR-11 is merged,
+  every guide row that says to open or send `data/dashboard.log` says
+  instead: open Diagnostics and copy the support bundle.
+- **Also the connections list in plain words:** show each connection's
+  `status_text` and `error_help` from PR-06 in place of "Error: CODE".
+  Text from the server goes in as text, never as HTML (the help route
+  returns the code it was sent).
 - **Also the page's side of step-up** (architecture D9): when a request is
   answered `403 REAUTH_REQUIRED`, ask for the password in a small prompt in
   place, sign in, and retry that one request, keeping what was typed. This
@@ -561,11 +571,22 @@ be split into two pull requests if each half passes on its own.
   in (not the path); mode; where each settings group comes from; whether
   keys are saved (not their values); counts of connections by status; last
   sync time and result; the last error's code. **Copy** and **Download**
-  produce the same allow-listed text.
+  produce the same allow-listed text. Also allowed (PR-11 review), each a
+  yes/no or one of a few fixed words: the system (Windows, macOS, Linux),
+  the Node version, the Plaid environment and whether Plaid is on, how
+  Plaid opens, the plan, whether a password is set, whether AI apps are on,
+  whether a redirect address or a custom database path is set, and the
+  time the bundle was made.
 - **Rule:** built from a list of permitted fields. No free-text error
   messages from banks, no bank or account names, no amounts, no file
   paths under the user's name, no addresses of the user's devices. The
   routes are an optional group (architecture D12).
+- **From the review:** an error code is printed only when it is in a fixed
+  list of codes the app knows; anything else prints as one fixed word (a
+  shape check is not a list). Every answer is read at the time of the
+  request, never kept from when the app started. A database that cannot be
+  read is reported as such, in a fixed text, not as empty. The page and
+  the bundle use the same plain names for the same fields.
 - **Accept when:** the canary test passes over the page and the bundle with
   secrets, a made-up access token, account names, a merchant and an amount
   planted in the database; the bundle is plain text a person can read
