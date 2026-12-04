@@ -173,13 +173,22 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
 
     await cdp.evalJs(`(() => {
       const row = [...document.querySelectorAll('#manual-entries tr')].find((r) => r.textContent.includes('Temp loan to delete'));
-      [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete').click();
+      const btn = [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete');
+      btn.focus();
+      btn.click();
     })()`);
     await cdp.waitFor(`document.getElementById('ask')?.open === true`);
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`document.getElementById('ask')?.open === false && !document.getElementById('manual-entries').textContent.includes('Temp loan to delete')`);
-    const afterDelLoanFocus = await cdp.evalJs(`document.activeElement?.tagName`);
-    assert.notEqual(afterDelLoanFocus, 'BODY', 'Delete entry must move focus to a real control, not body');
+    const afterDelLoanFocus = await cdp.evalJs(`({
+      tag: document.activeElement?.tagName,
+      inManualEntries: Boolean(document.activeElement?.closest('#manual-entries')),
+      summaryId: document.activeElement?.closest('details')?.id || null,
+    })`);
+    assert.ok(
+      afterDelLoanFocus.inManualEntries || afterDelLoanFocus.summaryId === 'me-form-wrap',
+      `Delete entry must move focus to a remaining Loans control or disclosure summary (got ${JSON.stringify(afterDelLoanFocus)})`
+    );
 
     // --- 3. Skip to content stays on Reports with filters intact ---
     await cdp.send('Page.navigate', { url: `${base}/#/reports?range=all&text=coffee` });
@@ -269,21 +278,34 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
     await cdp.evalJs(`document.querySelector('#im-previews button.primary').focus()`);
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`document.getElementById('im-history').textContent.includes('kbd-test.csv')`);
-    const afterImportFocus = await cdp.evalJs(`({ tag: document.activeElement?.tagName, id: document.activeElement?.id })`);
-    assert.notEqual(afterImportFocus.tag, 'BODY', 'Importing transactions must move focus to a neighbour control, not body');
+    const afterImportFocus = await cdp.evalJs(`({
+      tag: document.activeElement?.tagName,
+      id: document.activeElement?.id || null,
+      inHistory: Boolean(document.activeElement?.closest('#im-history')),
+    })`);
+    assert.ok(
+      afterImportFocus.inHistory || afterImportFocus.id === 'im-file',
+      `Importing transactions must move focus to an Undo button or #im-file (got ${JSON.stringify(afterImportFocus)})`
+    );
 
-    // Undo import -> focus must move to a real control (not body).
+    // Undo import -> focus button first (as a user would), confirm -> focus must move to next Undo button or #im-file.
     await cdp.evalJs(`(() => {
       const row = [...document.querySelectorAll('#im-history tr')].find((r) => r.textContent.includes('kbd-test.csv'));
-      row.querySelector('button').click();
+      const btn = row.querySelector('button');
+      btn.focus();
+      btn.click();
     })()`);
     await cdp.waitFor(`document.getElementById('ask')?.open === true`);
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`document.getElementById('ask')?.open === false && !document.getElementById('im-history').textContent.includes('kbd-test.csv')`);
-    assert.notEqual(
-      await cdp.evalJs(`document.activeElement?.tagName`),
-      'BODY',
-      'Undo import must move focus to a neighbour control, not body'
+    const afterUndoFocus = await cdp.evalJs(`({
+      tag: document.activeElement?.tagName,
+      id: document.activeElement?.id || null,
+      inHistory: Boolean(document.activeElement?.closest('#im-history')),
+    })`);
+    assert.ok(
+      afterUndoFocus.inHistory || afterUndoFocus.id === 'im-file',
+      `Undo import must move focus to next Undo button or #im-file (got ${JSON.stringify(afterUndoFocus)})`
     );
 
     // Add an account -> focus returns to #im-account-wrap summary.
@@ -323,10 +345,12 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
       'saving Set balance must return focus to the button'
     );
 
-    // Delete account -> focus returns to #im-account-wrap summary.
+    // Delete account -> focus Delete button first, confirm -> focus moves to #im-account-wrap summary.
     await cdp.evalJs(`(() => {
       const row = [...document.querySelectorAll('#im-accounts tr')].find((r) => r.textContent.includes('Temp Savings'));
-      [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete').click();
+      const btn = [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete');
+      btn.focus();
+      btn.click();
     })()`);
     await cdp.waitFor(`document.getElementById('ask')?.open === true`);
     await cdp.pressKey('Enter', 'Enter', 13);
@@ -355,17 +379,20 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
       'New group must return focus to the disclosure summary'
     );
 
+    // Focus Delete group button first (as a user would), confirm -> focus must land on #cd-new-wrap summary.
     await cdp.evalJs(`(() => {
       const card = [...document.querySelectorAll('#cd-groups .group-card')].find((c) => c.querySelector('input.group-name')?.value === 'Temp Group');
-      [...card.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete').click();
+      const btn = [...card.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete');
+      btn.focus();
+      btn.click();
     })()`);
     await cdp.waitFor(`document.getElementById('ask')?.open === true`);
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`document.getElementById('ask')?.open === false && ![...document.querySelectorAll('#cd-groups input.group-name')].some((i) => i.value === 'Temp Group')`);
-    assert.notEqual(
-      await cdp.evalJs(`document.activeElement?.tagName`),
-      'BODY',
-      'Delete group must move focus to a neighbour control, not body'
+    assert.equal(
+      await cdp.evalJs(`document.activeElement?.tagName + ':' + document.activeElement?.closest('details')?.id`),
+      'SUMMARY:cd-new-wrap',
+      'Delete group must move focus to New group disclosure summary when no groups remain'
     );
 
     // --- 7. Trend chart: 1 roving tab stop, high-contrast focus stroke in both themes, ArrowLeft, Escape, blur ---

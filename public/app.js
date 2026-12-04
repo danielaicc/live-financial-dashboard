@@ -1380,6 +1380,18 @@ function renderOwnAccounts() {
 
 async function renderImport() {
   renderOwnAccounts();
+  $('im-file').onchange = (e) => {
+    for (const f of e.target.files) previewFile(f);
+    e.target.value = '';
+  };
+  const drop = $('im-drop');
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    for (const f of e.dataTransfer.files) previewFile(f);
+  };
   const { imports } = await api('/api/imports');
   if (!imports.length) emptyRow($('im-history'), 6, 'Nothing imported yet.');
   else {
@@ -1400,18 +1412,6 @@ async function renderImport() {
         } catch (err) { showMessage(err.message, true); }
       } }, icon('undo'), 'Undo')))));
   }
-  $('im-file').onchange = (e) => {
-    for (const f of e.target.files) previewFile(f);
-    e.target.value = '';
-  };
-  const drop = $('im-drop');
-  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
-  drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = (e) => {
-    e.preventDefault();
-    drop.classList.remove('over');
-    for (const f of e.dataTransfer.files) previewFile(f);
-  };
 }
 
 async function previewFile(file) {
