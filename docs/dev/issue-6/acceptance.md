@@ -47,7 +47,7 @@ accepted.
 | I7 | Changing the password, replacing or removing keys, and backup download or restore from another device need a sign-in within 15 minutes | Rule in PR-04; applied by PR-06, PR-10 and PR-12 as each action arrives | `403 REAUTH_REQUIRED` tests, one per action |
 | I8 | A bank connection Plaid has created is stored before any other step can fail; a public token is exchanged exactly once; a link the user finished is still saved if Plaid was unreachable for a while, the page never came back, or the app was closed and reopened within the time Plaid allows | PR-00, PR-08 | Failing bank-name test; concurrent poller and browser test; retry tests; the startup and mode-entry tests |
 | I9 | The Production connection count for a Plaid account never goes down, whatever is restored or deleted | PR-06, PR-12 | High-water tests; restore test |
-| I10 | A new Production connection needs an explicit agreement and room under the limit, both enforced by the server, and every link in flight counts toward the limit | PR-08; complete at PR-09, when the old link routes go | `SLOT_ACK_REQUIRED`, limit and in-flight tests |
+| I10 | A new Production connection needs an explicit agreement and room under the limit, both enforced by the server, and every link in flight counts toward the limit. One exception, because the bank exists at Plaid before the app can know: a further bank linked by going back to a Plaid address that was already agreed to and used is saved and counted (hosted-link H2) | PR-08; complete at PR-09, when the old link routes go | `SLOT_ACK_REQUIRED`, limit and in-flight tests |
 | I11 | Reconnect and "turn on interest rates" never create a connection | Today, PR-08 | No-exchange-in-update-mode test |
 | I12 | A failed settings change leaves the app running as it was | PR-05, PR-06 | Failed-reload tests |
 | I13 | Backups the app makes never contain the Plaid secret or the password hash; downloaded backups are encrypted unless the user explicitly chose otherwise | PR-12 | Backup-contents test |
@@ -69,21 +69,23 @@ accepted.
 5. A disagreement about a spec is settled by changing the spec first, in
    its own commit, so the record stays true.
 
-## Unknowns to settle with real Sandbox keys
+## Questions settled with real Sandbox keys
 
-PR-08 is built against the fake Plaid and does not wait for these. All five
-must be answered before PR-09 is accepted. Run by whoever holds Sandbox
-keys (maintainer action M-2), with `npm run plaid:linkcheck` from PR-08
-for V1, V2 and V4 and a browser for V3 and V5. Results are written into
-[hosted-link.md](hosted-link.md).
+Five questions about Plaid's behaviour were open when PR-08 was planned.
+All five were answered on 2026-12-04 by driving a browser through Plaid's
+Sandbox, in the page and on the hosted address. The full findings are in
+[hosted-link.md](hosted-link.md) ("Checked with real Sandbox keys").
 
-| Id | Question | If yes | If no |
+| Id | Question | Answer | What it changed |
 | --- | --- | --- | --- |
-| V1 | Does Plaid accept `http://localhost:3000/link-done.html` as `completion_redirect_uri`? **Sandbox, 2026-12-04: the API accepts it.** Still to see: the browser landing there. | Use it on localhost too | Leave it out on localhost (the default) |
-| V2 | What does `/link/token/get` show for a finished update-mode hosted session? | Record it | Nothing changes; completion is judged by the sync |
-| V3 | Does the in-page SDK accept a link token created with `hosted_link: {}` (documented), and does `/link/token/get` then report that session's result? | One session serves both ways (the design); the poller is a second safety net for in-page links | If the SDK rejects it: use the fallback written in the Hosted Link spec. If only the reporting is missing: nothing changes in the code, but the page's own report is then the only channel for in-page links, so its retry and storage rules (H2) must be tested by hand with the network cut. |
-| V4 | Is there a rate limit on `/link/token/get` near one call every 5 seconds? **Answered: no.** Plaid's documentation says 30,000 a minute by default, and 15 calls a second apart in Sandbox on 2026-12-04 were all answered. | Slow the poller to fit inside it | Nothing changes |
-| V5 | After a hosted session ends in success, can the same address be used to link another bank before it expires? | Keep watching the session until it expires and store any further result (the spec has the detail) | Nothing changes |
+| V1 | Does Plaid accept `http://localhost:3000/link-done.html` as `completion_redirect_uri`? | Yes, and the browser lands there. Plaid adds nothing to the address, and sends the browser there after leaving without linking too. | The completion address is used on localhost as well; the landing page asks the server how the session ended (H8) |
+| V2 | What does `/link/token/get` show for a finished update-mode session? | A finished attempt with a result and a public token; exchanging it gives back the same connection | Nothing; completion is judged by the sync, and nothing is exchanged (H6) |
+| V3 | Does the in-page SDK accept a link token created with `hosted_link: {}`, and does `/link/token/get` then report that session's result? | Yes to both | Nothing; one session serves both ways, and the poller is a second safety net for in-page links |
+| V4 | Is there a rate limit on `/link/token/get` near one call every 5 seconds? | No. 30,000 a minute by default; about 165 calls a few seconds apart were all answered | Nothing |
+| V5 | After a hosted session ends in success, can the same address be used to link another bank before it expires? | Yes | A session that has linked is still watched until its address runs out, and any further bank is saved (H2) |
+
+Sandbox is not Production. The hand scripts below repeat the parts that
+matter with real banks.
 
 ## Hand scripts
 
@@ -96,7 +98,9 @@ browser and the system.
 1. On a clean Windows machine and a clean Mac, with only a browser: from
    the repository page, download, start, and reach the dashboard following
    only the README. No terminal typed into. The system's own warning about
-   downloaded files appears and the README's steps get past it.
+   downloaded files appears and the README's steps get past it. "Clean"
+   means no Python, no Xcode command line tools, no Visual Studio and no
+   Git: installing must work with Node alone.
 2. Import a made-up CSV file.
 3. Restart the computer; reach the dashboard again without a command.
 4. Break each prerequisite in turn (no Node, old Node, port taken, read-only
@@ -149,6 +153,18 @@ cases.
 11. Build the live demo and open it: **Add account** shows the same
     "turned off in this demo" message as before, and no other screen has
     changed.
+12. New-tab path on `http://localhost`: after finishing, the Plaid tab
+    lands on the dashboard's "link done" page and it says the bank is
+    connected. Do it again and leave Plaid on its first screen: the same
+    page says you left before finishing, and the dashboard offers to try
+    again.
+13. New-tab path: on one of Plaid's last screens, after choosing the
+    accounts, close Plaid instead of pressing its final button: the bank
+    is linked anyway and the dashboard shows it.
+14. After a successful link in a new tab, go back to the Plaid page
+    (browser Back, or open the same address again) and link a second test
+    bank there: within a minute both banks are in the dashboard, each
+    once.
 
 ### Real banks on a Trial plan (PR-07, PR-09, PR-12)
 

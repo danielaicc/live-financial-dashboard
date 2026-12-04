@@ -42,9 +42,39 @@ be split into two pull requests if each half passes on its own.
   still returns a connection that syncs; the name appears after the next
   sync; existing tests pass unchanged.
 
+## Before PR-01 · Install with nothing but Node
+
+- **Gate:** Standard · **Size:** S · **Depends on:** nothing
+- **Problem (seen on 2026-12-04, on `main`):** on a computer that has Node
+  and nothing else, `npm install` and `npm ci` stop with
+  `gyp ERR! find Python` and install nothing. npm runs a build step for
+  the database library (`better-sqlite3`), and that step will not start
+  without Python and a C++ compiler. The step is not needed: the library
+  ships ready-made builds for macOS, Windows and Linux (x64 and arm64),
+  and with the step skipped the app installs, starts and passes its tests.
+  A new Windows PC or Mac has neither Python nor a compiler, so today the
+  "keep it on my computer" path fails for exactly the people it is for.
+  Docker and the cloud hosts have the tools, which is why nobody noticed.
+- **Change:**
+  - `.npmrc` in the repository root with `ignore-scripts=true`, and a
+    comment saying why. Every install then works the same way: `npm
+    install`, `npm ci`, the launcher, `update.sh`, a cloud host's build.
+    `npm start`, `npm test` and `npm run …` still run. Scripts named
+    `pre…` or `post…` in `package.json` would be skipped, so do not add
+    any.
+  - A CI job, "install on a bare computer": in a container that has Node
+    and no Python or compiler (`node:22-bookworm-slim`), run `npm ci`,
+    open an in-memory database, and run `npm test`. It must fail if the
+    `.npmrc` line is removed.
+  - The Docker image is unchanged (its build stage does not copy
+    `.npmrc`).
+- **Accept when:** the new CI job is green, and red on a branch without
+  the `.npmrc` line (say in the pull request how you checked); the
+  existing jobs are green; `npm run demo:build` passes.
+
 ## PR-01 · README: three plain choices and a download without Git
 
-- **Gate:** Standard · **Size:** M · **Depends on:** nothing
+- **Gate:** Standard · **Size:** M · **Depends on:** "Before PR-01"
 - **Change:** Reorder `README.md` around: try the demo; easiest real setup
   (a cloud host); keep data on my computer; developer setup last. For each
   choice state where the data lives, what it costs, whether a computer must
@@ -53,6 +83,19 @@ be split into two pull requests if each half passes on its own.
   GitHub account is needed. Recommend bank files first; present Plaid as
   optional automatic syncing. Explain on first use: self-hosted, localhost,
   Docker, Node.js, `.env`, Sandbox, Production, Plaid connection.
+- **Typed commands must work on a new computer** (until the starters
+  replace them):
+  - On Windows, send the reader to Command Prompt (`cmd`), not PowerShell.
+    A default Windows refuses to run `npm` in PowerShell ("running scripts
+    is disabled on this system").
+  - Say which folder to be in: the one that contains `package.json`.
+    Windows' "Extract All" puts it one folder deeper than the reader
+    expects.
+  - On a Mac, say how to open Terminal in that folder, step by step.
+  - Do not suggest Documents, Desktop or Downloads for the app folder. On
+    many computers those sync to OneDrive or iCloud, which would upload
+    the database. Suggest a folder directly inside the home folder and say
+    how to get there.
 - **Out of scope:** per-system walkthroughs with pictures and the video
   (PR-15, after the starters exist). Do not describe starters that are not
   merged yet.
@@ -63,7 +106,7 @@ be split into two pull requests if each half passes on its own.
 
 ## PR-02 · One launcher that finishes the job, and the macOS starter
 
-- **Gate:** Standard · **Size:** L · **Depends on:** nothing
+- **Gate:** Standard · **Size:** L · **Depends on:** "Before PR-01"
 - **Change:**
   - `GET /healthz`: no sign-in, no data, returns
     `{ ok: true, app: "personal-finance-dashboard", version }`. Use it for
@@ -71,7 +114,9 @@ be split into two pull requests if each half passes on its own.
   - `src/cli/launch.js`, plain Node, the same code on every system:
     checks first (Node 22 or newer; the port is free, or already ours; the
     data folder can be written; the app's parts are installed, installing
-    them with `npm ci --omit=dev` if not), starts the app, waits for
+    them with `npm ci --omit=dev --ignore-scripts` if not; the database
+    library really works, checked by opening a database, not by importing
+    the package), starts the app, waits for
     `/healthz`, opens the browser, and records its process id in the data
     folder. `--stop` and `--status` use that record. If the dashboard is
     already running, it just opens the browser.
@@ -89,6 +134,27 @@ be split into two pull requests if each half passes on its own.
   in use by something else; Node missing; Node too old; Docker installed
   but not running; the database library failed to install; the data folder
   cannot be written; the app did not answer within 60 seconds.
+  - The one thing to do is something a person can do without a terminal
+    and without editing a settings file. "Fix the issue" is not an action.
+    A message may add one line "if that does not help, see …" that points
+    at one section of a guide.
+- **Rules settled in review (2026-12-04):**
+  - **Stop never trusts a number alone.** `--stop` and `--status` act on
+    the recorded process only if the dashboard answers `/healthz` on the
+    recorded port, or the process is one the launcher can show is its
+    own. A record left by a crash or a restart of the computer is
+    deleted, not acted on. PR-03 puts a Stop button on this, so it must
+    never stop some other program.
+  - **One start at a time.** A lock in the data folder covers installing
+    and starting. A second start waits for the first, then opens the
+    browser.
+  - **The launcher reads `.env` the way the app does:** a note after a
+    value (`PORT=3001  # note`) is not part of the value, and a `PORT`
+    that is not a number is one clear problem.
+  - **The server must fail loudly when it cannot listen.**
+    `src/server.js` ignores the error Express passes to the `listen`
+    callback, so with the port taken it prints "running" and stays alive
+    without listening. Exit with a message instead.
 - **Design decision already made:** starters use Node, not Docker. A Node
   installer is a few clicks; Docker Desktop is the hardest prerequisite in
   the whole project. Docker stays as the documented alternative.
@@ -117,7 +183,9 @@ be split into two pull requests if each half passes on its own.
   a per-user Startup shortcut on Windows (no administrator rights), the
   launchd service on macOS, both switched on and off through the launcher.
   Warn if the app folder is in a shared place such as `C:\` (architecture
-  D11). Run the test suite on `windows-latest` and `macos-latest` in CI as
+  D11), or inside a folder a cloud service syncs (OneDrive, iCloud Drive,
+  Dropbox, Google Drive): the warning says the database would be uploaded
+  and how to move the folder. The macOS starter gives the same warning. Run the test suite on `windows-latest` and `macos-latest` in CI as
   well. `README.md`: the Windows steps in words, beside PR-02's.
 - **The macOS service needs rework, not reuse.** `src/cli/service.js`
   today exits when there is no `.env`, and installs with `KeepAlive` on, so
@@ -240,23 +308,22 @@ be split into two pull requests if each half passes on its own.
 - **Spec:** [hosted-link.md](hosted-link.md) H1, H2, H6, H7 (server part),
   H8, Server API
 - **Change:** the `link_sessions` migration, `src/services/linkSessions.js`
-  (poller, saving a finished link with retries, the check at startup and on
-  entering a mode), the session routes as an optional group, the client
-  methods, the fake, `connections.pending`, and in `runtime.reload()` the
+  (poller; saving a link as soon as Plaid lists it, with retries; several
+  results on one address, each in its own row; watching an address until
+  it runs out; the check at startup and on entering a mode), the session
+  routes as an optional group, the client methods, the fake,
+  `connections.pending`, and in `runtime.reload()` the
   three link steps of architecture D5 step 3 (stop link work, wait for an
   exchange under way, then the `LINK_IN_PROGRESS` check).
-- **A check command for the maintainer:** `npm run plaid:linkcheck`. With
-  Sandbox keys in `.env` it creates a hosted link token (also once with an
-  `http://localhost` completion address, and once in update mode if a
-  Sandbox connection exists), prints the address to open, polls
-  `/link/token/get` and prints the *shape* of each answer with every token
-  masked. It gives the answers to V1, V2 and V4 and the tokens-free
-  evidence for V3 and V5, which are finished by hand in a browser.
 - **Leave alone:** `/api/link/token`, `/api/link/exchange`,
   `/api/link/repaired`, their tests, and `public/app.js`. The page moves in
   PR-09.
-- **Built against the fake.** Questions V1 to V5 do not hold this pull
-  request up.
+- **Built against the fake.** The fake must behave as Plaid was seen to
+  behave in Sandbox on 2026-12-04 (the table and notes under "Checked with
+  real Sandbox keys" in the spec): no `link_sessions` key before anyone
+  opens Plaid, one attempt added per opening, abandoned attempts that
+  never finish, a result that can be listed before its attempt is
+  finished, and an address that can be used again after a success.
 - **Accept when:** every PR-08 test listed at the end of the Hosted Link
   spec passes; the three existing link routes and their tests are
   unchanged.
@@ -269,13 +336,17 @@ be split into two pull requests if each half passes on its own.
 - **Change:** `public/app.js` link flow rebuilt on sessions; the table of
   which way to open; agree first, then open, with the real-link button;
   waiting state with Check now and Cancel; fallback offers; Reconnect
-  offered first when a bank needs a login; `link-done.html`; the
+  offered first when a bank needs a login; `link-done.html`, which shows
+  what the server says about the session and never announces success by
+  itself (H8); links that failed in the last 24 hours shown when the Add
+  account dialog opens; the
   "Advanced" section (how Plaid opens, and the redirect address with the
   exact value to register); `docs/PLAID.md` and `docs/HOSTING.md` phone
   sections rewritten (no redirect address needed).
 - **The page's report of an in-page link is sturdy** (hosted-link H2):
-  it keeps trying while the page is open and survives a reload or a forced
-  sign-in through `sessionStorage`.
+  it carries the attempt's id with the public token, keeps trying while
+  the page is open, and survives a reload or a forced sign-in through
+  `sessionStorage`.
 - **The live demo:** `demo/browser/entry.js` gains its own tiny route
   group for `POST /api/link/sessions` so **Add account** there shows the
   same "turned off in this demo" message as today (architecture D12).
@@ -284,11 +355,10 @@ be split into two pull requests if each half passes on its own.
   the plan where existing tests are rewritten; every behaviour they
   protect today (the limit, access tokens never leaving the server,
   Reconnect not creating a connection) must have a test afterwards.
-- **Before it is accepted:** V1 to V5 are answered with real Sandbox keys
-  (maintainer action M-2) and written into the Hosted Link spec. If V3's
-  first half fails, the spec's fallback section applies and is built here;
-  if V5 says an address can be used again, the handling written beside V5
-  is built here too.
+- **Plaid's behaviour is known.** The five open questions (V1 to V5) were
+  answered in Sandbox on 2026-12-04 and are written into the Hosted Link
+  spec. Nothing is left to ask before this pull request is accepted; the
+  hand script repeats the important parts with real keys.
 - **Accept when:** the PR-09 tests in the Hosted Link spec pass; the hand
   script "Link from anywhere" in [acceptance.md](acceptance.md) passes on
   a desktop browser with pop-ups allowed, with pop-ups blocked, and on a
@@ -364,9 +434,10 @@ be split into two pull requests if each half passes on its own.
   List and restore the automatic copies in `data/backups/` too.
 - **Link sessions:** a restore is refused with `LINK_IN_PROGRESS` while a
   new real-bank link is in flight (D5 step 3). Unfinished link sessions
-  found inside the backup are closed as `expired` without asking Plaid,
-  before the usual look-over runs: they were settled in the database being
-  replaced, and its connections are kept by the rule above.
+  found inside the backup are closed as `expired`, and every link token in
+  it is cleared, without asking Plaid and before the usual look-over runs:
+  they were settled in the database being replaced, and its connections
+  are kept by the rule above.
 - **Who is signed in comes from now, not from the backup:** sign-in
   sessions and AI-app approvals are taken from the database being
   replaced; the ones inside the backup are discarded (D5).

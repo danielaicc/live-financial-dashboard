@@ -4,18 +4,41 @@
  */
 export async function addPlaidConnection(db, plaid, publicToken) {
   const { accessToken, itemId } = await plaid.exchangePublicToken(publicToken);
-  const { institutionId, institutionName } = await plaid.getInstitution(accessToken);
 
   const row = db
     .prepare(
-      `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_id, institution_name)
-       VALUES ('plaid', ?, ?, ?, ?, ?)
+      `INSERT INTO connections (provider, environment, provider_item_id, access_token)
+       VALUES ('plaid', ?, ?, ?)
        ON CONFLICT (provider, provider_item_id) DO UPDATE SET
          access_token = excluded.access_token, status = 'active'
        RETURNING id`
     )
-    .get(plaid.env, itemId, accessToken, institutionId, institutionName);
+    .get(plaid.env, itemId, accessToken);
+
+  await fillInstitutionInfo(db, plaid, row.id, accessToken);
   return row.id;
+}
+
+/**
+ * Fetches the bank's id and name from Plaid and updates the connection row.
+ * Failures are ignored: the access token is already stored, and a later sync
+ * can fill in a missing name.
+ */
+export async function fillInstitutionInfo(db, plaid, connectionId, accessToken) {
+  if (typeof plaid.getInstitution !== 'function') return;
+  try {
+    const { institutionId, institutionName } = await plaid.getInstitution(accessToken);
+    if (institutionId || institutionName) {
+      db.prepare(
+        `UPDATE connections
+            SET institution_id = COALESCE(NULLIF(?, ''), institution_id),
+                institution_name = COALESCE(NULLIF(?, ''), institution_name)
+          WHERE id = ?`
+      ).run(institutionId ?? null, institutionName ?? null, connectionId);
+    }
+  } catch {
+    // Ignore: the connection is already stored, and a later sync will retry.
+  }
 }
 
 export function getConnection(db, id) {
