@@ -345,11 +345,22 @@ export function guessAccount(accounts, { filename = '', parsed }) {
 // ---------------------------------------------------------------------------
 // Categories
 
-// "AMAZON MKTPL*AB12C" -> ["AMAZON MKTPL AB", "AMAZON MKTPL", "AMAZON"]: longest first.
+// Cleaned merchant keys for learning categories when a file gives no category.
+// Multi-word descriptions keep at least two words (never a single shared first word,
+// so "CORNER GROCERY" never matches "CORNER GAS"); single-word names keep that word.
 const descriptionKeys = (d) => {
-  const words = String(d).toUpperCase().replace(/[0-9#*]+/g, ' ').replace(/[^A-Z&' ]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ');
+  const words = String(d)
+    .toUpperCase()
+    .replace(/[0-9#*]+/g, ' ')
+    .replace(/[^A-Z&' ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+  if (!words.length) return [];
   const keys = [];
-  for (let n = Math.min(3, words.length); n >= 1; n--) {
+  const minWords = words.length >= 2 ? 2 : 1;
+  for (let n = Math.min(3, words.length); n >= minWords; n--) {
     const key = words.slice(0, n).join(' ');
     if (key.replace(/[^A-Z]/g, '').length >= 4) keys.push(key);
   }
@@ -470,10 +481,10 @@ export function categorize(row, { isCard, learned }) {
   if (!isCard && /^(ACCT_XFER|XFER)$/.test(type)) return out(row.amount_cents < 0 ? 'TRANSFER_OUT' : 'TRANSFER_IN', row.amount_cents < 0 ? 'TRANSFER_OUT_ACCOUNT_TRANSFER' : 'TRANSFER_IN_ACCOUNT_TRANSFER');
   if (!isCard && type === 'ATM') return out('TRANSFER_OUT', 'TRANSFER_OUT_WITHDRAWAL');
 
-  const learnedCat = descriptionKeys(row.description).map((k) => learned?.get(k)).find(Boolean);
-  if (learnedCat) return out(learnedCat.primary, learnedCat.detailed);
   const fromBank = bankCategory(row.bank_category);
   if (fromBank) return out(fromBank[0], fromBank[1]);
+  const learnedCat = descriptionKeys(row.description).map((k) => learned?.get(k)).find(Boolean);
+  if (learnedCat) return out(learnedCat.primary, learnedCat.detailed);
   if (!isCard && /PAYROLL|DIRECT DEP|DIR DEP|SALARY/.test(d) && row.amount_cents > 0) return out('INCOME', 'INCOME_WAGES');
   // A refund on a card is not income.
   if (isCard && row.amount_cents > 0) return out('GENERAL_MERCHANDISE', 'GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE');
