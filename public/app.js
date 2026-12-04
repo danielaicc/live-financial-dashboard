@@ -393,7 +393,10 @@ async function route() {
     vt.finished.catch(() => {});
     await vt.updateCallbackDone.catch(show);
   } else show();
-  if (switching) window.scrollTo({ top: 0 });
+  if (switching) {
+    window.scrollTo({ top: 0 });
+    if (name === 'diagnostics') $('dg-heading')?.focus({ preventScroll: true });
+  }
   currentView = name;
   const viewEl = document.querySelector(`.view[data-view="${name}"]`);
   viewEl.classList.add('loading');
@@ -1555,10 +1558,35 @@ function fillDiagList(el, rows) {
     h('dd', { text: String(value) }))));
 }
 
+function setDiagnosticsButtonsEnabled(enabled) {
+  $('dg-copy').disabled = !enabled;
+  $('dg-download').disabled = !enabled;
+}
+
+function showDiagnosticsError(message) {
+  currentDiagnosticsBundle = '';
+  setDiagnosticsButtonsEnabled(false);
+  $('dg-content').hidden = true;
+  $('dg-bundle').textContent = '';
+  const errEl = $('dg-error');
+  errEl.textContent = message;
+  errEl.hidden = false;
+}
+
 async function renderDiagnostics() {
   cache.delete('/api/diagnostics');
-  const d = await api('/api/diagnostics');
+  let d;
+  try {
+    d = await api('/api/diagnostics');
+  } catch (err) {
+    showDiagnosticsError(err?.message || 'Could not load diagnostics right now. Try refreshing in a moment.');
+    return;
+  }
   currentDiagnosticsBundle = d.bundleText || '';
+  $('dg-error').hidden = true;
+  $('dg-error').textContent = '';
+  $('dg-content').hidden = false;
+  setDiagnosticsButtonsEnabled(Boolean(currentDiagnosticsBundle));
 
   const yesNo = (v) => (v ? 'Yes' : 'No');
   const srcText = (v) => (v === 'environment' ? 'Environment' : 'App settings');
@@ -1567,27 +1595,34 @@ async function renderDiagnostics() {
     : d.runtime.inDocker
       ? 'Docker'
       : 'Node';
-  const modeLabel = d.mode === 'sandbox' ? 'Sandbox (practice)' : 'Real accounts';
-  const resultLabels = { ok: 'Succeeded', error: 'Failed', running: 'Running', never: 'Never synced' };
+  const modeLabels = { real: 'Real accounts', sandbox: 'Practice (Sandbox)' };
+  const envLabels = { production: 'Production', sandbox: 'Sandbox' };
+  const linkModeLabels = { auto: 'Automatic', hosted: 'Hosted Link', embedded: 'Embedded' };
+  const planLabels = { trial: 'Trial', paid: 'Paid' };
+  const resultLabels = { ok: 'Succeeded', error: 'Failed', running: 'Running', never: 'Never', unreadable: 'Could not read database' };
+  const dbReadable = d.database.readable !== false;
 
   fillDiagList($('dg-summary'), [
     ['Version', d.version],
-    ['How it is run', `${runDetail} · ${d.runtime.platform} · Node ${d.runtime.nodeVersion}`],
+    ['How it is run', runDetail],
+    ['System', d.runtime.platform],
+    ['Node version', d.runtime.nodeVersion],
     ['Database location', d.database.locationLabel],
+    ['Database status', dbReadable ? 'Readable' : 'Could not read database'],
     ['Custom database path set', yesNo(d.database.customPath)],
-    ['Mode', modeLabel],
-    ['Plaid environment', d.environment],
-    ['Plaid active', yesNo(d.plaidEnabled)],
-    ['How Plaid opens', d.linkMode],
-    ['Plan', d.plan ?? 'Not set'],
+    ['Mode', modeLabels[d.mode] ?? 'Real accounts'],
+    ['Plaid environment', envLabels[d.environment] ?? 'Production'],
+    ['Plaid turned on', yesNo(d.plaidEnabled)],
+    ['How Plaid opens', linkModeLabels[d.linkMode] ?? 'Automatic'],
+    ['Plan', d.plan ? (planLabels[d.plan] ?? 'Not set') : 'Not set'],
   ]);
 
   fillDiagList($('dg-sources'), [
     ['Plaid keys', srcText(d.sources.plaid)],
     ['Password', srcText(d.sources.password)],
     ['Public web address', srcText(d.sources.publicUrl)],
-    ['OAuth redirect address', srcText(d.sources.redirectUri)],
-    ['How Plaid opens', srcText(d.sources.linkMode)],
+    ['Redirect address', srcText(d.sources.redirectUri)],
+    ['Plaid link setting', srcText(d.sources.linkMode)],
   ]);
 
   fillDiagList($('dg-keys'), [
@@ -1598,23 +1633,27 @@ async function renderDiagnostics() {
     ['Production key verified', yesNo(d.keys.productionVerified)],
     ['Real banks turned on', yesNo(d.keys.realBanksActive)],
     ['Password set', yesNo(d.passwordSet)],
-    ['Remote access configured', yesNo(d.remoteAccessConfigured)],
-    ['OAuth redirect configured', yesNo(d.redirectUriConfigured)],
-    ['AI (MCP) enabled', yesNo(d.mcpEnabled)],
+    ['Remote access set up', yesNo(d.remoteAccessConfigured)],
+    ['Redirect address set', yesNo(d.redirectUriConfigured)],
+    ['AI apps turned on', yesNo(d.mcpEnabled)],
   ]);
 
-  fillDiagList($('dg-connections'), [
-    ['Total connections', d.connections.total],
-    ['Working', d.connections.active],
-    ['Needs login', d.connections.needsReauth],
-    ['Error', d.connections.error],
-  ]);
+  fillDiagList($('dg-connections'), dbReadable
+    ? [
+        ['Total', d.connections.total],
+        ['Working', d.connections.active],
+        ['Needs sign-in', d.connections.needsReauth],
+        ['Failed', d.connections.error],
+      ]
+    : [['Status', 'Could not read database']]);
 
-  fillDiagList($('dg-sync'), [
-    ['Last sync (UTC)', d.sync.lastSyncAt ?? 'Never'],
-    ['Last sync result', resultLabels[d.sync.lastSyncResult] ?? d.sync.lastSyncResult],
-    ['Last error code', d.sync.lastErrorCode ?? 'None'],
-  ]);
+  fillDiagList($('dg-sync'), dbReadable
+    ? [
+        ['Time (UTC)', d.sync.lastSyncAt ?? 'Never'],
+        ['Result', resultLabels[d.sync.lastSyncResult] ?? 'Failed'],
+        ['Last error code', d.sync.lastErrorCode ?? 'None'],
+      ]
+    : [['Status', 'Could not read database']]);
 
   $('dg-bundle').textContent = currentDiagnosticsBundle;
 }
@@ -1644,10 +1683,7 @@ $('dg-copy').onclick = async () => {
 };
 
 $('dg-download').onclick = () => {
-  if (!currentDiagnosticsBundle) {
-    location.assign('/api/diagnostics/bundle.txt');
-    return;
-  }
+  if (!currentDiagnosticsBundle) return;
   const blob = new Blob([currentDiagnosticsBundle], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = h('a', { href: url, download: 'finance-dashboard-diagnostics.txt' });

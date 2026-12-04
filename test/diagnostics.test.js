@@ -12,15 +12,27 @@ import { addFileAccount } from '../src/services/accounts.js';
 import { saveGroup } from '../src/services/accountSettings.js';
 import { addManualEntry, addRepayment } from '../src/services/manualEntries.js';
 import { commitImport, planImport, readFile } from '../src/services/imports.js';
+import express from 'express';
 import {
+  KNOWN_ERROR_CODES,
   buildDiagnostics,
   classifyDatabaseLocation,
+  createDiagnosticsRoutes,
+  createDiagnosticsService,
   detectInDocker,
   formatSupportBundle,
+  readDatabaseDiagnostics,
   sanitizeErrorCode,
 } from '../src/diagnostics/index.js';
 import { createFakePlaid } from './fake-plaid.js';
-import { CANARIES, assertNoCanaries, createSucceedingPlaidAdapter, runFullCanarySweep } from './canary.js';
+import {
+  CANARIES,
+  assertNoCanaries,
+  captureLogs,
+  createSucceedingPlaidAdapter,
+  runFullCanarySweep,
+} from './canary.js';
+import { createCdpClient, requireChrome } from './cdp-helper.js';
 
 function mkTmpDir(prefix = 'pfd-diag-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -105,6 +117,73 @@ test('PR-11: classifyDatabaseLocation categorizes locations without ever emittin
       },
       wantKind: 'app_data_folder',
       forbidden: ['/Users/', 'Dropbox', 'personal-finance'],
+    },
+    {
+      name: 'user named after sync service outside /home or /Users does not false-positive',
+      dbPath: '/srv/dropbox/personal-finance/data/finance-production.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/srv/dropbox',
+        rootDir: '/srv/dropbox/personal-finance',
+        tmpDir: '/tmp',
+      },
+      wantKind: 'app_data_folder',
+      forbidden: ['/srv/', 'dropbox', 'personal-finance'],
+    },
+    {
+      name: 'ordinary folder named My Drive outside Google Drive is not cloud-synced',
+      dbPath: '/home/alice_p/My Drive/finance-production.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/home/alice_p',
+        rootDir: '/home/alice_p/app',
+        tmpDir: '/tmp',
+      },
+      wantKind: 'home_folder',
+      forbidden: ['alice_p', 'My Drive'],
+    },
+    {
+      name: 'Windows extended-length local path \\\\?\\C:\\... is not mislabeled as shared',
+      dbPath: '\\\\?\\C:\\Users\\AliceLong\\Finance\\data\\finance-production.db',
+      opts: {
+        platform: 'win32',
+        env: {},
+        homeDir: 'C:\\Users\\AliceLong',
+        rootDir: 'C:\\Users\\AliceLong\\Finance',
+        tmpDir: 'C:\\Users\\AliceLong\\AppData\\Local\\Temp',
+      },
+      wantKind: 'app_data_folder',
+      forbidden: ['AliceLong', 'C:\\', 'Finance'],
+    },
+    {
+      name: 'temp folder equal to home folder does not mark home as temporary',
+      dbPath: '/home/kyle_me/vault/finance-production.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/home/kyle_me',
+        rootDir: '/home/kyle_me/app',
+        tmpDir: '/home/kyle_me',
+      },
+      wantKind: 'home_folder',
+      forbidden: ['kyle_me', 'vault'],
+    },
+    {
+      name: 'symlink resolving into cloud-synced folder is classified as cloud-synced',
+      dbPath: '/home/lena_me/app/data/finance-production.db',
+      opts: {
+        platform: process.platform,
+        env: {},
+        homeDir: '/home/lena_me',
+        rootDir: '/home/lena_me/app',
+        tmpDir: '/tmp',
+        realpathSync: () => '/home/lena_me/Dropbox/synced-data',
+      },
+      wantKind: 'cloud_synced_folder',
+      wantLabelIncludes: 'Dropbox',
+      forbidden: ['lena_me', 'synced-data'],
     },
     {
       name: 'Windows shared folder C:\\Users\\Public',
@@ -219,23 +298,36 @@ test('PR-11: classifyDatabaseLocation categorizes locations without ever emittin
   }
 });
 
-// --- Unit tests: error code sanitization & strict allow-list -----------------
+// --- Unit tests: error code allow-list (Item 1) ------------------------------
 
-test('PR-11: sanitizeErrorCode allows structured codes only and rejects free-text bank messages', () => {
+test('PR-11 (Item 1): sanitizeErrorCode allows only fixed KNOWN_ERROR_CODES and replaces any other non-empty value with Other', () => {
+  assert.ok(KNOWN_ERROR_CODES.has('ITEM_LOGIN_REQUIRED'));
+  assert.ok(KNOWN_ERROR_CODES.has('PLAID_UNREACHABLE'));
+
   assert.equal(sanitizeErrorCode('ITEM_LOGIN_REQUIRED'), 'ITEM_LOGIN_REQUIRED');
   assert.equal(sanitizeErrorCode('INSTITUTION_DOWN'), 'INSTITUTION_DOWN');
-  assert.equal(sanitizeErrorCode('HTTP_500'), 'HTTP_500');
+  assert.equal(sanitizeErrorCode('PLAID_UNREACHABLE'), 'PLAID_UNREACHABLE');
   assert.equal(sanitizeErrorCode('  NO_ACCOUNTS  '), 'NO_ACCOUNTS');
 
-  // Must reject free-text messages, paths, URLs, amounts, lowercase, and oversized strings.
-  assert.equal(sanitizeErrorCode('Your login at Chase Checking 1234 failed'), null);
-  assert.equal(sanitizeErrorCode('Balance $4,321.99 exceeded'), null);
-  assert.equal(sanitizeErrorCode('/Users/alice/data/finance.db'), null);
-  assert.equal(sanitizeErrorCode('https://my-laptop.ts.net'), null);
-  assert.equal(sanitizeErrorCode('item_login_required'), null);
-  assert.equal(sanitizeErrorCode('A'.repeat(65)), null);
+  // Unlisted uppercase-underscore strings that look like codes MUST become 'Other' (never echoed).
+  assert.equal(sanitizeErrorCode('FIRST_PLATYPUS_BANK'), 'Other');
+  assert.equal(sanitizeErrorCode('ACCT_7391'), 'Other');
+  assert.equal(sanitizeErrorCode('OWES_8123_47'), 'Other');
+  assert.equal(sanitizeErrorCode('THIS_IS_A_PRIVATE_SENTENCE_IN_CAPITALS_AND_UNDERSCORES_61CHAR'), 'Other');
+  assert.equal(sanitizeErrorCode('HTTP_500'), 'Other');
+
+  // Free-text bank messages, amounts, paths, and URLs also collapse to 'Other'.
+  assert.equal(sanitizeErrorCode('Your login at Chase Checking 1234 failed'), 'Other');
+  assert.equal(sanitizeErrorCode('Balance $4,321.99 exceeded'), 'Other');
+  assert.equal(sanitizeErrorCode('/Users/alice/data/finance.db'), 'Other');
+  assert.equal(sanitizeErrorCode('https://my-laptop.ts.net'), 'Other');
+  assert.equal(sanitizeErrorCode('A'.repeat(65)), 'Other');
+
+  // Empty / missing returns null.
   assert.equal(sanitizeErrorCode(''), null);
+  assert.equal(sanitizeErrorCode('   '), null);
   assert.equal(sanitizeErrorCode(null), null);
+  assert.equal(sanitizeErrorCode(undefined), null);
 });
 
 test('PR-11: buildDiagnostics ignores unexpected fields and reports Node, Docker, and cloud hosts accurately', () => {
@@ -434,6 +526,8 @@ test('PR-11: runtime wires GET /api/diagnostics and GET /api/diagnostics/bundle.
         realBanksActive: true,
       });
       assert.equal(diag.passwordSet, true);
+      assert.equal(diag.remoteAccessConfigured, false, 'REQUIRE_LOGIN=true on localhost without public URL is not remote access');
+      assert.equal(diag.database.readable, true);
       assert.deepEqual(diag.connections, { total: 3, active: 1, needsReauth: 1, error: 1 });
       assert.deepEqual(diag.sync, {
         lastSyncAt: '2026-12-04T18:21:00Z',
@@ -450,16 +544,45 @@ test('PR-11: runtime wires GET /api/diagnostics and GET /api/diagnostics/bundle.
       const bundleTxt = await txtRes.text();
       assert.equal(bundleTxt, diag.bundleText, 'Copy (bundleText) and Download (bundle.txt) must produce identical text');
 
-      // Plain-text readability checks.
+      // Plain-text readability & unified label checks (Item 5).
       assert.ok(bundleTxt.includes('Personal Finance Dashboard — Support Bundle'));
       assert.ok(bundleTxt.includes('Version: 0.9.5'));
       assert.ok(bundleTxt.includes('How it is run: Render (Docker)'));
-      assert.ok(bundleTxt.includes('Mode: real'));
+      assert.ok(bundleTxt.includes('Database status: Readable'));
+      assert.ok(bundleTxt.includes('Mode: Real accounts'));
+      assert.ok(bundleTxt.includes('How Plaid opens: Hosted Link'));
       assert.ok(bundleTxt.includes('Total: 3'));
+      assert.ok(bundleTxt.includes('Working: 1'));
+      assert.ok(bundleTxt.includes('Needs sign-in: 1'));
+      assert.ok(bundleTxt.includes('Failed: 1'));
       assert.ok(bundleTxt.includes('Last error code: INSTITUTION_DOWN'));
+      assert.ok(bundleTxt.includes('Remote access set up: No'));
+      assert.ok(bundleTxt.includes('AI apps turned on: No'));
+      assert.ok(!bundleTxt.includes('(temp_folder)'));
+      assert.ok(!bundleTxt.includes('OAuth'));
+      assert.ok(!bundleTxt.includes('MCP'));
       assert.ok(!bundleTxt.includes('my-private-app.onrender.com'));
       assert.ok(!bundleTxt.includes('Secret First Bank'));
       assert.ok(!bundleTxt.includes('Bank free text error should never leak'));
+
+      // Item 2: key answers are read per request even when reload is a no-op (e.g. changing Sandbox key in real mode).
+      store.update((s) => {
+        s.plaid.secrets.sandbox = null;
+        s.plaid.verifiedAt.sandbox = null;
+      });
+      await runtime.reload();
+      const afterClearSb = await (await fetch(`${base}/api/diagnostics`, { headers: { Cookie: cookie } })).json();
+      assert.equal(afterClearSb.keys.sandboxSaved, false, 'clearing Sandbox key in real mode must reflect immediately');
+      assert.equal(afterClearSb.keys.sandboxVerified, false);
+
+      store.update((s) => {
+        s.plaid.secrets.sandbox = CANARIES.plaidSandboxSecret;
+        s.plaid.verifiedAt.sandbox = '2026-12-04T19:01:00Z';
+      });
+      await runtime.reload();
+      const afterVerifySb = await (await fetch(`${base}/api/diagnostics`, { headers: { Cookie: cookie } })).json();
+      assert.equal(afterVerifySb.keys.sandboxSaved, true, 'saving Sandbox key in real mode must reflect immediately');
+      assert.equal(afterVerifySb.keys.sandboxVerified, true);
 
       // Switching mode to sandbox updates diagnostics after reload (and isolates connection counts).
       store.update((s) => {
@@ -472,11 +595,60 @@ test('PR-11: runtime wires GET /api/diagnostics and GET /api/diagnostics/bundle.
       const sbDiag = await sbDiagRes.json();
       assert.equal(sbDiag.mode, 'sandbox');
       assert.equal(sbDiag.environment, 'sandbox');
+      assert.equal(sbDiag.database.readable, true);
       assert.deepEqual(sbDiag.connections, { total: 0, active: 0, needsReauth: 0, error: 0 });
       assert.equal(sbDiag.sync.lastSyncResult, 'never');
       assert.equal(sbDiag.sync.lastErrorCode, null);
+
+      // Removing Production key while in practice mode reflects immediately even when reload is a no-op.
+      store.update((s) => {
+        s.plaid.secrets.production = null;
+        s.plaid.verifiedAt.production = null;
+        s.plaid.liveSince = null;
+      });
+      await runtime.reload();
+      const afterRemoveProd = await (await fetch(`${base}/api/diagnostics`, { headers: { Cookie: cookie } })).json();
+      assert.equal(afterRemoveProd.keys.productionSaved, false);
+      assert.equal(afterRemoveProd.keys.productionVerified, false);
+      assert.equal(afterRemoveProd.keys.realBanksActive, false);
     } finally {
       await runtime.stop();
+    }
+
+    // Item 3: on a local runtime with its DB handle closed, /api/status returns 500 while
+    // /api/diagnostics and /api/diagnostics/bundle.txt still return 200 reporting unreadable (never empty).
+    const localRt = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      now: () => fixedNowMs,
+      createPlaid: (cfg) => createFakePlaid({ env: cfg.env, enabled: cfg.enabled }),
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    await localRt.start();
+    const localBase = `http://127.0.0.1:${localRt.addresses().main.port}`;
+    try {
+      localRt.current.db.close();
+      const stClosed = await fetch(`${localBase}/api/status`);
+      assert.equal(stClosed.status, 500);
+
+      const unreadableRes = await fetch(`${localBase}/api/diagnostics`);
+      assert.equal(unreadableRes.status, 200);
+      const unreadable = await unreadableRes.json();
+      assert.equal(unreadable.database.readable, false);
+      assert.equal(unreadable.connections.total, null);
+      assert.equal(unreadable.sync.lastSyncResult, 'unreadable');
+      assert.ok(unreadable.bundleText.includes('Database status: Could not read database'));
+      assert.ok(unreadable.bundleText.includes('Status: Could not read database'));
+      assert.ok(!unreadable.bundleText.includes('Total: 0'));
+      assert.ok(!/database connection is not open/i.test(unreadable.bundleText), 'must never echo raw SQLite error message');
+
+      const unreadableTxt = await (await fetch(`${localBase}/api/diagnostics/bundle.txt`)).text();
+      assert.equal(unreadableTxt, unreadable.bundleText);
+    } finally {
+      await localRt.stop();
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -545,6 +717,21 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       };
     });
 
+    const secretMarkers = [
+      CANARIES.plaidSandboxSecret,
+      CANARIES.plaidProductionSecret,
+      CANARIES.appPassword,
+      CANARIES.passwordHash,
+      CANARIES.passwordSalt,
+      CANARIES.accessToken,
+      CANARIES.exchangedAccessToken,
+      CANARIES.publicToken,
+      CANARIES.linkToken,
+      CANARIES.hostedLinkUrl,
+      CANARIES.itemId,
+    ];
+
+    const { logs } = await captureLogs(async () => {
     const runtime = createRuntime({
       env: {
         PORT: '0',
@@ -564,9 +751,9 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       loadDotenv: false,
       dataDir: dir,
       createPlaid: (cfg) => createPlaidClient({ ...cfg, adapter: createSucceedingPlaidAdapter() }),
-      log: () => {},
-      warn: () => {},
-      error: () => {},
+      log: (...args) => console.log(...args),
+      warn: (...args) => console.warn(...args),
+      error: (...args) => console.error(...args),
     });
 
     await runtime.start();
@@ -677,20 +864,6 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       }
 
       // 2. Full 39-route canary sweep through createRuntime (signed out, signed in succeeding, and failing).
-      const secretMarkers = [
-        CANARIES.plaidSandboxSecret,
-        CANARIES.plaidProductionSecret,
-        CANARIES.appPassword,
-        CANARIES.passwordHash,
-        CANARIES.passwordSalt,
-        CANARIES.accessToken,
-        CANARIES.exchangedAccessToken,
-        CANARIES.publicToken,
-        CANARIES.linkToken,
-        CANARIES.hostedLinkUrl,
-        CANARIES.itemId,
-      ];
-
       const { routeCount } = await runFullCanarySweep({
         app: runtime.current.app,
         base,
@@ -846,7 +1019,301 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
     } finally {
       await runtime.stop();
     }
+    });
+    assert.ok(logs.length > 0, 'runtime startup and route logs must be captured');
+    assertNoCanaries(logs.join('\n'), { markers: secretMarkers, label: 'runtime & sweep logs' });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// --- Items 1, 4, 6: unlisted values in code columns, raw sync status, 500 headers ---
+
+test('PR-11 (Items 1, 4, 6): unlisted code-column values and free text collapse to Other, raw sync status never passes through, and 500 bundle.txt has no download headers', async () => {
+  // (a) Unlisted uppercase-underscore codes and free text in sync_runs.error_code and connections.last_error_code.
+  const db = openDatabase(':memory:');
+  try {
+    const connId = Number(
+      db
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, last_error_code, last_error_message)
+           VALUES ('plaid', 'production', 'item-unlisted-1', 'tok-1', 'First Platypus Bank', 'error', 'FIRST_PLATYPUS_BANK', 'Free text $8,123.47 message')`
+        )
+        .run().lastInsertRowid
+    );
+
+    // Connections fallback call site: unlisted code-shaped value -> 'Other', never echoed, and never falls back to free-text message!
+    const fromConn = readDatabaseDiagnostics(db, 'production');
+    assert.equal(fromConn.readable, true);
+    assert.equal(fromConn.sync.lastErrorCode, 'Other');
+    assert.ok(!JSON.stringify(fromConn).includes('FIRST_PLATYPUS_BANK'));
+    assert.ok(!JSON.stringify(fromConn).includes('8,123.47'));
+
+    // Also test non-code-shaped value in connections.last_error_code.
+    db.prepare(`UPDATE connections SET last_error_code = 'Owes $8,123.47 on ACCT 7391' WHERE id = ?`).run(connId);
+    const fromConnFree = readDatabaseDiagnostics(db, 'production');
+    assert.equal(fromConnFree.sync.lastErrorCode, 'Other');
+    assert.ok(!JSON.stringify(fromConnFree).includes('7391'));
+
+    // sync_runs call site: unlisted code-shaped value + raw non-enum sync status!
+    // Temporarily disable CHECK constraints via a minimal table in a fresh in-memory DB to verify readDatabaseDiagnostics rejects raw status strings.
+    db.prepare(
+      `INSERT INTO sync_runs (connection_id, started_at, finished_at, status, error_code, error_message)
+       VALUES (?, '2026-12-04 18:10:00', '2026-12-04 18:11:00', 'error', 'OWES_8123_47', 'Secret sync text')`
+    ).run(connId);
+    const fromRun = readDatabaseDiagnostics(db, 'production');
+    assert.equal(fromRun.sync.lastErrorCode, 'Other');
+    assert.ok(!JSON.stringify(fromRun).includes('OWES_8123_47'));
+    assert.ok(!JSON.stringify(fromRun).includes('Secret sync text'));
+  } finally {
+    db.close();
+  }
+
+  // Raw non-enum sync_runs.status must never pass through raw.
+  const rawDb = openDatabase(':memory:');
+  try {
+    rawDb.exec('DROP TABLE sync_runs');
+    rawDb.exec(`
+      CREATE TABLE sync_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        connection_id INTEGER NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        status TEXT NOT NULL,
+        error_code TEXT,
+        error_message TEXT
+      );
+    `);
+    const cid = Number(
+      rawDb
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status)
+           VALUES ('plaid', 'production', 'item-raw-1', 'tok-raw', 'Bank Raw', 'error')`
+        )
+        .run().lastInsertRowid
+    );
+    rawDb
+      .prepare(
+        `INSERT INTO sync_runs (connection_id, started_at, finished_at, status, error_code)
+         VALUES (?, '2026-12-04 18:10:00', '2026-12-04 18:11:00', 'RAW_SECRET_STATUS_LEAK', 'ACCT_7391')`
+      )
+      .run(cid);
+    const out = readDatabaseDiagnostics(rawDb, 'production');
+    assert.equal(out.sync.lastSyncResult, 'error', 'raw unknown sync_runs.status must collapse to error');
+    assert.equal(out.sync.lastErrorCode, 'Other');
+    assert.ok(!JSON.stringify(out).includes('RAW_SECRET_STATUS_LEAK'));
+    assert.ok(!JSON.stringify(out).includes('ACCT_7391'));
+  } finally {
+    rawDb.close();
+  }
+
+  // (b) Item 4: a 500 from GET /api/diagnostics/bundle.txt must NOT carry Content-Disposition attachment headers.
+  const failApp = express();
+  const failingService = createDiagnosticsService(() => {
+    throw new Error('simulated diagnostics failure');
+  });
+  createDiagnosticsRoutes({ diagnosticsService: failingService })(failApp);
+  failApp.use((err, req, res, _next) => {
+    res.status(500).json({ error: 'Something went wrong.' });
+  });
+  const failServer = await new Promise((resolve) => {
+    const s = failApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const res = await fetch(`http://127.0.0.1:${failServer.address().port}/api/diagnostics/bundle.txt`);
+    assert.equal(res.status, 500);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('content-disposition'), null, '500 error must not include download attachment header');
+    assert.match(res.headers.get('content-type') || '', /application\/json/i);
+  } finally {
+    failServer.close();
+  }
+});
+
+// --- Item 6: Headless Chrome browser test with shared test/cdp-helper.js -----
+
+test('PR-11 (Item 6, Browser): Copy, Download, and bundle.txt produce identical text; failed load disables Copy/Download cleanly; link & page absent without capability', { timeout: 30_000 }, async (t) => {
+  const chromePath = requireChrome(t);
+  if (!chromePath) return;
+
+  const dir = mkTmpDir('pfd-diag-browser-');
+  const fixedNowMs = Date.parse('2026-12-04T20:00:00Z');
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    pkg: { version: '1.1.0', repo: 'danielaicc/live-financial-dashboard' },
+    now: () => fixedNowMs,
+    createPlaid: (cfg) => createFakePlaid({ env: cfg.env, enabled: cfg.enabled }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+
+  // Also spin up a direct createApp server WITHOUT diagnostics capability (like the live demo).
+  const noDiagDb = openDatabase(':memory:');
+  const noDiagApp = createApp({ db: noDiagDb, plaid: createFakePlaid() });
+  const noDiagServer = await new Promise((resolve) => {
+    const s = noDiagApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-diag-cdp-' });
+  try {
+    await runtime.start();
+    const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+    const noDiagBase = `http://127.0.0.1:${noDiagServer.address().port}`;
+
+    // 1. Live runtime: navigate to Settings -> click Open diagnostics -> verify Copy === Download === bundle.txt.
+    await cdp.send('Page.navigate', { url: `${base}/#/settings` });
+    await cdp.waitFor(`(() => { const s = document.getElementById('diagnostics-section'); return Boolean(s && !s.hidden); })()`);
+
+    await cdp.evalJs(`document.querySelector('#diagnostics-section a[href="#/diagnostics"]').click()`);
+
+    await cdp.waitFor(
+      `(() => { const v = document.querySelector('.view[data-view="diagnostics"]'); const p = document.getElementById('dg-bundle'); return Boolean(v && !v.hidden && p && p.textContent.includes('Support Bundle')); })()`
+    );
+
+    // Focus should land on #dg-heading (not drop to BODY).
+    const activeId = await cdp.evalJs(`document.activeElement?.id || document.activeElement?.tagName`);
+    assert.equal(activeId, 'dg-heading', 'Open diagnostics must move focus to #dg-heading, not BODY');
+
+    // Capture Copy text and Download Blob text in-page, and compare all three against GET /api/diagnostics/bundle.txt!
+    const browserResult = await cdp.evalJs(`(async () => {
+      let copiedText = null;
+      let downloadedText = null;
+      let downloadedFilename = null;
+
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          async writeText(text) {
+            copiedText = text;
+          },
+        },
+      });
+
+      const origCreateObjectURL = URL.createObjectURL.bind(URL);
+      const blobMap = new Map();
+      URL.createObjectURL = (blob) => {
+        const u = origCreateObjectURL(blob);
+        blobMap.set(u, blob);
+        return u;
+      };
+      const origClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function interceptedClick() {
+        if (this.download && blobMap.has(this.href)) {
+          downloadedFilename = this.download;
+          return;
+        }
+        return origClick.call(this);
+      };
+
+      const preText = document.getElementById('dg-bundle').textContent;
+      document.getElementById('dg-copy').click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      const dlBtn = document.getElementById('dg-download');
+      const prevAppend = document.body.append.bind(document.body);
+      let capturedBlob = null;
+      document.body.append = (...nodes) => {
+        for (const n of nodes) {
+          if (n && n.tagName === 'A' && n.download && blobMap.has(n.href)) {
+            capturedBlob = blobMap.get(n.href);
+            downloadedFilename = n.download;
+          }
+        }
+        return prevAppend(...nodes);
+      };
+      dlBtn.click();
+      document.body.append = prevAppend;
+      HTMLAnchorElement.prototype.click = origClick;
+      URL.createObjectURL = origCreateObjectURL;
+
+      if (capturedBlob) {
+        downloadedText = await capturedBlob.text();
+      }
+      return {
+        preText,
+        copiedText,
+        downloadedText,
+        downloadedFilename,
+        copyDisabled: document.getElementById('dg-copy').disabled,
+        downloadDisabled: document.getElementById('dg-download').disabled,
+      };
+    })()`);
+
+    const serverBundleTxt = await (await fetch(`${base}/api/diagnostics/bundle.txt`)).text();
+    assert.equal(browserResult.copyDisabled, false);
+    assert.equal(browserResult.downloadDisabled, false);
+    assert.equal(browserResult.downloadedFilename, 'finance-dashboard-diagnostics.txt');
+    assert.equal(browserResult.preText, serverBundleTxt, 'displayed bundle must match bundle.txt');
+    assert.equal(browserResult.copiedText, serverBundleTxt, 'Copy must produce identical text to bundle.txt');
+    assert.equal(browserResult.downloadedText, serverBundleTxt, 'Download must produce identical text to bundle.txt');
+
+    // 2. Item 4: failed Refresh shows one error message, disables Copy & Download, and throws zero uncaught errors.
+    const errState = await cdp.evalJs(`(async () => {
+      const uncaught = [];
+      const onReject = (e) => uncaught.push(String(e.reason));
+      window.addEventListener('unhandledrejection', onReject);
+
+      const origFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (String(input).includes('/api/diagnostics')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: 'Diagnostics temporarily unavailable.' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        return origFetch(input, init);
+      };
+
+      document.getElementById('dg-refresh').click();
+      await new Promise((r) => setTimeout(r, 80));
+
+      window.fetch = origFetch;
+      window.removeEventListener('unhandledrejection', onReject);
+      return {
+        errorHidden: document.getElementById('dg-error').hidden,
+        errorText: document.getElementById('dg-error').textContent,
+        contentHidden: document.getElementById('dg-content').hidden,
+        copyDisabled: document.getElementById('dg-copy').disabled,
+        downloadDisabled: document.getElementById('dg-download').disabled,
+        uncaught,
+      };
+    })()`);
+    assert.equal(errState.errorHidden, false, 'error alert must be shown on failed Refresh');
+    assert.match(errState.errorText, /unavailable/i);
+    assert.equal(errState.contentHidden, true, 'empty panels must be hidden on failed load');
+    assert.equal(errState.copyDisabled, true, 'Copy must be disabled when nothing is loaded');
+    assert.equal(errState.downloadDisabled, true, 'Download must be disabled when nothing is loaded');
+    assert.deepEqual(errState.uncaught, [], 'failed Refresh must not produce unhandled promise rejections');
+
+    // 3. Without capabilities.diagnostics (direct createApp / demo): link is absent and #/diagnostics is not shown.
+    await cdp.send('Page.navigate', { url: `${noDiagBase}/#/settings` });
+    await cdp.waitFor(`(() => { const v = document.querySelector('.view[data-view="settings"]'); return Boolean(v && !v.hidden); })()`);
+    const noDiagSettings = await cdp.evalJs(`({ sectionHidden: document.getElementById('diagnostics-section').hidden })`);
+    assert.equal(noDiagSettings.sectionHidden, true, 'diagnostics link section must be hidden without capability');
+
+    await cdp.send('Page.navigate', { url: `${noDiagBase}/#/diagnostics` });
+    await cdp.waitFor(`(() => { const ov = document.querySelector('.view[data-view="overview"]'); return Boolean(ov && !ov.hidden); })()`);
+    const noDiagView = await cdp.evalJs(
+      `({ diagHidden: document.querySelector('.view[data-view="diagnostics"]').hidden, overviewVisible: !document.querySelector('.view[data-view="overview"]').hidden })`
+    );
+    assert.equal(noDiagView.diagHidden, true, 'diagnostics view must stay hidden without capability');
+    assert.equal(noDiagView.overviewVisible, true, 'navigating to #/diagnostics without capability falls back to overview');
+  } finally {
+    await cdp.close();
+    await runtime.stop();
+    noDiagServer.close();
+    noDiagDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+

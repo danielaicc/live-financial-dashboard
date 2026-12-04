@@ -666,53 +666,73 @@ export function createRuntime({
       }
 
       const updates = getUpdateChecker(config);
-      const publicSettings = store.publicView();
       const databaseLocation = classifyDatabaseLocation(config.databasePath, {
         rootDir,
         env,
         hasCustomDatabasePath: Boolean(env.DATABASE_PATH),
       });
-      const plaidKeysSummary =
-        config.sources.plaid === 'environment'
-          ? {
-              clientIdSaved: Boolean(config.plaid.clientId),
-              sandboxSaved: Boolean(config.plaid.enabled && config.plaid.env === 'sandbox'),
-              sandboxVerified: false,
-              productionSaved: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
-              productionVerified: false,
-              realBanksActive: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
-            }
-          : {
-              clientIdSaved: Boolean(publicSettings.plaid.hasClientId),
-              sandboxSaved: Boolean(publicSettings.plaid.keys.sandbox.saved),
-              sandboxVerified: Boolean(publicSettings.plaid.keys.sandbox.verifiedAt),
-              productionSaved: Boolean(publicSettings.plaid.keys.production.saved),
-              productionVerified: Boolean(publicSettings.plaid.keys.production.verifiedAt),
-              realBanksActive: Boolean(
-                publicSettings.plaid.liveSince &&
-                  publicSettings.plaid.keys.production.saved &&
-                  publicSettings.plaid.keys.production.verifiedAt
-              ),
-            };
-      const diagnosticsService = createDiagnosticsService(() => ({
-        version: pkg.version,
-        cloudHost: config.cloudHost,
-        inDocker,
-        database: databaseLocation,
-        mode: config.mode,
-        environment: config.plaid.env,
-        plaidEnabled: config.plaid.enabled,
-        linkMode: config.plaid.linkMode,
-        plan: config.sources.plaid === 'app' ? publicSettings.plaid.plan : null,
-        sources: config.sources,
-        keys: plaidKeysSummary,
-        passwordSet: config.web.hasPassword,
-        remoteAccessConfigured: Boolean(config.web.enabled || config.web.loginOnMainPort),
-        redirectUriConfigured: Boolean(config.plaid.redirectUri),
-        mcpEnabled: Boolean(config.mcp.enabled),
-        db,
-        now,
-      }));
+      const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+      const readPublicSettingsSafe = () => {
+        try {
+          return store.publicView();
+        } catch (err) {
+          error('[diagnostics] settings read failed:', err instanceof Error ? err.name : 'Error');
+          return null;
+        }
+      };
+      const diagnosticsService = createDiagnosticsService(() => {
+        const livePublic = readPublicSettingsSafe();
+        const plaidKeysSummary =
+          config.sources.plaid === 'environment'
+            ? {
+                clientIdSaved: Boolean(config.plaid.clientId),
+                sandboxSaved: Boolean(config.plaid.enabled && config.plaid.env === 'sandbox'),
+                sandboxVerified: false,
+                productionSaved: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
+                productionVerified: false,
+                realBanksActive: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
+              }
+            : livePublic
+              ? {
+                  clientIdSaved: Boolean(livePublic.plaid.hasClientId),
+                  sandboxSaved: Boolean(livePublic.plaid.keys.sandbox.saved),
+                  sandboxVerified: Boolean(livePublic.plaid.keys.sandbox.verifiedAt),
+                  productionSaved: Boolean(livePublic.plaid.keys.production.saved),
+                  productionVerified: Boolean(livePublic.plaid.keys.production.verifiedAt),
+                  realBanksActive: Boolean(
+                    livePublic.plaid.liveSince &&
+                      livePublic.plaid.keys.production.saved &&
+                      livePublic.plaid.keys.production.verifiedAt
+                  ),
+                }
+              : {
+                  clientIdSaved: Boolean(config.plaid.clientId),
+                  sandboxSaved: Boolean(config.plaid.enabled && config.plaid.env === 'sandbox'),
+                  sandboxVerified: false,
+                  productionSaved: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
+                  productionVerified: false,
+                  realBanksActive: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
+                };
+        return {
+          version: pkg.version,
+          cloudHost: config.cloudHost,
+          inDocker,
+          database: databaseLocation,
+          mode: config.mode,
+          environment: config.plaid.env,
+          plaidEnabled: config.plaid.enabled,
+          linkMode: config.plaid.linkMode,
+          plan: config.sources.plaid === 'app' ? livePublic?.plaid.plan ?? null : null,
+          sources: config.sources,
+          keys: plaidKeysSummary,
+          passwordSet: config.web.hasPassword,
+          remoteAccessConfigured: Boolean(config.web.enabled || !LOOPBACK_HOSTS.has(config.host)),
+          redirectUriConfigured: Boolean(config.plaid.redirectUri),
+          mcpEnabled: Boolean(config.mcp.enabled),
+          db,
+          now,
+        };
+      });
       const diagnosticsRoutes = createDiagnosticsRoutes({ diagnosticsService });
 
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
@@ -724,7 +744,7 @@ export function createRuntime({
             webLogin,
             mode: config.mode,
             reload: (opts) => reload(opts),
-            services: { diagnostics: diagnosticsService },
+            services: {},
           }) || {}
         : {};
 

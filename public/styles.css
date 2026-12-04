@@ -660,5 +660,6 @@ table.stack td > .tag { align-self: flex-start; }
 .diag-row:first-child { border-top: 0; padding-top: 0; }
 .diag-row dt { color: var(--muted); font-size: 13.5px; }
 .diag-row dd { margin: 0; font-weight: 500; font-size: 14px; text-align: right; }
-.diag-bundle { margin: 0; padding: 14px 16px; border-radius: var(--r-sm, 10px); border: 1px solid var(--line); background: var(--surface-2, var(--bg)); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.55; overflow-x: auto; white-space: pre; color: var(--text); }
+.diag-bundle { margin: 0; padding: 14px 16px; border-radius: var(--r-sm, 10px); border: 1px solid var(--line); background: var(--surface-2, var(--bg)); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.55; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.diag-bundle:focus-visible, #dg-heading:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 

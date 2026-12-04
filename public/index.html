@@ -436,50 +436,53 @@
       <!-- DIAGNOSTICS -->
       <div class="view" data-view="diagnostics" hidden>
         <div class="page-head">
-          <h1>Diagnostics</h1>
+          <h1 id="dg-heading" tabindex="-1">Diagnostics</h1>
           <div class="head-actions">
             <button id="dg-refresh" type="button" class="ghost"><svg class="icon"><use href="#i-sync"/></svg>Refresh</button>
-            <button id="dg-download" type="button" class="ghost"><svg class="icon"><use href="#i-download"/></svg>Download</button>
-            <button id="dg-copy" type="button" class="primary"><svg class="icon"><use href="#i-copy"/></svg>Copy</button>
+            <button id="dg-download" type="button" class="ghost" disabled><svg class="icon"><use href="#i-download"/></svg>Download</button>
+            <button id="dg-copy" type="button" class="primary" disabled><svg class="icon"><use href="#i-copy"/></svg>Copy</button>
           </div>
         </div>
         <p class="note"><strong>Safe to share.</strong> This page and support bundle only include the fields below. Secrets, passwords, tokens, bank and account names, amounts, free-text bank error messages, file paths and device addresses are left out.</p>
-        <section class="panel">
-          <h2>Summary</h2>
-          <dl id="dg-summary" class="diag-list"></dl>
-        </section>
-        <div class="two-col">
+        <p id="dg-error" class="note warn" role="alert" hidden></p>
+        <div id="dg-content">
           <section class="panel">
-            <h2>Settings sources</h2>
-            <p class="muted lead">Where each group of settings comes from.</p>
-            <dl id="dg-sources" class="diag-list"></dl>
+            <h2>Summary</h2>
+            <dl id="dg-summary" class="diag-list"></dl>
           </section>
-          <section class="panel">
-            <h2>Saved keys &amp; access</h2>
-            <p class="muted lead">Yes or no only — values are never shown.</p>
-            <dl id="dg-keys" class="diag-list"></dl>
-          </section>
-        </div>
-        <div class="two-col">
-          <section class="panel">
-            <h2>Connections</h2>
-            <p class="muted lead">Counts by status only — no bank or account names.</p>
-            <dl id="dg-connections" class="diag-list"></dl>
-          </section>
-          <section class="panel">
-            <h2>Last sync</h2>
-            <p class="muted lead">Time, result and error code only — no bank messages.</p>
-            <dl id="dg-sync" class="diag-list"></dl>
-          </section>
-        </div>
-        <section class="panel">
-          <div class="section-head">
-            <h2>Support bundle</h2>
-            <a href="#/settings" class="button">Back to Banks &amp; sync</a>
+          <div class="two-col">
+            <section class="panel">
+              <h2>Settings sources</h2>
+              <p class="muted lead">Where each group of settings comes from.</p>
+              <dl id="dg-sources" class="diag-list"></dl>
+            </section>
+            <section class="panel">
+              <h2>Saved keys &amp; access</h2>
+              <p class="muted lead">Yes or no only — values are never shown.</p>
+              <dl id="dg-keys" class="diag-list"></dl>
+            </section>
           </div>
-          <p class="muted lead">Plain text you can read before sending. Copy and Download produce this exact text.</p>
-          <pre id="dg-bundle" class="diag-bundle"></pre>
-        </section>
+          <div class="two-col">
+            <section class="panel">
+              <h2>Connections</h2>
+              <p class="muted lead">Counts by status only — no bank or account names.</p>
+              <dl id="dg-connections" class="diag-list"></dl>
+            </section>
+            <section class="panel">
+              <h2>Last sync</h2>
+              <p class="muted lead">Time, result and error code only — no bank messages.</p>
+              <dl id="dg-sync" class="diag-list"></dl>
+            </section>
+          </div>
+          <section class="panel">
+            <div class="section-head">
+              <h2>Support bundle</h2>
+              <a href="#/settings" class="button">Back to Banks &amp; sync</a>
+            </div>
+            <p class="muted lead">Plain text you can read before sending. Copy and Download produce this exact text.</p>
+            <pre id="dg-bundle" class="diag-bundle" tabindex="0" aria-label="Support bundle text"></pre>
+          </section>
+        </div>
       </div>
     </main>
 
