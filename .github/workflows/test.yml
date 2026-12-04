@@ -22,3 +22,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+
+  bare-install:
+    name: install on a bare computer
+    runs-on: ubuntu-latest
+    container: node:22-bookworm-slim
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - run: node -e "import('./src/db/index.js').then(({ openDatabase }) => { const db = openDatabase(':memory:'); db.close(); })"
+      - run: npm test
