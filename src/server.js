@@ -35,10 +35,13 @@ const webLogin = config.web.enabled || config.web.loginOnMainPort
 const pkg = readPackageInfo();
 const updates = createUpdateChecker({ currentVersion: pkg.version, repo: pkg.repo, enabled: config.updateCheck, cloudHost: config.cloudHost });
 
+const instanceId = (process.env.DASHBOARD_INSTANCE_ID || '').trim() || undefined;
+
 const app = createApp({
   db,
   updates,
   version: pkg.version,
+  instanceId,
   plaid,
   webLogin,
   connectionLimit: config.plaid.connectionLimit,
@@ -52,6 +55,7 @@ const app = createApp({
   },
 });
 
+const activeServers = [];
 const failListen = (label, host, port, err) => {
   console.error(`Could not start ${label} on ${host}:${port}: ${err?.message || err}`);
   process.exit(1);
@@ -70,6 +74,7 @@ const mainServer = app.listen(config.port, config.host, (err) => {
   console.log(`Database: ${config.databasePath}`);
 });
 mainServer.once('error', onMainListenError);
+activeServers.push(mainServer);
 
 // Other devices: the same app on its own port, password always required.
 // Point your tunnel or reverse proxy at this port (see docs/HOSTING.md).
@@ -81,6 +86,7 @@ if (config.web.enabled) {
     console.log(`Web app from other devices (password required): ${config.web.publicUrl}`);
   });
   publicServer.once('error', onPublicListenError);
+  activeServers.push(publicServer);
 }
 
 if (config.syncIntervalHours > 0) {
@@ -103,6 +109,25 @@ if (config.mcp.enabled) {
     if (!config.mcp.publicUrl) console.log('  (this computer only; set MCP_PUBLIC_URL to use it from anywhere, see docs/MCP.md)');
   });
   mcpServer.on('error', (err) => failListen('AI agent (MCP) server', config.mcp.host, config.mcp.port, err));
+  activeServers.push(mcpServer);
 } else {
   console.log('AI agent (MCP) server is off. Run `npm run mcp:setup` to turn it on (see docs/MCP.md).');
 }
+
+const shutdown = () => {
+  for (const s of activeServers) {
+    try {
+      s.close();
+    } catch {
+      // Ignore close errors during shutdown.
+    }
+  }
+  try {
+    db.close();
+  } catch {
+    // Ignore if already closed.
+  }
+  process.exit(0);
+};
+process.once('SIGTERM', shutdown);
+process.once('SIGINT', shutdown);

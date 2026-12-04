@@ -120,6 +120,19 @@ if [ "$STATUS" -ne 0 ]; then
   exit "$STATUS"
 fi
 
+ONE_SHOT=0
+for arg in "$@"; do
+  case "$arg" in
+    --stop|--status|--autostart-on|--autostart-off|--autostart-status|--check-docker)
+      ONE_SHOT=1
+      ;;
+  esac
+done
+
 echo ""
-echo "You can close this window; the dashboard stays running in the background."
+if [ "$ONE_SHOT" -eq 1 ]; then
+  echo "You can close this window."
+else
+  echo "You can close this window; the dashboard stays running in the background."
+fi
 pause_if_interactive

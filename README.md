@@ -131,12 +131,24 @@ installer from nodejs.org and click through it with the default options.
 
 ### Step 3: Start the dashboard
 
-- **On Windows (Command Prompt — no WSL or Git Bash needed):** open the
-  unzipped folder that contains `package.json` in File Explorer, click the
-  address bar at the top, type `cmd` and press Enter. Run these two commands:
+- **On Windows (no terminal, WSL or Git Bash needed):** open the unzipped
+  folder that contains `Start Dashboard.bat` in File Explorer and double-click
+  **`Start Dashboard.bat`**. Because it came from an internet download and is
+  not signed with a paid Windows publisher certificate, Windows Defender
+  SmartScreen may show **"Windows protected your PC"** the first time: click
+  **More info**, then **Run anyway**. A window opens, installs the app's
+  required files on the first run (about a minute), starts the dashboard on
+  this computer only with no password and no `.env` file needed, and opens
+  **http://localhost:3000** in your browser. You can close that window once
+  the dashboard is open; double-clicking `Start Dashboard.bat` again later
+  opens your browser to the running dashboard.
+
+  If Windows will not open the file, open the unzipped folder that contains
+  `package.json` in File Explorer, click the address bar at the top, type
+  `cmd` and press Enter, and run:
 
   ```cmd
-  npm install
+  npm ci --omit=dev
   npm start
   ```
 
@@ -171,8 +183,14 @@ in your browser. **`localhost`** is an address that means "this computer only"
 — no other device on your network or the internet can open it, so no password
 is asked for on this computer.
 
-Press **Control + C** in that window to stop the dashboard (press **Y** if
-Windows asks to confirm).
+**To stop the dashboard:** double-click **`Stop Dashboard.bat`** (Windows) or
+**`Stop Dashboard.command`** (macOS), or press **Control + C** if you started
+it in a terminal window.
+
+**Optional — start automatically when you sign in:** open a terminal in the
+dashboard folder and run `node src/cli/launch.js --autostart-on` (uses your
+personal Windows Startup folder with no administrator rights, or a macOS
+LaunchAgent). Turn it off any time with `node src/cli/launch.js --autostart-off`.
 
 > **Want a password (for phone access) or automatic Plaid syncing right now?**
 > That uses a private settings file called **`.env`** — a plain text file in

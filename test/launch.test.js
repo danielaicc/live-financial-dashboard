@@ -18,7 +18,6 @@ import {
   checkPort,
   ensureDependencies,
   findPortOwner,
-  isDashboardProcess,
   isProcessAlive,
   launch,
   parseDotenvFile,
@@ -26,6 +25,7 @@ import {
   resolveLaunchPaths,
   status,
   stop,
+  verifyInstanceRecord,
   verifySqliteWorks,
   waitForHealthz,
   writePidRecord,
@@ -426,87 +426,121 @@ test('launch recovers from an old empty or unreadable launcher.lock instead of b
   }
 });
 
-test('launch takes over a 2-day-old lock naming a live unrelated PID, but waits for a 30-second-old live lock', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-lock-age-'));
-  const dbPath = path.join(dir, 'finance-production.db');
-  const lockFile = path.join(dir, 'launcher.lock');
-  const nowMs = Date.now();
+test(
+  'launch takes over a 2-day-old or future-dated lock naming a live unrelated PID, but waits for a 30-second-old live lock',
+  { timeout: 15_000 },
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-lock-age-'));
+    const dbPath = path.join(dir, 'finance-production.db');
+    const lockFile = path.join(dir, 'launcher.lock');
+    const nowMs = Date.now();
 
-  try {
-    // 1. Two-day-old well-formed lock naming a live unrelated process (process.pid): taken over immediately.
-    fs.writeFileSync(
-      lockFile,
-      JSON.stringify({ pid: process.pid, token: 'old-token', startedAt: nowMs - 48 * 60 * 60 * 1000 }),
-      { mode: 0o600 }
-    );
-    let healthy1 = false;
-    const res1 = await launch({
-      env: { PORT: '3461', DATABASE_PATH: dbPath },
-      readDotenv: false,
-      open: false,
-      log: () => {},
-      now: () => nowMs,
-      probePort: async () => !healthy1,
-      fetchImpl: async () => {
-        if (!healthy1) throw new Error('ECONNREFUSED');
-        return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) };
-      },
-      runNpmCi: () => ({ ok: true, output: '' }),
-      verifySqlite: () => true,
-      spawnServer: () => {
-        healthy1 = true;
-        return process.pid;
-      },
-      isAlive: () => true,
-      intervalMs: 20,
-      timeoutMs: 2000,
-    });
-    assert.equal(res1.status, 'started', '2-day-old lock naming a live reused PID must be taken over');
+    try {
+      // 1. Two-day-old well-formed lock naming a live unrelated process (process.pid): taken over immediately.
+      fs.writeFileSync(
+        lockFile,
+        JSON.stringify({ pid: process.pid, token: 'old-token', startedAt: nowMs - 48 * 60 * 60 * 1000 }),
+        { mode: 0o600 }
+      );
+      let healthy1 = false;
+      const res1 = await launch({
+        env: { PORT: '3461', DATABASE_PATH: dbPath },
+        readDotenv: false,
+        open: false,
+        log: () => {},
+        now: () => nowMs,
+        probePort: async () => !healthy1,
+        fetchImpl: async () => {
+          if (!healthy1) throw new Error('ECONNREFUSED');
+          return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) };
+        },
+        runNpmCi: () => ({ ok: true, output: '' }),
+        verifySqlite: () => true,
+        spawnServer: () => {
+          healthy1 = true;
+          return process.pid;
+        },
+        isAlive: () => true,
+        intervalMs: 20,
+        timeoutMs: 2000,
+      });
+      assert.equal(res1.status, 'started', '2-day-old lock naming a live reused PID must be taken over');
 
-    // 2. 30-second-old lock naming a live holder: waited for until the holder releases it.
-    fs.writeFileSync(
-      lockFile,
-      JSON.stringify({ pid: process.pid, token: 'recent-token', startedAt: nowMs - 30_000 }),
-      { mode: 0o600 }
-    );
-    const waitLogs = [];
-    let sleeps = 0;
-    let healthy2 = false;
-    const res2 = await launch({
-      env: { PORT: '3461', DATABASE_PATH: dbPath },
-      readDotenv: false,
-      open: false,
-      log: (l) => waitLogs.push(l),
-      now: () => nowMs,
-      sleep: async () => {
-        sleeps += 1;
-        if (sleeps === 2) {
-          // Holder finishes and removes its lock; server is now healthy.
-          fs.rmSync(lockFile, { force: true });
-          healthy2 = true;
-        }
-      },
-      probePort: async () => !healthy2,
-      fetchImpl: async () => {
-        if (!healthy2) throw new Error('ECONNREFUSED');
-        return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) };
-      },
-      runNpmCi: () => ({ ok: true, output: '' }),
-      verifySqlite: () => true,
-      spawnServer: () => {
-        throw new Error('must not steal a 30-second-old live lock');
-      },
-      isAlive: () => true,
-      intervalMs: 20,
-      timeoutMs: 2000,
-    });
-    assert.equal(res2.status, 'already_running');
-    assert.ok(sleeps >= 2, 'must wait for a 30-second-old live lock instead of taking it over');
-    assert.ok(waitLogs.some((l) => /waiting for it/i.test(l)));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+      // 2. Lock dated 2 hours in the future (after a clock rollback): taken over immediately.
+      fs.writeFileSync(
+        lockFile,
+        JSON.stringify({ pid: process.pid, token: 'future-token', startedAt: nowMs + 2 * 60 * 60 * 1000 }),
+        { mode: 0o600 }
+      );
+      let healthyFuture = false;
+      const resFuture = await launch({
+        env: { PORT: '3461', DATABASE_PATH: dbPath },
+        readDotenv: false,
+        open: false,
+        log: () => {},
+        now: () => nowMs,
+        probePort: async () => !healthyFuture,
+        fetchImpl: async () => {
+          if (!healthyFuture) throw new Error('ECONNREFUSED');
+          return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) };
+        },
+        runNpmCi: () => ({ ok: true, output: '' }),
+        verifySqlite: () => true,
+        spawnServer: () => {
+          healthyFuture = true;
+          return process.pid;
+        },
+        isAlive: () => true,
+        intervalMs: 20,
+        timeoutMs: 2000,
+      });
+      assert.equal(resFuture.status, 'started', 'future-dated lock after clock rollback must be taken over');
+
+      // 3. 30-second-old lock naming a live holder: waited for until the holder releases it.
+      fs.writeFileSync(
+        lockFile,
+        JSON.stringify({ pid: process.pid, token: 'recent-token', startedAt: nowMs - 30_000 }),
+        { mode: 0o600 }
+      );
+      const waitLogs = [];
+      let sleeps = 0;
+      let healthy2 = false;
+      const res2 = await launch({
+        env: { PORT: '3461', DATABASE_PATH: dbPath },
+        readDotenv: false,
+        open: false,
+        log: (l) => waitLogs.push(l),
+        now: () => nowMs,
+        sleep: async () => {
+          sleeps += 1;
+          if (sleeps === 2) {
+            // Holder finishes and removes its lock; server is now healthy.
+            fs.rmSync(lockFile, { force: true });
+            healthy2 = true;
+          }
+        },
+        probePort: async () => !healthy2,
+        fetchImpl: async () => {
+          if (!healthy2) throw new Error('ECONNREFUSED');
+          return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) };
+        },
+        runNpmCi: () => ({ ok: true, output: '' }),
+        verifySqlite: () => true,
+        spawnServer: () => {
+          throw new Error('must not steal a 30-second-old live lock');
+        },
+        isAlive: () => true,
+        intervalMs: 20,
+        timeoutMs: 2000,
+      });
+      assert.equal(res2.status, 'already_running');
+      assert.ok(sleeps >= 2, 'must wait for a 30-second-old live lock instead of taking it over');
+      assert.ok(waitLogs.some((l) => /waiting for it/i.test(l)));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
-});
+);
 
 test('launch takes over a stale lock atomically via rename so two starters never both enter', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-stale-lock-'));
@@ -571,39 +605,68 @@ test('launch takes over a stale lock atomically via rename so two starters never
   }
 });
 
-test('isDashboardProcess requires Node + this folder full path (supports spaces in Node path, rejects bare src/server.js, other folders, tail -f, and node -e)', () => {
-  const myRoot = '/Users/Jane Doe/live-financial-dashboard';
-  const myServer = path.resolve(myRoot, 'src', 'server.js');
-  const otherServer = path.resolve('/Users/Jane Doe/other-project', 'src', 'server.js');
-  const fnmNode = '/Users/Jane Doe/Library/Application Support/fnm/node-versions/v22.0.0/installation/bin/node';
+test('verifyInstanceRecord requires a live process and an exact matching /healthz instance id across all systems', async () => {
+  const paths = { port: 3458, probeHost: '127.0.0.1' };
+  const record = { pid: 4242, port: 3458, host: '127.0.0.1', instance: 'inst-ours-123' };
 
-  const linuxFs = (argv) => ({
-    realpathSync: (p) => p,
-    readFileSync: () => argv.join('\0'),
+  // Matching live process + matching instance id -> proved.
+  const ok = await verifyInstanceRecord({
+    record,
+    paths,
+    isAlive: () => true,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0', instance: 'inst-ours-123' }) }),
   });
+  assert.equal(ok.proved, true);
 
-  // Linux: node + exact full path matches; relative, other folder, tail -f, or node -e does NOT.
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', myServer]) }), true);
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs([fnmNode, myServer]) }), true);
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', 'src/server.js']) }), false);
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', otherServer]) }), false);
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/tail', '-f', myServer]) }), false);
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'linux', fsImpl: linuxFs(['/usr/bin/node', '-e', '1', myServer]) }), false);
+  // Dead process -> not proved even if /healthz answers.
+  const dead = await verifyInstanceRecord({
+    record,
+    paths,
+    isAlive: () => false,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0', instance: 'inst-ours-123' }) }),
+  });
+  assert.equal(dead.proved, false);
 
-  // macOS: node (including fnm path with spaces) + full path matches; relative, other folder, tail -f, or node -e does NOT.
-  const darwinRun = (stdout) => () => ({ status: 0, stdout });
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/local/bin/node ${myServer}\n`) }), true);
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`${fnmNode} ${myServer}\n`) }), true);
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun('/usr/local/bin/node src/server.js\n') }), false);
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/local/bin/node ${otherServer}\n`) }), false);
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/bin/tail -f ${myServer}\n`) }), false);
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'darwin', fsImpl: { realpathSync: (p) => p }, run: darwinRun(`/usr/local/bin/node -e 1 ${myServer}\n`) }), false);
+  // Dashboard started another way (no instance field) -> not proved.
+  const unmanaged = await verifyInstanceRecord({
+    record,
+    paths,
+    isAlive: () => true,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) }),
+  });
+  assert.equal(unmanaged.proved, false);
 
-  // Windows (until PR-03): returns 'unknown'.
-  assert.equal(isDashboardProcess(123, myRoot, { platform: 'win32' }), 'unknown');
+  // Another copy of the dashboard in another folder (different instance id) -> not proved.
+  const otherCopy = await verifyInstanceRecord({
+    record,
+    paths,
+    isAlive: () => true,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0', instance: 'inst-other-999' }) }),
+  });
+  assert.equal(otherCopy.proved, false);
+
+  // Live unrelated PID with nothing answering /healthz -> not proved.
+  const unrelated = await verifyInstanceRecord({
+    record,
+    paths,
+    isAlive: () => true,
+    fetchImpl: async () => {
+      throw new Error('ECONNREFUSED');
+    },
+  });
+  assert.equal(unrelated.proved, false);
+
+  // Record without an instance id -> never proved.
+  const noId = await verifyInstanceRecord({
+    record: { pid: 4242, port: 3458, host: '127.0.0.1' },
+    paths,
+    isAlive: () => true,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0', instance: 'inst-ours-123' }) }),
+  });
+  assert.equal(noId.proved, false);
 });
 
-test('status and stop never act on an unrelated process or another project running src/server.js, and stop refuses without proof', async () => {
+test('status and stop never signal an unproved process: dead PID, reused PID, unmanaged dashboard, or another folder copy', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-stale-pid-'));
   const otherProject = fs.mkdtempSync(path.join(os.tmpdir(), 'other-project-'));
   fs.mkdirSync(path.join(otherProject, 'src'), { recursive: true });
@@ -613,82 +676,99 @@ test('status and stop never act on an unrelated process or another project runni
   const pidFile = path.join(dir, 'launcher.pid');
   const env = { PORT: '3458', DATABASE_PATH: dbPath };
 
-  // Spawn ANOTHER project's `node src/server.js` (relative path in another directory).
   const decoy = spawn(process.execPath, ['src/server.js'], { cwd: otherProject, stdio: 'ignore' });
   try {
     assert.ok(isProcessAlive(decoy.pid));
-    writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
 
-    // Even when /healthz answers (a dashboard started another way), status does not claim the decoy's PID
-    // and deletes the stale record; stop NEVER signals the decoy.
-    const healthyFetch = async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) });
-    const st = await status({
+    // 1. Record whose process is gone -> clears record, stops nothing, says not running.
+    writePidRecord(pidFile, { pid: 999_999_999, port: 3458, host: '127.0.0.1', instance: 'inst-dead', startedAt: new Date().toISOString() });
+    let killCalls = 0;
+    const deadLogs = [];
+    const stoppedDead = await stop({
       env,
       readDotenv: false,
-      fetchImpl: healthyFetch,
-      log: () => {},
+      isAlive: () => false,
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      killProcess: () => {
+        killCalls += 1;
+      },
+      log: (l) => deadLogs.push(l),
     });
-    assert.equal(st.running, true);
-    assert.equal(st.pid, null, 'status must not attribute a running dashboard to an unrelated PID');
-    assert.equal(fs.existsSync(pidFile), false, 'stale record pointing at another project must be deleted');
-    assert.equal(isProcessAlive(decoy.pid), true, 'status must never affect another project');
+    assert.equal(stoppedDead.stopped, false);
+    assert.equal(stoppedDead.reason, 'not_running');
+    assert.equal(killCalls, 0);
+    assert.equal(fs.existsSync(pidFile), false, 'record whose process is gone must be cleared');
 
-    // Re-write the stale record pointing at the other project's `src/server.js` and verify stop() refuses.
-    writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
-    const stopLogs = [];
-    const stoppedOther = await stop({
-      env,
-      readDotenv: false,
-      fetchImpl: healthyFetch,
-      log: (l) => stopLogs.push(l),
-    });
-    assert.equal(stoppedOther.stopped, false);
-    assert.equal(stoppedOther.reason, 'not_managed');
-    assert.match(stopLogs.join('\n'), /not started by Start Dashboard/i);
-    assert.equal(fs.existsSync(pidFile), false, 'stale record must be deleted by stop');
-    assert.equal(isProcessAlive(decoy.pid), true, 'stop must NEVER signal another project running src/server.js');
-
-    // When nothing answers /healthz either, stop reports not_running.
-    writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
-    const stoppedNone = await stop({
+    // 2. Record whose PID now belongs to another program (live decoy, nothing on /healthz) -> stops nothing, keeps record, says what was found.
+    writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', instance: 'inst-ours', startedAt: new Date().toISOString() });
+    const reusedLogs = [];
+    const stoppedReused = await stop({
       env,
       readDotenv: false,
       fetchImpl: async () => {
         throw new Error('ECONNREFUSED');
       },
-      log: () => {},
+      killProcess: () => {
+        killCalls += 1;
+      },
+      log: (l) => reusedLogs.push(l),
     });
-    assert.equal(stoppedNone.stopped, false);
-    assert.equal(stoppedNone.reason, 'not_running');
-    assert.equal(isProcessAlive(decoy.pid), true);
+    assert.equal(stoppedReused.stopped, false);
+    assert.equal(stoppedReused.reason, 'unverified');
+    assert.equal(killCalls, 0);
+    assert.equal(isProcessAlive(decoy.pid), true, 'stop must NEVER signal an unrelated live process');
+    assert.equal(fs.existsSync(pidFile), true, 'record for live unproved PID must not be silently removed');
+    assert.match(reusedLogs.join('\n'), /Nothing was stopped/i);
 
-    // Where there is no proof (e.g. Windows until PR-03), stop() signals nothing, keeps record, and gives one action.
-    writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
-    let killCalls = 0;
-    await assert.rejects(
-      () =>
-        stop({
-          env,
-          readDotenv: false,
-          verifyOwner: () => 'unknown',
-          killProcess: () => {
-            killCalls += 1;
-          },
-          log: () => {},
-        }),
-      (err) => {
-        assertOneProblemOneAction(err, 'STOP_UNSUPPORTED');
-        return true;
-      }
-    );
-    assert.equal(killCalls, 0, 'stop must signal nothing when ownership cannot be proved');
-    assert.equal(fs.existsSync(pidFile), true, 'unverified record should not be silently deleted');
+    // 3. Dashboard on the recorded port started another way (no instance field) -> status does not claim decoy PID; stop signals nothing.
+    const unmanagedFetch = async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) });
+    const st = await status({ env, readDotenv: false, fetchImpl: unmanagedFetch, log: () => {} });
+    assert.equal(st.running, true);
+    assert.equal(st.pid, null, 'status must not attribute an unmanaged dashboard to an unrelated PID');
+
+    const unmanagedLogs = [];
+    const stoppedUnmanaged = await stop({
+      env,
+      readDotenv: false,
+      fetchImpl: unmanagedFetch,
+      killProcess: () => {
+        killCalls += 1;
+      },
+      log: (l) => unmanagedLogs.push(l),
+    });
+    assert.equal(stoppedUnmanaged.stopped, false);
+    assert.equal(stoppedUnmanaged.reason, 'not_managed');
+    assert.equal(killCalls, 0);
+    assert.equal(isProcessAlive(decoy.pid), true);
+    assert.match(unmanagedLogs.join('\n'), /not started by Start Dashboard/i);
+
+    // 4. Another copy of the dashboard in another folder (different instance id) -> stops nothing and says so clearly.
+    const otherCopyFetch = async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0', instance: 'inst-other-folder' }) });
+    const otherLogs = [];
+    const stoppedOtherCopy = await stop({
+      env,
+      readDotenv: false,
+      fetchImpl: otherCopyFetch,
+      killProcess: () => {
+        killCalls += 1;
+      },
+      log: (l) => otherLogs.push(l),
+    });
+    assert.equal(stoppedOtherCopy.stopped, false);
+    assert.equal(stoppedOtherCopy.reason, 'different_instance');
+    assert.equal(killCalls, 0);
+    assert.equal(isProcessAlive(decoy.pid), true);
+    assert.match(otherLogs.join('\n'), /Another copy/i);
   } finally {
+    const exitDone = new Promise((resolve) => decoy.once('exit', resolve));
     try {
       decoy.kill('SIGKILL');
     } catch {
       // Ignore if already gone.
     }
+    await Promise.race([exitDone, new Promise((r) => setTimeout(r, 2000))]);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(otherProject, { recursive: true, force: true });
   }
@@ -704,6 +784,7 @@ test('src/server.js exits non-zero when its port is already in use', async () =>
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
+        SystemRoot: process.env.SystemRoot,
         PORT: String(busyPort),
         HOST: '127.0.0.1',
         DATABASE_PATH: path.join(dir, 'finance-production.db'),
@@ -720,7 +801,7 @@ test('src/server.js exits non-zero when its port is already in use', async () =>
   }
 });
 
-test('launch starts the real server with minimal env and no .env, records PID, reports --status, and stops with --stop', async () => {
+test('launch starts the real server with minimal env and no .env, records PID and instance id, reports --status, and stops with --stop', async () => {
   const tmpSrv = net.createServer();
   await new Promise((resolve) => tmpSrv.listen(0, '127.0.0.1', resolve));
   const port = tmpSrv.address().port;
@@ -745,12 +826,15 @@ test('launch starts the real server with minimal env and no .env, records PID, r
     assert.ok(Number.isInteger(started.pid) && started.pid > 0);
     assert.equal(started.health.ok, true);
     assert.equal(started.health.app, APP_ID);
+    assert.ok(typeof started.instance === 'string' && started.instance.length >= 16);
+    assert.equal(started.health.instance, started.instance);
     assert.deepEqual(opened, [`http://localhost:${port}`]);
 
     const pidFile = path.join(tempDataDir, 'launcher.pid');
     const rec = readPidRecord(pidFile);
     assert.equal(rec.pid, started.pid);
     assert.equal(rec.port, port);
+    assert.equal(rec.instance, started.instance);
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(pidFile).mode & 0o777, 0o600);
     }
@@ -759,6 +843,7 @@ test('launch starts the real server with minimal env and no .env, records PID, r
     assert.equal(st.running, true);
     assert.equal(st.pid, started.pid);
     assert.equal(st.health.ok, true);
+    assert.equal(st.health.instance, started.instance);
 
     const stopped = await stop({ env, readDotenv: false, log: () => {} });
     assert.equal(stopped.stopped, true);
