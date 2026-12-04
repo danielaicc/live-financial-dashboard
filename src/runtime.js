@@ -77,49 +77,49 @@ function ensureUiSettingsTable(db) {
  * from `oldDb` once the swap succeeds (move semantics, D5 + Invariant I6).
  */
 function stageCrossDbState(oldDb, nextDb, nowSeconds) {
-  const movedTokenHashes = [];
+  const sessionRows = tableExists(oldDb, 'web_sessions')
+    ? oldDb
+        .prepare('SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ?')
+        .all(nowSeconds)
+    : [];
 
-  if (tableExists(oldDb, 'web_sessions')) {
-    const rows = oldDb
-      .prepare('SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ?')
-      .all(nowSeconds);
-    if (rows.length > 0) {
-      ensureWebSessionsTable(nextDb);
-      const insert = nextDb.prepare(
-        'INSERT OR REPLACE INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, ?)'
-      );
-      const tx = nextDb.transaction((items) => {
-        for (const r of items) {
-          insert.run(r.token_hash, r.expires_at, r.created_at);
-        }
-      });
-      tx(rows);
-      for (const r of rows) movedTokenHashes.push(r.token_hash);
-    }
-  }
-
+  let uiRows = [];
   if (tableExists(oldDb, 'ui_settings')) {
     const rows = oldDb.prepare('SELECT key, value_json, updated_at FROM ui_settings').all();
     if (rows.length > 0) {
       const targetHasRows =
         tableExists(nextDb, 'ui_settings') &&
         nextDb.prepare('SELECT COUNT(*) FROM ui_settings').pluck().get() > 0;
-      if (!targetHasRows) {
-        ensureUiSettingsTable(nextDb);
-        const insert = nextDb.prepare(
-          'INSERT OR REPLACE INTO ui_settings (key, value_json, updated_at) VALUES (?, ?, ?)'
-        );
-        const tx = nextDb.transaction((items) => {
-          for (const r of items) {
-            insert.run(r.key, r.value_json, r.updated_at);
-          }
-        });
-        tx(rows);
-      }
+      if (!targetHasRows) uiRows = rows;
     }
   }
 
-  return movedTokenHashes;
+  if (sessionRows.length === 0 && uiRows.length === 0) return [];
+
+  const copyAll = nextDb.transaction(() => {
+    if (sessionRows.length > 0) {
+      ensureWebSessionsTable(nextDb);
+      const insertSession = nextDb.prepare(
+        'INSERT OR REPLACE INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, ?)'
+      );
+      for (const r of sessionRows) {
+        insertSession.run(r.token_hash, r.expires_at, r.created_at);
+      }
+    }
+
+    if (uiRows.length > 0) {
+      ensureUiSettingsTable(nextDb);
+      const insertUi = nextDb.prepare(
+        'INSERT OR REPLACE INTO ui_settings (key, value_json, updated_at) VALUES (?, ?, ?)'
+      );
+      for (const r of uiRows) {
+        insertUi.run(r.key, r.value_json, r.updated_at);
+      }
+    }
+  });
+  copyAll();
+
+  return sessionRows.map((r) => r.token_hash);
 }
 
 /** Removes moved sessions from a database (after a swap succeeds, or on rollback). */
@@ -474,13 +474,17 @@ export function createRuntime({
       },
 
       trackSync(promise) {
-        activeSyncs.add(promise);
-        promise
-          .catch(() => {})
-          .finally(() => {
-            activeSyncs.delete(promise);
-          });
-        return promise;
+        const tracked = Promise.resolve(promise).finally(() => {
+          activeSyncs.delete(tracked);
+          gen.maybeClose();
+        });
+        activeSyncs.add(tracked);
+        tracked.catch(() => {});
+        return tracked;
+      },
+
+      hasActiveWork() {
+        return gen.inFlight > 0 || activeSyncs.size > 0 || Boolean(gen.app?.locals?.getSyncInFlight?.());
       },
 
       async waitForActiveSyncs(maxWaitMs = Infinity) {
@@ -618,7 +622,7 @@ export function createRuntime({
 
       maybeClose() {
         if (!gen.retired || gen.closed) return;
-        if (gen.inFlight <= 0) {
+        if (!gen.hasActiveWork()) {
           gen.closeDbNow();
         }
       },
@@ -627,10 +631,14 @@ export function createRuntime({
         if (gen.retired) return;
         gen.retired = true;
         gen.cancelAllTimers();
-        if (gen.inFlight <= 0) {
+        if (!gen.hasActiveWork()) {
           gen.closeDbNow();
         } else {
           retiredGenerations.add(gen);
+          const httpSync = gen.app?.locals?.getSyncInFlight?.();
+          if (httpSync && !activeSyncs.has(httpSync)) {
+            httpSync.catch(() => {}).finally(() => gen.maybeClose());
+          }
           closeGraceTimer = setTimeout(() => {
             gen.closeDbNow();
           }, oldDbCloseGraceMs);
@@ -813,6 +821,7 @@ export function createRuntime({
     }
 
     let schedulePaused = false;
+    let swapped = false;
     let nextGen = null;
     let openedPublicServer = null;
     let openedPublicAddr = null;
@@ -846,85 +855,136 @@ export function createRuntime({
         await listenServer(openedMcpServer, nextConfig.mcp.port, nextConfig.mcp.host, 'AI agent (MCP) server');
       }
 
-      // Step 7: swap in one synchronous step with no `await` inside: write
-      // sessions to the new DB, switch `current`, swap listener pointers,
-      // delete moved sessions from the old DB, and cancel all old timers.
+      // Step 7: swap in one synchronous step with no `await` inside: copy
+      // sessions and ui_settings atomically in one transaction, switch `current`,
+      // swap listener pointers, delete moved sessions from the old DB, and retire
+      // the old generation. Once `current = nextGen` runs, nothing after the swap
+      // may fail `reload()`.
       const dbChanged = normalizeDbKey(oldGen.config.databasePath) !== normalizeDbKey(nextConfig.databasePath);
       let movedTokenHashes = [];
+      if (dbChanged) {
+        movedTokenHashes = stageCrossDbState(oldGen.db, nextGen.db, Math.floor(now() / 1000));
+      }
+
       let oldPublicToRetire = null;
       let oldMcpToRetire = null;
+      let publicOpened = false;
+      let mcpOpened = false;
 
-      try {
-        if (dbChanged) {
-          movedTokenHashes = stageCrossDbState(oldGen.db, nextGen.db, Math.floor(now() / 1000));
+      current = nextGen;
+      swapped = true;
+
+      if (!wantPublicKey) {
+        oldPublicToRetire = publicServer;
+        publicServer = null;
+        publicListenKey = null;
+        activePublicPort = null;
+      } else if (openedPublicServer) {
+        oldPublicToRetire = publicServer;
+        publicServer = openedPublicServer;
+        publicListenKey = wantPublicKey;
+        activePublicPort = openedPublicAddr?.port ?? nextConfig.web.port;
+        openedPublicServer = null;
+        publicOpened = true;
+      }
+
+      if (!wantMcpKey) {
+        oldMcpToRetire = mcpServer;
+        mcpServer = null;
+        mcpListenKey = null;
+      } else if (openedMcpServer) {
+        oldMcpToRetire = mcpServer;
+        mcpServer = openedMcpServer;
+        mcpListenKey = wantMcpKey;
+        openedMcpServer = null;
+        mcpOpened = true;
+      }
+
+      const logPostSwapError = (step, postErr) => {
+        try {
+          error(`[reload] ${step} failed:`, postErr instanceof Error ? postErr.name : 'Error');
+        } catch {
+          // Ignore logger failure after swap.
         }
+      };
 
-        current = nextGen;
-
-        if (!wantPublicKey) {
-          oldPublicToRetire = publicServer;
-          publicServer = null;
-          publicListenKey = null;
-          activePublicPort = null;
-        } else if (openedPublicServer) {
-          oldPublicToRetire = publicServer;
-          publicServer = openedPublicServer;
-          publicListenKey = wantPublicKey;
-          activePublicPort = openedPublicAddr?.port ?? nextConfig.web.port;
-          openedPublicServer = null;
+      if (publicOpened) {
+        try {
           log(`Web app from other devices (password required): ${nextConfig.web.publicUrl}`);
+        } catch (postErr) {
+          logPostSwapError('public banner log', postErr);
         }
-
-        if (!wantMcpKey) {
-          oldMcpToRetire = mcpServer;
-          mcpServer = null;
-          mcpListenKey = null;
-        } else if (openedMcpServer) {
-          oldMcpToRetire = mcpServer;
-          mcpServer = openedMcpServer;
-          mcpListenKey = wantMcpKey;
-          openedMcpServer = null;
+      }
+      if (mcpOpened) {
+        try {
           log(`AI agent (MCP) server: ${nextGen.mcpUrl?.href ?? `http://${nextConfig.mcp.host}:${nextConfig.mcp.port}/mcp`}`);
           if (!nextConfig.mcp.publicUrl) {
             log('  (this computer only; set MCP_PUBLIC_URL to use it from anywhere, see docs/MCP.md)');
           }
+        } catch (postErr) {
+          logPostSwapError('MCP banner log', postErr);
         }
+      }
 
-        if (movedTokenHashes.length > 0) {
+      if (movedTokenHashes.length > 0) {
+        try {
           deleteSessionsByHash(oldGen.db, movedTokenHashes);
+        } catch (postErr) {
+          logPostSwapError('old session cleanup', postErr);
         }
+      }
+
+      try {
         oldGen.retire();
-      } catch (swapErr) {
-        if (current !== nextGen && movedTokenHashes.length > 0) {
-          try {
-            deleteSessionsByHash(nextGen.db, movedTokenHashes);
-          } catch {
-            // Ignore cleanup failure during rollback.
-          }
-        }
-        throw swapErr;
+      } catch (postErr) {
+        logPostSwapError('old generation retire', postErr);
       }
 
       // Step 8: retire unwanted listeners WITHOUT waiting for open connections,
       // keep the sync schedule's due time without triggering a fresh 10s sync,
       // re-arm follow-up syncs, and notify the link guard.
-      if (oldPublicToRetire) retireServer(oldPublicToRetire);
-      if (oldMcpToRetire) retireServer(oldMcpToRetire);
-
-      if (nextConfig.syncIntervalHours <= 0) {
-        nextSyncDueAt = null;
-      } else {
-        const intervalMs = nextConfig.syncIntervalHours * 60 * 60 * 1000;
-        if (nextSyncDueAt === null) {
-          nextSyncDueAt = now() + intervalMs;
-        } else {
-          nextSyncDueAt = Math.min(nextSyncDueAt, now() + intervalMs);
+      if (oldPublicToRetire) {
+        try {
+          retireServer(oldPublicToRetire);
+        } catch (postErr) {
+          logPostSwapError('public listener retire', postErr);
         }
-        nextGen.startSchedule(nextSyncDueAt);
+      }
+      if (oldMcpToRetire) {
+        try {
+          retireServer(oldMcpToRetire);
+        } catch (postErr) {
+          logPostSwapError('MCP listener retire', postErr);
+        }
       }
 
-      nextGen.armFollowUps();
-      await linkGuard?.onEnterGeneration?.(nextGen);
+      try {
+        if (nextConfig.syncIntervalHours <= 0) {
+          nextSyncDueAt = null;
+        } else {
+          const intervalMs = nextConfig.syncIntervalHours * 60 * 60 * 1000;
+          if (nextSyncDueAt === null) {
+            nextSyncDueAt = now() + intervalMs;
+          } else {
+            nextSyncDueAt = Math.min(nextSyncDueAt, now() + intervalMs);
+          }
+          nextGen.startSchedule(nextSyncDueAt);
+        }
+      } catch (postErr) {
+        logPostSwapError('sync schedule restart', postErr);
+      }
+
+      try {
+        nextGen.armFollowUps();
+      } catch (postErr) {
+        logPostSwapError('follow-up re-arm', postErr);
+      }
+
+      try {
+        await linkGuard?.onEnterGeneration?.(nextGen);
+      } catch (postErr) {
+        logPostSwapError('link guard notify', postErr);
+      }
 
       return { reloaded: true, generation: nextGen.id, mode: nextConfig.mode, databasePath: nextConfig.databasePath };
     } catch (err) {
@@ -939,7 +999,19 @@ export function createRuntime({
       throw err;
     } finally {
       if (linkPaused) {
-        await linkGuard?.resumeLinkWork?.();
+        if (swapped) {
+          try {
+            await linkGuard?.resumeLinkWork?.();
+          } catch (postErr) {
+            try {
+              error('[reload] resume link work failed:', postErr instanceof Error ? postErr.name : 'Error');
+            } catch {
+              // Ignore logger failure after swap.
+            }
+          }
+        } else {
+          await linkGuard?.resumeLinkWork?.();
+        }
       }
     }
   }
