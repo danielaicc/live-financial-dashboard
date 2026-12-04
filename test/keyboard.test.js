@@ -124,6 +124,7 @@ async function createCdpClient(chromePath) {
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   await send('Page.enable', {}, sessionId);
   await send('Runtime.enable', {}, sessionId);
+  await send('Page.bringToFront', {}, sessionId);
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, sessionId);
 
   const evalJs = async (expression) => {
@@ -152,7 +153,15 @@ async function createCdpClient(chromePath) {
       if (await evalJs(predicateExpr)) return;
       await new Promise((r) => setTimeout(r, 40));
     }
-    throw new Error(`Timed out waiting for: ${predicateExpr}`);
+    const diag = await evalJs(`JSON.stringify({
+      hash: location.hash,
+      hasFocus: document.hasFocus(),
+      active: document.activeElement?.tagName + '#' + (document.activeElement?.id || ''),
+      askOpen: document.getElementById('ask')?.open,
+      askRet: document.getElementById('ask')?.returnValue,
+      toasts: document.getElementById('toasts')?.textContent,
+    })`).catch(() => '');
+    throw new Error(`Timed out waiting for: ${predicateExpr} (state: ${diag})`);
   };
 
   const close = async () => {
