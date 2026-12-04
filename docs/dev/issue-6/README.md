@@ -15,6 +15,7 @@ issue into pull requests.
 | [plaid-wizard.md](plaid-wizard.md) | Binding design: entering and checking Plaid keys, Sandbox to real banks, error wording |
 | [hosted-link.md](hosted-link.md) | Binding design: linking from a phone or behind a pop-up blocker, and never losing a connection |
 | [acceptance.md](acceptance.md) | Definition of done, security invariants, hand test scripts, final sign-off |
+| [REVIEW.md](REVIEW.md) | How the architect reviews a pull request, the tools used, and how to pick the review up again in a new session |
 
 ## Who does what
 
