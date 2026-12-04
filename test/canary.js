@@ -106,6 +106,11 @@ export function createSucceedingPlaidAdapter({
         expiration: '2026-12-05T00:00:00Z',
         request_id: 'req-canary-link',
       };
+    } else if (url.endsWith('/link/token/get')) {
+      data = {
+        link_token: linkToken,
+        request_id: 'req-canary-link-get',
+      };
     } else if (url.endsWith('/item/public_token/exchange')) {
       data = {
         access_token: accessToken,

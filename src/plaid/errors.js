@@ -154,6 +154,17 @@ const ENTRIES = Object.freeze({
     title: 'Bank linking is not set up',
     action: 'Open Banks & sync and follow the steps.',
   },
+  LINK_NOT_SAVED: {
+    title: 'Could not save the bank connection in time',
+    action:
+      'Plaid created this connection, but the dashboard could not save it in time. It may count toward your Plaid limit. Link the bank again when you are ready.',
+  },
+  OUTCOME_UNKNOWN: {
+    title: 'Could not find out how this link ended',
+    action:
+      'The dashboard could not find out how this link ended. If you finished signing in at your bank, Plaid may have counted a connection; compare with the number on your Plaid homepage.',
+    link: PLAID_LINKS.overview,
+  },
 });
 
 /** Every Plaid or app error code that `explainPlaidError` gives a specific explanation for. */

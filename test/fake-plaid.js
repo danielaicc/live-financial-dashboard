@@ -1,13 +1,157 @@
-import { PlaidApiError, createDisabledPlaidClient } from '../src/plaid/client.js';
+import { PlaidApiError, createDisabledPlaidClient, parseLinkTokenGetResponse } from '../src/plaid/client.js';
+
+/**
+ * Creates an in-memory Hosted Link session tracker that matches Plaid's
+ * observed Sandbox behaviour on 2026-12-04 (hosted-link.md):
+ * - no `link_sessions` key before anyone opens Plaid
+ * - one attempt added per opening; abandoned attempts stay unfinished forever
+ * - a result can be listed before `finished_at` (and alongside `exit`)
+ * - an address can be used again after a success or an exit
+ */
+function createHostedLinkSimulator() {
+  let tokenSeq = 0;
+  let attemptSeq = 0;
+  const tokens = new Map(); // linkToken -> { env, opts, attempts: null | Array, rawOverride: null | object }
+
+  function registerToken(env, opts = {}) {
+    tokenSeq += 1;
+    const isUpdate = Boolean(opts.accessToken);
+    const linkToken = opts.hosted
+      ? `link-${env}-${isUpdate ? 'update' : 'new'}-${tokenSeq}`
+      : `link-${env}-${isUpdate ? 'update' : 'new'}`;
+    const hostedLinkUrl = opts.hosted ? `https://secure.plaid.com/hl/fake-${env}-${tokenSeq}` : undefined;
+    tokens.set(linkToken, { env, opts, attempts: null, rawOverride: null });
+    return {
+      linkToken,
+      expiration: '2099-01-01T00:00:00Z',
+      ...(hostedLinkUrl ? { hostedLinkUrl } : {}),
+    };
+  }
+
+  function ensureEntry(linkToken) {
+    let entry = tokens.get(linkToken);
+    if (!entry) {
+      entry = { env: 'sandbox', opts: {}, attempts: null, rawOverride: null };
+      tokens.set(linkToken, entry);
+    }
+    return entry;
+  }
+
+  function getRawResponse(linkToken) {
+    const entry = tokens.get(linkToken);
+    if (!entry) return { link_token: linkToken };
+    if (entry.rawOverride !== null) return entry.rawOverride;
+    if (entry.attempts === null) return { link_token: linkToken };
+    return { link_token: linkToken, link_sessions: entry.attempts };
+  }
+
+  function openAttempt(linkToken, { attemptId = `ls-${++attemptSeq}`, startedAt = new Date().toISOString() } = {}) {
+    const entry = ensureEntry(linkToken);
+    if (entry.attempts === null) entry.attempts = [];
+    const attempt = {
+      link_session_id: attemptId,
+      started_at: startedAt,
+      results: { item_add_results: [] },
+    };
+    entry.attempts.push(attempt);
+    return attemptId;
+  }
+
+  function addResult(
+    linkToken,
+    {
+      attemptId = `ls-${++attemptSeq}`,
+      publicToken = `public-fake-${attemptId}`,
+      startedAt = new Date().toISOString(),
+      finishedAt = undefined,
+      exit = undefined,
+    } = {}
+  ) {
+    const entry = ensureEntry(linkToken);
+    if (entry.attempts === null) entry.attempts = [];
+    let attempt = entry.attempts.find((a) => a.link_session_id === attemptId);
+    if (!attempt) {
+      attempt = {
+        link_session_id: attemptId,
+        started_at: startedAt,
+        results: { item_add_results: [] },
+      };
+      entry.attempts.push(attempt);
+    }
+    attempt.results ??= { item_add_results: [] };
+    attempt.results.item_add_results ??= [];
+    attempt.results.item_add_results.push({ public_token: publicToken });
+    if (finishedAt !== undefined && finishedAt !== null) attempt.finished_at = finishedAt;
+    if (exit !== undefined) attempt.exit = exit;
+    return { attemptId, publicToken };
+  }
+
+  function finishAttempt(linkToken, attemptId, { finishedAt = new Date().toISOString(), exit = undefined } = {}) {
+    const entry = ensureEntry(linkToken);
+    if (!entry.attempts) return;
+    const attempt = entry.attempts.find((a) => a.link_session_id === attemptId);
+    if (!attempt) return;
+    attempt.finished_at = finishedAt;
+    if (exit !== undefined) attempt.exit = exit;
+  }
+
+  function exitAttempt(
+    linkToken,
+    {
+      attemptId = `ls-${++attemptSeq}`,
+      startedAt = new Date().toISOString(),
+      finishedAt = new Date().toISOString(),
+      errorCode = null,
+      status = null,
+    } = {}
+  ) {
+    const entry = ensureEntry(linkToken);
+    if (entry.attempts === null) entry.attempts = [];
+    let attempt = entry.attempts.find((a) => a.link_session_id === attemptId);
+    if (!attempt) {
+      attempt = {
+        link_session_id: attemptId,
+        started_at: startedAt,
+        results: { item_add_results: [] },
+      };
+      entry.attempts.push(attempt);
+    }
+    attempt.finished_at = finishedAt;
+    attempt.exit = {
+      error: errorCode ? { error_code: errorCode, error_message: `fake ${errorCode}` } : null,
+      status,
+    };
+    return attemptId;
+  }
+
+  function setRawResponse(linkToken, rawPayload) {
+    const entry = ensureEntry(linkToken);
+    entry.rawOverride = rawPayload;
+  }
+
+  return {
+    tokens,
+    registerToken,
+    getRawResponse,
+    openAttempt,
+    addResult,
+    finishAttempt,
+    exitAttempt,
+    setRawResponse,
+  };
+}
 
 /** In-memory stand-in for src/plaid/client.js. Never touches the network. */
 export function createFakePlaid({ env = 'sandbox', enabled = true } = {}) {
   if (!enabled) return createDisabledPlaidClient(env);
+  const hostedSim = createHostedLinkSimulator();
   const fake = {
     env,
     enabled: true,
     calls: [],
     removedTokens: [],
+    hosted: hostedSim,
+    rejectRedirectUri: false,
     accounts: [
       {
         account_id: 'acc-checking',
@@ -42,7 +186,20 @@ export function createFakePlaid({ env = 'sandbox', enabled = true } = {}) {
     async createLinkToken(opts = {}) {
       fake.calls.push(['createLinkToken', opts]);
       fake.maybeThrow('createLinkToken');
-      return { linkToken: `link-${env}-${opts.accessToken ? 'update' : 'new'}`, expiration: '2099-01-01' };
+      if (fake.rejectRedirectUri && !opts.omitRedirectUri) {
+        throw new PlaidApiError(
+          'INVALID_FIELD',
+          'redirect_uri must be configured in the developer dashboard',
+          'INVALID_INPUT',
+          'req-bad-redirect'
+        );
+      }
+      return hostedSim.registerToken(env, opts);
+    },
+    async getLinkSession(linkToken, opts = {}) {
+      fake.calls.push(['getLinkSession', linkToken, opts]);
+      fake.maybeThrow('getLinkSession');
+      return parseLinkTokenGetResponse(hostedSim.getRawResponse(linkToken));
     },
     async exchangePublicToken(publicToken) {
       fake.calls.push(['exchangePublicToken', publicToken]);
@@ -123,16 +280,21 @@ export function createFakePlaidAccount(initial = {}) {
     enabledProducts: initial.enabledProducts ?? ['transactions', 'liabilities'],
   };
 
+  const hostedSim = createHostedLinkSimulator();
+
   const state = {
     accountsList: [defaultAccount],
     unreachable: false,
     rateLimited: false,
     customError: null,
     trialLimitReached: false,
+    rejectRedirectUri: false,
+    onExchangePublicToken: null,
     selfTestFailure: null, // { step: 'createSandboxPublicToken'|'exchangePublicToken'|'getAccounts'|'removeItem', error }
     selfTestDelayMs: 0,
     calls: [],
     removedTokens: [],
+    hosted: hostedSim,
     testBankAccounts: [
       {
         account_id: 'sb-acc-1',
@@ -202,10 +364,19 @@ export function createFakePlaidAccount(initial = {}) {
       ...base,
       env,
       enabled: true,
+      hosted: hostedSim,
 
       async createLinkToken(opts = {}) {
         state.calls.push(['createLinkToken', { env, clientId: cfg.clientId, opts }]);
         const acct = validateCredentials({ clientId: cfg.clientId, secret: cfg.secret, env });
+        if (state.rejectRedirectUri && cfg.redirectUri && !opts.omitRedirectUri) {
+          throw new PlaidApiError(
+            'INVALID_FIELD',
+            'redirect_uri must be configured in the developer dashboard',
+            'INVALID_INPUT',
+            'req-bad-redirect'
+          );
+        }
         if (!opts.accessToken && env === 'production' && state.trialLimitReached) {
           throw new PlaidApiError(
             'TRIAL_CONNECTION_LIMIT',
@@ -228,7 +399,13 @@ export function createFakePlaidAccount(initial = {}) {
             );
           }
         }
-        return { linkToken: `link-${env}-${opts.accessToken ? 'update' : 'new'}`, expiration: '2099-01-01' };
+        return hostedSim.registerToken(env, opts);
+      },
+
+      async getLinkSession(linkToken, opts = {}) {
+        state.calls.push(['getLinkSession', { env, clientId: cfg.clientId, linkToken, opts }]);
+        validateCredentials({ clientId: cfg.clientId, secret: cfg.secret, env });
+        return parseLinkTokenGetResponse(hostedSim.getRawResponse(linkToken));
       },
 
       async createSandboxPublicToken(institutionId, products = ['transactions']) {
@@ -243,6 +420,9 @@ export function createFakePlaidAccount(initial = {}) {
 
       async exchangePublicToken(publicToken) {
         state.calls.push(['exchangePublicToken', { env, publicToken }]);
+        if (typeof state.onExchangePublicToken === 'function') {
+          await state.onExchangePublicToken({ env, clientId: cfg.clientId, secret: cfg.secret, publicToken });
+        }
         validateCredentials({ clientId: cfg.clientId, secret: cfg.secret, env });
         if (env === 'production' && state.trialLimitReached) {
           throw new PlaidApiError(
@@ -281,6 +461,7 @@ export function createFakePlaidAccount(initial = {}) {
   return {
     account: defaultAccount,
     state,
+    hosted: hostedSim,
     addAccount(acct) {
       state.accountsList.push({
         productionApproved: true,

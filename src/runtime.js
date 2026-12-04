@@ -50,6 +50,12 @@ import {
   createDiagnosticsService,
   detectInDocker,
 } from './diagnostics/index.js';
+import {
+  checkReloadAllowedForLinkSessions,
+  countPendingNewProductionSessions,
+  createLinkSessionRoutes,
+  createLinkSessionsService,
+} from './services/linkSessions.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FOLLOW_UP_WINDOW_MS = 10 * 60 * 1000;
@@ -292,6 +298,7 @@ export function createRuntime({
   listenerCloseGraceMs = DEFAULT_LISTENER_CLOSE_GRACE_MS,
   stopConnectionGraceMs = DEFAULT_STOP_CONNECTION_GRACE_MS,
   selfTestTimeoutMs,
+  autoPollLinkSessions = true,
   log = console.log,
   warn = console.warn,
   error = console.error,
@@ -344,6 +351,25 @@ export function createRuntime({
 
   // Serializes reload() and stop() calls so they run strictly one at a time (D5 step 1).
   let reloadQueue = Promise.resolve();
+
+  // D5 step 3: holds link-session creation/completion HTTP requests during reload swap.
+  let linkWorkPaused = false;
+  let linkWorkResumeWaiters = [];
+  function pauseLinkDispatch() {
+    linkWorkPaused = true;
+  }
+  function resumeLinkDispatch() {
+    linkWorkPaused = false;
+    const waiters = linkWorkResumeWaiters;
+    linkWorkResumeWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+  function waitForLinkDispatchResume() {
+    if (!linkWorkPaused) return Promise.resolve();
+    return new Promise((resolve) => {
+      linkWorkResumeWaiters.push(resolve);
+    });
+  }
 
   function getUpdateChecker(config) {
     if (updatesOverride !== undefined) return updatesOverride;
@@ -628,6 +654,10 @@ export function createRuntime({
         plan: envManaged ? null : pub.plaid.plan,
         liveSince: envManaged ? null : pub.plaid.liveSince,
         connectionsUsed: getProductionConnectionsUsedFor(cfg, current && !current.closed ? current.db : null),
+        connectionsPending:
+          current && !current.closed && normalizeDbKey(current.config.databasePath) === normalizeDbKey(productionDbPath())
+            ? countPendingNewProductionSessions(current.db)
+            : withReadOnlyProductionDb((pdb) => countPendingNewProductionSessions(pdb), 0),
         connectionLimit: cfg.plaid.connectionLimit,
         databasePathForced: Boolean(env.DATABASE_PATH),
         advanced: {
@@ -727,7 +757,21 @@ export function createRuntime({
     },
   });
 
+  function isPausedLinkRequest(req) {
+    if (req.method !== 'POST') return false;
+    const rawPath = (req.url || '').split('?')[0];
+    return rawPath === '/api/link/sessions' || rawPath.startsWith('/api/link/sessions/');
+  }
+
   function dispatchWeb(req, res, { isPublicListener = false } = {}) {
+    if (linkWorkPaused && isPausedLinkRequest(req)) {
+      waitForLinkDispatchResume().then(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          dispatchWeb(req, res, { isPublicListener });
+        }
+      });
+      return;
+    }
     req.isPublicListener = isPublicListener;
     const gen = current;
     if (!gen) {
@@ -799,6 +843,7 @@ export function createRuntime({
       fingerprint: configFingerprint(config),
       db,
       plaid: null,
+      linkSessions: null,
       webLogin: null,
       app: null,
       mcpApp: null,
@@ -846,7 +891,12 @@ export function createRuntime({
       },
 
       hasActiveWork() {
-        return gen.inFlight > 0 || activeSyncs.size > 0 || Boolean(gen.app?.locals?.getSyncInFlight?.());
+        return (
+          gen.inFlight > 0 ||
+          activeSyncs.size > 0 ||
+          Boolean(gen.app?.locals?.getSyncInFlight?.()) ||
+          Boolean(gen.linkSessions?.hasActiveWork?.())
+        );
       },
 
       async waitForActiveSyncs(maxWaitMs = Infinity) {
@@ -992,6 +1042,7 @@ export function createRuntime({
       retire() {
         if (gen.retired) return;
         gen.retired = true;
+        gen.linkSessions?.retire?.();
         gen.cancelAllTimers();
         if (!gen.hasActiveWork()) {
           gen.closeDbNow();
@@ -1111,9 +1162,81 @@ export function createRuntime({
       });
       const diagnosticsRoutes = createDiagnosticsRoutes({ diagnosticsService });
 
+      const onProductionConnectionStored = ({ isNew }) => {
+        if (!fp) return;
+        const dbCount = readProductionDbCountCached(fp, config, db);
+        const prev = readStoredCounterSafe(fp);
+        raiseProductionCounterSafe(fp, Math.max(isNew ? prev + 1 : prev, dbCount));
+      };
+      const onProductionResultLost = () => {
+        if (!fp) return;
+        const curUsed = getProductionConnectionsUsedFor(config, db);
+        raiseProductionCounterSafe(fp, curUsed + 1);
+      };
+      const onTrialLimitReached = () => {
+        if (!fp || config.plaid.connectionLimit <= 0) return;
+        raiseProductionCounterSafe(fp, config.plaid.connectionLimit);
+      };
+      const onLiabilitiesProductStatus = (envName, state) => {
+        if (envName !== 'sandbox' && envName !== 'production') return;
+        if (config.sources.plaid === 'environment') {
+          envObservedProducts[envName].liabilities = state;
+          return;
+        }
+        try {
+          const cur = store.read();
+          if (cur.plaid.products[envName].liabilities === state) return;
+          store.update((s) => {
+            s.plaid.products[envName].liabilities = state;
+          });
+        } catch (err) {
+          error('[runtime] liabilities status write failed:', err instanceof Error ? err.name : 'Error');
+        }
+      };
+      const scheduleAfterLink = (connectionId) => {
+        if (gen.retired) return;
+        const dbKey = normalizeDbKey(gen.config.databasePath);
+        const envName = gen.config.plaid.env;
+        const baseMs = now();
+        for (const delayMs of followUpDelaysMs) {
+          const entry = { dbKey, env: envName, connectionId, dueAt: baseMs + delayMs };
+          pendingFollowUps.add(entry);
+          gen.scheduleTimeout(() => {
+            pendingFollowUps.delete(entry);
+            gen.runBackgroundSync('follow-up sync');
+          }, delayMs);
+        }
+      };
+
+      const linkSessions = createLinkSessionsService({
+        db,
+        plaid,
+        environment: config.plaid.env,
+        clientFingerprint: fp,
+        connectionLimit: config.plaid.connectionLimit,
+        publicUrl: config.knownHttpsUrl,
+        hasRedirectUri: Boolean(config.plaid.redirectUri),
+        getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
+        onProductionConnectionStored,
+        onProductionResultLost,
+        onTrialLimitReached,
+        onLiabilitiesProductStatus,
+        afterLink: scheduleAfterLink,
+        trackSync: (p) => gen.trackSync(p),
+        now,
+        setTimer: (fn, delayMs) => gen.scheduleTimeout(fn, delayMs),
+        clearTimer: (h) => {
+          if (h != null) clearTimeout(h);
+        },
+        autoPoll: autoPollLinkSessions,
+        error,
+      });
+      gen.linkSessions = linkSessions;
+      const linkSessionRoutes = createLinkSessionRoutes({ linkSessions });
+
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
       // never the settings store, the resolved configuration, or the runtime.
-      const builtInRoutes = [createPlaidSetupRoutes({ plaidSetup, webLogin }), diagnosticsRoutes];
+      const builtInRoutes = [createPlaidSetupRoutes({ plaidSetup, webLogin }), diagnosticsRoutes, linkSessionRoutes];
       const extra = createRouteGroups
         ? createRouteGroups({
             db,
@@ -1136,49 +1259,13 @@ export function createRuntime({
         clientFingerprint: fp,
         connectionLimit: config.plaid.connectionLimit,
         getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
-        onProductionConnectionStored: ({ isNew }) => {
-          if (!fp) return;
-          const dbCount = readProductionDbCountCached(fp, config, db);
-          const prev = readStoredCounterSafe(fp);
-          raiseProductionCounterSafe(fp, Math.max(isNew ? prev + 1 : prev, dbCount));
-        },
-        onTrialLimitReached: () => {
-          if (!fp || config.plaid.connectionLimit <= 0) return;
-          raiseProductionCounterSafe(fp, config.plaid.connectionLimit);
-        },
-        onLiabilitiesProductStatus: (envName, state) => {
-          if (envName !== 'sandbox' && envName !== 'production') return;
-          if (config.sources.plaid === 'environment') {
-            envObservedProducts[envName].liabilities = state;
-            return;
-          }
-          try {
-            const cur = store.read();
-            if (cur.plaid.products[envName].liabilities === state) return;
-            store.update((s) => {
-              s.plaid.products[envName].liabilities = state;
-            });
-          } catch (err) {
-            error('[runtime] liabilities status write failed:', err instanceof Error ? err.name : 'Error');
-          }
-        },
+        onProductionConnectionStored,
+        onTrialLimitReached,
+        onLiabilitiesProductStatus,
         allowedHosts: config.allowedHosts,
         routes: [...builtInRoutes, ...(extra.routes || [])],
-        capabilities: { plaidSetup: true, diagnostics: true, ...(extra.capabilities || {}) },
-        afterLink: (connectionId) => {
-          if (gen.retired) return;
-          const dbKey = normalizeDbKey(gen.config.databasePath);
-          const envName = gen.config.plaid.env;
-          const baseMs = now();
-          for (const delayMs of followUpDelaysMs) {
-            const entry = { dbKey, env: envName, connectionId, dueAt: baseMs + delayMs };
-            pendingFollowUps.add(entry);
-            gen.scheduleTimeout(() => {
-              pendingFollowUps.delete(entry);
-              gen.runBackgroundSync('follow-up sync');
-            }, delayMs);
-          }
-        },
+        capabilities: { plaidSetup: true, diagnostics: true, linkSessions: true, ...(extra.capabilities || {}) },
+        afterLink: scheduleAfterLink,
       });
       gen.app = app;
 
@@ -1252,6 +1339,7 @@ export function createRuntime({
         log(`Automatic sync every ${config.syncIntervalHours} hour(s).`);
       }
       initialGen.armFollowUps();
+      await initialGen.linkSessions?.onEnterMode?.();
       await linkGuard?.onEnterGeneration?.(initialGen);
 
       return api.addresses();
@@ -1288,11 +1376,9 @@ export function createRuntime({
     }
 
     // Step 3: protect bank links (D5 step 3.1 -> 3.2 -> 3.3).
-    let linkPaused = false;
-    if (linkGuard) {
-      await linkGuard.pauseLinkWork?.();
-      linkPaused = true;
-    }
+    pauseLinkDispatch();
+    oldGen.linkSessions?.pauseLinkWork();
+    let linkGuardPaused = false;
 
     let schedulePaused = false;
     let swapped = false;
@@ -1303,7 +1389,15 @@ export function createRuntime({
 
     try {
       if (linkGuard) {
+        await linkGuard.pauseLinkWork?.();
+        linkGuardPaused = true;
+      }
+      await oldGen.linkSessions?.waitForInFlightExchange();
+      if (linkGuard) {
         await linkGuard.waitForInFlightExchange?.();
+      }
+      checkReloadAllowedForLinkSessions(oldGen.db, oldGen.config, nextConfig, opts);
+      if (linkGuard) {
         await linkGuard.checkReloadAllowed?.(oldGen.config, nextConfig, opts);
       }
 
@@ -1459,6 +1553,7 @@ export function createRuntime({
       }
 
       try {
+        await nextGen.linkSessions?.onEnterMode?.();
         await linkGuard?.onEnterGeneration?.(nextGen);
       } catch (postErr) {
         logPostSwapError('link guard notify', postErr);
@@ -1476,8 +1571,9 @@ export function createRuntime({
       }
       throw err;
     } finally {
-      if (linkPaused) {
-        if (swapped) {
+      if (swapped) {
+        resumeLinkDispatch();
+        if (linkGuardPaused) {
           try {
             await linkGuard?.resumeLinkWork?.();
           } catch (postErr) {
@@ -1487,7 +1583,11 @@ export function createRuntime({
               // Ignore logger failure after swap.
             }
           }
-        } else {
+        }
+      } else {
+        oldGen.linkSessions?.resumeLinkWork();
+        resumeLinkDispatch();
+        if (linkGuardPaused) {
           await linkGuard?.resumeLinkWork?.();
         }
       }
@@ -1510,6 +1610,7 @@ export function createRuntime({
     started = false;
     nextSyncDueAt = null;
     pendingFollowUps.clear();
+    resumeLinkDispatch();
 
     const serversToClose = [mainServer, publicServer, mcpServer, ...retiringServers].filter(Boolean);
     mainServer = null;
@@ -1525,11 +1626,13 @@ export function createRuntime({
     if (current) {
       const gen = current;
       current = null;
+      gen.linkSessions?.retire?.();
       gen.cancelAllTimers();
       await gen.waitForActiveSyncs(DEFAULT_STOP_SYNC_WAIT_MS);
       gen.closeDbNow();
     }
     for (const old of [...retiredGenerations]) {
+      old.linkSessions?.retire?.();
       old.cancelAllTimers();
       old.closeDbNow();
     }
