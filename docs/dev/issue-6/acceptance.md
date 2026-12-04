@@ -32,7 +32,18 @@ only one who approves and merges.
 12. A test can fail. Removing the behaviour it names turns it red, every
     time and not one run in two; and a test that fails still closes what it
     opened (servers, databases, a browser), so the run ends instead of
-    hanging.
+    hanging. In practice (PR-06 review, round 2):
+    - A test of two requests at once makes them overlap: the first is held
+      inside the server until the second has arrived there. Sending both
+      and releasing the first in the same step tests nothing, because the
+      second arrives after the first has finished.
+    - A test runs the real thing it names. Handing in its own stand-in for
+      the function under test proves only the stand-in.
+    - Clean-up is registered with `t.after(...)`, not left in a `finally`
+      behind an `await`. A test that waits for something that never
+      answers runs out of time; only `t.after` still runs then.
+    - A rule that covers several groups of paths, or several kinds of
+      answer, is asked on each of them, not on one.
 13. Browser tests use the shared helper (`test/cdp-helper.js`), never skip
     in CI, wait for something the screen has drawn rather than for an
     element that is in the page from the start, and reach controls the way
