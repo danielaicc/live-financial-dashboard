@@ -45,7 +45,9 @@ export function createFakePlaid({ env = 'sandbox' } = {}) {
       fake.calls.push(['exchangePublicToken', publicToken]);
       return { accessToken: `access-${publicToken}`, itemId: `item-${publicToken}` };
     },
-    async getInstitution() {
+    async getInstitution(accessToken) {
+      fake.calls.push(['getInstitution', accessToken]);
+      fake.maybeThrow('getInstitution');
       return { institutionId: 'ins_3', institutionName: 'Chase' };
     },
     async getAccounts(accessToken) {
