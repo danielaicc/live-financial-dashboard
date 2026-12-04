@@ -22,12 +22,12 @@ const PUBLIC_FILES = ['/login.html', '/login.js', '/styles.css', '/theme.js', '/
 
 export const SESSION_COOKIE = 'pfd_session';
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
+export const RECENT_SIGN_IN_SECONDS = 15 * 60;
 const MAX_FAILURES_PER_WINDOW = 10;
 const MAX_FAILURES_TOTAL = 50;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
 
 const hashHex = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
-const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 function readCookie(req, name) {
   for (const part of (req.headers.cookie || '').split(';')) {
@@ -37,7 +37,7 @@ function readCookie(req, name) {
   return undefined;
 }
 
-export function createWebLogin({ db, password, publicPort, always = false }) {
+export function createWebLogin({ db, password, publicPort, always = false, now = () => Date.now() }) {
   if (!password) throw new Error('A password is needed for sign-in (APP_PASSWORD).');
   db.exec(`CREATE TABLE IF NOT EXISTS web_sessions (
     token_hash  TEXT PRIMARY KEY,
@@ -46,6 +46,7 @@ export function createWebLogin({ db, password, publicPort, always = false }) {
   )`);
   const failures = new Map(); // visitor -> [timestamps]
   let allFailures = [];
+  const nowSeconds = () => Math.floor(now() / 1000);
 
   const remotePort = () => (typeof publicPort === 'function' ? publicPort() : publicPort);
   const isRemote = (req) => always || req.socket.localPort === remotePort();
@@ -56,15 +57,20 @@ export function createWebLogin({ db, password, publicPort, always = false }) {
   const visitor = (req) =>
     String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
 
-  const validSession = (req) => {
+  const getSession = (req) => {
     const token = readCookie(req, SESSION_COOKIE);
-    if (!token) return false;
-    const row = db.prepare('SELECT expires_at FROM web_sessions WHERE token_hash = ?').get(hashHex(token));
-    return Boolean(row && row.expires_at > nowSeconds());
+    if (!token) return null;
+    const row = db
+      .prepare("SELECT expires_at, CAST(strftime('%s', created_at) AS INTEGER) AS created_at_epoch FROM web_sessions WHERE token_hash = ?")
+      .get(hashHex(token));
+    if (!row || row.expires_at <= nowSeconds()) return null;
+    return { expiresAt: row.expires_at, createdAtEpoch: row.created_at_epoch };
   };
 
+  const validSession = (req) => Boolean(getSession(req));
+
   const tooMany = (who) => {
-    const cutoff = Date.now() - FAILURE_WINDOW_MS;
+    const cutoff = now() - FAILURE_WINDOW_MS;
     allFailures = allFailures.filter((t) => t > cutoff);
     const mine = (failures.get(who) ?? []).filter((t) => t > cutoff);
     failures.set(who, mine);
@@ -86,15 +92,17 @@ export function createWebLogin({ db, password, publicPort, always = false }) {
         return res.status(429).json({ error: 'Too many wrong tries. Wait 15 minutes and try again.' });
       }
       if (!secretsEqual(String(req.body?.password ?? '').trim(), password)) {
-        failures.get(who).push(Date.now());
-        allFailures.push(Date.now());
+        failures.get(who).push(now());
+        allFailures.push(now());
         return res.status(401).json({ error: 'Wrong password.' });
       }
-      db.prepare('DELETE FROM web_sessions WHERE expires_at < ?').run(nowSeconds());
+      const ts = nowSeconds();
+      db.prepare('DELETE FROM web_sessions WHERE expires_at < ?').run(ts);
       const token = crypto.randomBytes(32).toString('base64url');
-      db.prepare('INSERT INTO web_sessions (token_hash, expires_at) VALUES (?, ?)').run(
+      db.prepare("INSERT INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, datetime(?, 'unixepoch'))").run(
         hashHex(token),
-        nowSeconds() + SESSION_TTL_SECONDS
+        ts + SESSION_TTL_SECONDS,
+        ts
       );
       res.setHeader('Set-Cookie', cookie(req, token, SESSION_TTL_SECONDS));
       res.json({ signedIn: true });
@@ -117,10 +125,38 @@ export function createWebLogin({ db, password, publicPort, always = false }) {
     res.status(401).json({ error: 'Please sign in.' });
   }
 
+  /**
+   * Step-up check for the riskiest actions from another device (architecture D9).
+   * Local requests are exempt. Remote sessions older than 15 minutes receive
+   * 403 REAUTH_REQUIRED (never 401, so the page prompts in place).
+   */
+  function checkRecentSignIn(req, maxAgeSeconds = RECENT_SIGN_IN_SECONDS) {
+    if (!isRemote(req)) return true;
+    const session = getSession(req);
+    if (!session) return false;
+    return nowSeconds() - session.createdAtEpoch <= maxAgeSeconds;
+  }
+
   /** Signs out every device. */
   function revokeAll() {
     return db.prepare('DELETE FROM web_sessions').run().changes;
   }
 
-  return { routes, guard, revokeAll, isRemote };
+  const login = { routes, guard, revokeAll, isRemote, getSession, checkRecentSignIn };
+  login.requireRecentSignIn = requireRecentSignIn(login);
+  return login;
+}
+
+/**
+ * Middleware factory enforcing a recent sign-in for remote sessions (architecture D9).
+ * When `webLogin` is absent (local-only install with no password), requests pass through.
+ */
+export function requireRecentSignIn(webLogin, { maxAgeSeconds = RECENT_SIGN_IN_SECONDS } = {}) {
+  return (req, res, next) => {
+    if (!webLogin || webLogin.checkRecentSignIn(req, maxAgeSeconds)) return next();
+    res.status(403).json({
+      code: 'REAUTH_REQUIRED',
+      error: 'Please enter your password again to continue.',
+    });
+  };
 }
