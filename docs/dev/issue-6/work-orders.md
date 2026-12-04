@@ -42,9 +42,39 @@ be split into two pull requests if each half passes on its own.
   still returns a connection that syncs; the name appears after the next
   sync; existing tests pass unchanged.
 
+## Before PR-01 · Install with nothing but Node
+
+- **Gate:** Standard · **Size:** S · **Depends on:** nothing
+- **Problem (seen on 2026-12-04, on `main`):** on a computer that has Node
+  and nothing else, `npm install` and `npm ci` stop with
+  `gyp ERR! find Python` and install nothing. npm runs a build step for
+  the database library (`better-sqlite3`), and that step will not start
+  without Python and a C++ compiler. The step is not needed: the library
+  ships ready-made builds for macOS, Windows and Linux (x64 and arm64),
+  and with the step skipped the app installs, starts and passes its tests.
+  A new Windows PC or Mac has neither Python nor a compiler, so today the
+  "keep it on my computer" path fails for exactly the people it is for.
+  Docker and the cloud hosts have the tools, which is why nobody noticed.
+- **Change:**
+  - `.npmrc` in the repository root with `ignore-scripts=true`, and a
+    comment saying why. Every install then works the same way: `npm
+    install`, `npm ci`, the launcher, `update.sh`, a cloud host's build.
+    `npm start`, `npm test` and `npm run …` still run. Scripts named
+    `pre…` or `post…` in `package.json` would be skipped, so do not add
+    any.
+  - A CI job, "install on a bare computer": in a container that has Node
+    and no Python or compiler (`node:22-bookworm-slim`), run `npm ci`,
+    open an in-memory database, and run `npm test`. It must fail if the
+    `.npmrc` line is removed.
+  - The Docker image is unchanged (its build stage does not copy
+    `.npmrc`).
+- **Accept when:** the new CI job is green, and red on a branch without
+  the `.npmrc` line (say in the pull request how you checked); the
+  existing jobs are green; `npm run demo:build` passes.
+
 ## PR-01 · README: three plain choices and a download without Git
 
-- **Gate:** Standard · **Size:** M · **Depends on:** nothing
+- **Gate:** Standard · **Size:** M · **Depends on:** "Before PR-01"
 - **Change:** Reorder `README.md` around: try the demo; easiest real setup
   (a cloud host); keep data on my computer; developer setup last. For each
   choice state where the data lives, what it costs, whether a computer must
@@ -53,6 +83,19 @@ be split into two pull requests if each half passes on its own.
   GitHub account is needed. Recommend bank files first; present Plaid as
   optional automatic syncing. Explain on first use: self-hosted, localhost,
   Docker, Node.js, `.env`, Sandbox, Production, Plaid connection.
+- **Typed commands must work on a new computer** (until the starters
+  replace them):
+  - On Windows, send the reader to Command Prompt (`cmd`), not PowerShell.
+    A default Windows refuses to run `npm` in PowerShell ("running scripts
+    is disabled on this system").
+  - Say which folder to be in: the one that contains `package.json`.
+    Windows' "Extract All" puts it one folder deeper than the reader
+    expects.
+  - On a Mac, say how to open Terminal in that folder, step by step.
+  - Do not suggest Documents, Desktop or Downloads for the app folder. On
+    many computers those sync to OneDrive or iCloud, which would upload
+    the database. Suggest a folder directly inside the home folder and say
+    how to get there.
 - **Out of scope:** per-system walkthroughs with pictures and the video
   (PR-15, after the starters exist). Do not describe starters that are not
   merged yet.
@@ -63,7 +106,7 @@ be split into two pull requests if each half passes on its own.
 
 ## PR-02 · One launcher that finishes the job, and the macOS starter
 
-- **Gate:** Standard · **Size:** L · **Depends on:** nothing
+- **Gate:** Standard · **Size:** L · **Depends on:** "Before PR-01"
 - **Change:**
   - `GET /healthz`: no sign-in, no data, returns
     `{ ok: true, app: "personal-finance-dashboard", version }`. Use it for
@@ -71,7 +114,9 @@ be split into two pull requests if each half passes on its own.
   - `src/cli/launch.js`, plain Node, the same code on every system:
     checks first (Node 22 or newer; the port is free, or already ours; the
     data folder can be written; the app's parts are installed, installing
-    them with `npm ci --omit=dev` if not), starts the app, waits for
+    them with `npm ci --omit=dev --ignore-scripts` if not; the database
+    library really works, checked by opening a database, not by importing
+    the package), starts the app, waits for
     `/healthz`, opens the browser, and records its process id in the data
     folder. `--stop` and `--status` use that record. If the dashboard is
     already running, it just opens the browser.
@@ -89,6 +134,27 @@ be split into two pull requests if each half passes on its own.
   in use by something else; Node missing; Node too old; Docker installed
   but not running; the database library failed to install; the data folder
   cannot be written; the app did not answer within 60 seconds.
+  - The one thing to do is something a person can do without a terminal
+    and without editing a settings file. "Fix the issue" is not an action.
+    A message may add one line "if that does not help, see …" that points
+    at one section of a guide.
+- **Rules settled in review (2026-12-04):**
+  - **Stop never trusts a number alone.** `--stop` and `--status` act on
+    the recorded process only if the dashboard answers `/healthz` on the
+    recorded port, or the process is one the launcher can show is its
+    own. A record left by a crash or a restart of the computer is
+    deleted, not acted on. PR-03 puts a Stop button on this, so it must
+    never stop some other program.
+  - **One start at a time.** A lock in the data folder covers installing
+    and starting. A second start waits for the first, then opens the
+    browser.
+  - **The launcher reads `.env` the way the app does:** a note after a
+    value (`PORT=3001  # note`) is not part of the value, and a `PORT`
+    that is not a number is one clear problem.
+  - **The server must fail loudly when it cannot listen.**
+    `src/server.js` ignores the error Express passes to the `listen`
+    callback, so with the port taken it prints "running" and stays alive
+    without listening. Exit with a message instead.
 - **Design decision already made:** starters use Node, not Docker. A Node
   installer is a few clicks; Docker Desktop is the hardest prerequisite in
   the whole project. Docker stays as the documented alternative.
@@ -117,7 +183,9 @@ be split into two pull requests if each half passes on its own.
   a per-user Startup shortcut on Windows (no administrator rights), the
   launchd service on macOS, both switched on and off through the launcher.
   Warn if the app folder is in a shared place such as `C:\` (architecture
-  D11). Run the test suite on `windows-latest` and `macos-latest` in CI as
+  D11), or inside a folder a cloud service syncs (OneDrive, iCloud Drive,
+  Dropbox, Google Drive): the warning says the database would be uploaded
+  and how to move the folder. The macOS starter gives the same warning. Run the test suite on `windows-latest` and `macos-latest` in CI as
   well. `README.md`: the Windows steps in words, beside PR-02's.
 - **The macOS service needs rework, not reuse.** `src/cli/service.js`
   today exits when there is no `.env`, and installs with `KeepAlive` on, so
