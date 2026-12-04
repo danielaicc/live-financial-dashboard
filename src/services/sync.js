@@ -1,4 +1,5 @@
 import { PlaidApiError, REAUTH_ERROR_CODES } from '../plaid/client.js';
+import { fillInstitutionInfo } from './connections.js';
 import { syncLiabilities } from './liabilities.js';
 
 const LIABILITY_TYPES = new Set(['credit', 'loan']);
@@ -40,6 +41,12 @@ export async function syncConnection(db, plaid, connectionId, { now = new Date()
       ).run(c.added, c.modified, c.removed, runId);
       return c;
     })();
+
+    // If the bank's name could not be fetched when the connection was added,
+    // fill it in now; a failure here never breaks the sync.
+    if (!conn.institution_name) {
+      await fillInstitutionInfo(db, plaid, conn.id, conn.access_token);
+    }
 
     // Card APRs and statements: extra, never breaks the sync above.
     const liabilities = accounts.some((a) => a.type === 'credit')
