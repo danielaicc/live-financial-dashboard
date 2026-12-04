@@ -31,7 +31,8 @@ pinned SDK (`plaid` 49.0.0) on 2026-12-04.
 | The result can be read with `/link/token/get`: `link_sessions[].finished_at`, `results.item_add_results[].public_token`, and `exit` (error and status) when the user left without linking. Session data is kept for six hours after the session ends. `on_success` and `on_exit` are deprecated. | SDK `LinkTokenGetSessionsResponse`, `LinkSessionResults`, `LinkSessionExit` |
 | A public token "is ephemeral and expires after 30 minutes". Link hands it over "once a user has successfully created an Item". | SDK, the description of `itemPublicTokenExchange` |
 | Plaid calls webhooks "the primary means" of delivery and names `/link/token/get` as the alternative. | plaid.com/docs/link/hosted-link |
-| `hosted_link.completion_redirect_uri` sends the browser somewhere when the session ends, whether it succeeded or not. | same |
+| `hosted_link.completion_redirect_uri` sends the browser somewhere when the session ends, whether it succeeded or not. Unlike `redirect_uri` it "does not need to be registered with the Plaid Dashboard". | same |
+| `/link/token/get` is rate-limited at 30,000 requests a minute by default. | plaid.com/docs/errors/rate-limit-exceeded |
 | The in-page SDK on desktop and mobile web opens the bank in a pop-up or new tab and works without a redirect address. In-app browsers ("webviews") often cannot open pop-ups and do need one. | plaid.com/docs/link/oauth |
 | A redirect address must be https in Production, have no query string, and be registered in Plaid's dashboard. | SDK `LinkTokenCreateRequest.redirect_uri` |
 | In-page events include `OPEN_OAUTH`, `CLOSE_OAUTH`, `FAIL_OAUTH`, `HANDOFF` (success) and `EXIT`. | plaid.com/docs/link/web |
@@ -66,8 +67,11 @@ updated, before PR-09 is accepted.
   link is saved, which is why that report is made as sturdy as it is (H2,
   "The page's own report").
 - V4. Whether there is a rate limit on `/link/token/get` near one call
-  every 5 seconds. If there is, slow the poller to fit inside it; nothing
-  else changes.
+  every 5 seconds. **Answered from Plaid's documentation on 2026-12-04:**
+  the limit is 30,000 requests a minute by default, so the poller is
+  nowhere near it and nothing changes. Sandbox is not listed separately;
+  the check command reports any "too many requests" answer it meets, as a
+  confirmation.
 - V5. Whether a hosted address can be used to link **again** after it has
   already ended in success (the user going back to the Plaid tab before
   the 30 minutes are up). The design assumes it cannot. If it can, a

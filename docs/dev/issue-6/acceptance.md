@@ -82,7 +82,7 @@ for V1, V2 and V4 and a browser for V3 and V5. Results are written into
 | V1 | Does Plaid accept `http://localhost:3000/link-done.html` as `completion_redirect_uri`? | Use it on localhost too | Leave it out on localhost (the default) |
 | V2 | What does `/link/token/get` show for a finished update-mode hosted session? | Record it | Nothing changes; completion is judged by the sync |
 | V3 | Does the in-page SDK accept a link token created with `hosted_link: {}` (documented), and does `/link/token/get` then report that session's result? | One session serves both ways (the design); the poller is a second safety net for in-page links | If the SDK rejects it: use the fallback written in the Hosted Link spec. If only the reporting is missing: nothing changes in the code, but the page's own report is then the only channel for in-page links, so its retry and storage rules (H2) must be tested by hand with the network cut. |
-| V4 | Is there a rate limit on `/link/token/get` near one call every 5 seconds? | Slow the poller to fit inside it | Nothing changes |
+| V4 | Is there a rate limit on `/link/token/get` near one call every 5 seconds? **Answered from Plaid's documentation: no** (30,000 a minute by default). To be confirmed in Sandbox in passing. | Slow the poller to fit inside it | Nothing changes |
 | V5 | After a hosted session ends in success, can the same address be used to link another bank before it expires? | Keep watching the session until it expires and store any further result (the spec has the detail) | Nothing changes |
 
 ## Hand scripts

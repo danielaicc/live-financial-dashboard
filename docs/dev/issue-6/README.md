@@ -9,6 +9,7 @@ issue into pull requests.
 | File | What it is |
 | --- | --- |
 | This file | The pull requests, their order, who decides what, and where every checkbox of the issue went |
+| [HANDOFF.md](HANDOFF.md) | The brief for the executor: where to start, how to work, what to hand back |
 | [work-orders.md](work-orders.md) | One brief per pull request: scope, what is out of scope, and when it is accepted |
 | [architecture.md](architecture.md) | Binding design: where settings and secrets live, how they take effect without a restart, the password |
 | [plaid-wizard.md](plaid-wizard.md) | Binding design: entering and checking Plaid keys, Sandbox to real banks, error wording |
