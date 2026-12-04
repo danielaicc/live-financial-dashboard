@@ -192,6 +192,14 @@ test('Issue #32: bank category wins over learned category; learned category need
         merchant_name: 'Corner Grocery',
         personal_finance_category: { primary: 'FOOD_AND_DRINK', detailed: 'FOOD_AND_DRINK_GROCERIES' },
       }),
+      txn('p3', {
+        account_id: 'acc-card',
+        date: '2024-11-07',
+        amount: 16,
+        name: 'NETFLIX',
+        merchant_name: 'Netflix',
+        personal_finance_category: { primary: 'ENTERTAINMENT', detailed: 'ENTERTAINMENT_TV_AND_MOVIES' },
+      }),
     ],
     nextCursor: 'c1',
     hasMore: false,
@@ -222,8 +230,10 @@ test('Issue #32: bank category wins over learned category; learned category need
       // 2. Bank category absent + strong multi-word match ("AMAZON MKTPL" & "CORNER GROCERY"): learned applies.
       '06/02/2024,06/03/2024,AMAZON MKTPL*AB12C,,Sale,-19.99,',
       '06/03/2024,06/04/2024,CORNER GROCERY #45,,Sale,-31.50,',
-      // 3. Bank category absent + only a shared first word ("CORNER"): must NOT match Corner Grocery.
-      '06/04/2024,06/05/2024,CORNER GAS #99,,Sale,-38.00,',
+      // 3. Bank category absent + exact single-word merchant ("NETFLIX"): learned applies.
+      '06/04/2024,06/05/2024,NETFLIX,,Sale,-15.99,',
+      // 4. Bank category absent + only a shared first word ("CORNER"): must NOT match Corner Grocery.
+      '06/05/2024,06/06/2024,CORNER GAS #99,,Sale,-38.00,',
     ].join('\n') + '\n';
 
     const preview = await post('/api/import/preview', { filename: 'Chase3333_Activity.csv', content: csv, accountId: card });
@@ -234,7 +244,7 @@ test('Issue #32: bank category wins over learned category; learned category need
 
     const first = await post('/api/import/commit', { filename: 'Chase3333_Activity.csv', content: csv, accountId: card });
     assert.equal(first.status, 200);
-    assert.equal(first.body.added, 4);
+    assert.equal(first.body.added, 5);
 
     const rows = db
       .prepare(`SELECT description, category_primary, category_detailed FROM transactions WHERE source = 'import'`)
@@ -247,13 +257,15 @@ test('Issue #32: bank category wins over learned category; learned category need
     assert.equal(byDesc['AMAZON MKTPL*AB12C'].category_detailed, 'GENERAL_MERCHANDISE_ONLINE_MARKETPLACES');
     assert.equal(byDesc['CORNER GROCERY #45'].category_primary, 'FOOD_AND_DRINK');
     assert.equal(byDesc['CORNER GROCERY #45'].category_detailed, 'FOOD_AND_DRINK_GROCERIES');
+    assert.equal(byDesc['NETFLIX'].category_primary, 'ENTERTAINMENT');
+    assert.equal(byDesc['NETFLIX'].category_detailed, 'ENTERTAINMENT_TV_AND_MOVIES');
     assert.equal(byDesc['CORNER GAS #99'].category_primary, null, 'a shared first word alone must not guess a category');
 
-    // 4. Re-importing the exact same file still finds every duplicate.
+    // 5. Re-importing the exact same file still finds every duplicate.
     const second = await post('/api/import/commit', { filename: 'Chase3333_Activity.csv', content: csv, accountId: card });
     assert.equal(second.status, 200);
     assert.equal(second.body.added, 0);
-    assert.equal(second.body.already_imported, 4);
+    assert.equal(second.body.already_imported, 5);
   } finally {
     server.close();
   }
