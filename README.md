@@ -1,15 +1,18 @@
 # Personal Finance Dashboard
 
-A private, self-hosted dashboard for your money. It runs on your own computer
-or server, keeps everything in one database file that never leaves it, and
-shows all your accounts and transactions in one place.
+A private, **self-hosted** dashboard for your money — "self-hosted" means it
+runs on a computer or server you control instead of a company's subscription
+service. Everything is stored in one database file that belongs to you, showing
+all your accounts and transactions in one place.
 
-- **Link your banks with Plaid** (optional), using your own free Plaid keys.
-  Balances and transactions then sync by themselves every few hours.
-- **Or drop in files from your bank.** CSV downloads from Chase, Bank of
-  America, Wells Fargo, Capital One, American Express, Citi, Discover, Apple
-  Card and U.S. Bank are recognized automatically, most other bank CSVs work
-  too, and so does any QFX/OFX (Quicken) file. No Plaid account needed.
+- **Start with bank files (recommended):** drop in CSV downloads from Chase,
+  Bank of America, Wells Fargo, Capital One, American Express, Citi, Discover,
+  Apple Card, U.S. Bank and most other banks, or any QFX/OFX (Quicken) file.
+  No extra account or keys needed.
+- **Add automatic syncing later with Plaid (optional):** **Plaid** is the
+  service many finance apps use for the "connect your bank" window. Using your
+  own free Plaid keys, balances and transactions update by themselves every few
+  hours and go straight from Plaid to your own machine.
 - **See the big picture:** net worth, cash, card balances, spending by
   category and merchant, income, interest and fees, month by month.
 - **Reports** over any dates with filters and a CSV download.
@@ -18,12 +21,11 @@ shows all your accounts and transactions in one place.
 - **Short names and groups** for your accounts, and a place to note **loans
   and gifts** that never went through a bank.
 - **Ask your AI app** (Claude, ChatGPT and others) about your money through
-  the built-in, read-only MCP server. Optional.
+  the built-in, read-only AI connector (optional).
 
-No account to create, no subscription, no tracking. You bring your own Plaid
-keys; nobody else ever sees your data.
+No subscription, no tracking, and nobody else ever sees your data.
 
-## What it looks like
+## 1. Try the live demo
 
 **[Try the live demo](https://danielaicc.github.io/live-financial-dashboard/)** in your browser. It is filled with
 made-up data, nothing to install, and nothing you change is saved.
@@ -49,10 +51,232 @@ It also fits a phone:
 
 All pictures use made-up sample data.
 
-## Quick start
+## Choose how to run it
+
+Pick whichever option matches how you want to use the dashboard. You do not
+need to install anything to try the demo, and you do not need an account on
+this site to download the app.
+
+| Option | Where the data lives | What it costs | Computer must stay on? | Works on a phone? |
+| --- | --- | --- | --- | --- |
+| **[1. Try the live demo](#1-try-the-live-demo)** | In your browser tab only (made-up data, erased on reload) | Free | No | Yes, open the demo link on your phone |
+| **[2. Easiest real setup (a cloud host)](#2-easiest-real-setup-a-cloud-host)** | On that cloud host's servers (protected by your password and https — an encrypted web address) | A few dollars a month for a saved disk (free plans do not keep your database) | No — always on | Yes, from any phone or computer |
+| **[3. Keep data on your own computer](#3-keep-data-on-your-own-computer)** | In one file on your own computer, never sent anywhere | Free (optional Plaid keys are also free up to 10 bank logins) | Yes, while you view it or sync automatically | On this computer by default; optional phone access via a free private network ([docs/HOSTING.md](docs/HOSTING.md)) |
+
+Already comfortable with a **terminal** (the text command window on your
+computer)? Jump to **[Developer setup](#developer-setup)** at the bottom.
+
+## 2. Easiest real setup (a cloud host)
+
+If you do not want to install anything on your computer or leave a computer
+turned on, a cloud host can run the dashboard for you with an https address
+that works from any phone or laptop and a password on every page.
+
+- **Where the data lives:** on that cloud host's servers. Pick this only if you
+  are comfortable with your financial data being stored there (protected by
+  your password and https).
+- **What it costs:** a few dollars a month for the host's smallest paid plan
+  plus a saved disk (free cloud plans do not keep files across restarts).
+- **Computer must stay on?** No — the cloud host keeps it running for you.
+- **Works on a phone?** Yes, straight away from any browser.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/danielaicc/live-financial-dashboard)
+
+That button sets everything up on Render in one click. Railway, Fly.io and
+any server that runs **containers** (isolated boxes that package the app and
+everything it needs) work too. See [docs/CLOUD.md](docs/CLOUD.md) for
+step-by-step instructions, current pricing notes, and why hosts like Vercel
+cannot run it.
+
+## 3. Keep data on your own computer
+
+Everything stays on your own computer in one private database file.
+
+- **Where the data lives:** on your computer, inside the app's `data/` folder.
+  Nothing is sent to any third party unless you choose to add Plaid later.
+- **What it costs:** free.
+- **Computer must stay on?** Yes — the dashboard and automatic bank syncing
+  only run while your computer is awake and the app is open.
+- **Works on a phone?** On this computer only by default. You can add private
+  phone access later with Tailscale or a tunnel ([docs/HOSTING.md](docs/HOSTING.md)).
+
+### Step 1: Download the dashboard (no GitHub account needed)
+
+You do **not** need a GitHub account or any developer tools to download this
+project. Pick either way:
+
+1. **From this page:** click the green **Code** button near the top, then
+   click **Download ZIP**.
+2. **Or from the Releases page:** open
+   [**Releases**](https://github.com/danielaicc/live-financial-dashboard/releases)
+   and click **`Source code (zip)`** under the newest release.
+
+Unzip the downloaded file and move the unzipped folder directly inside your
+personal home folder — **not** inside Documents, Desktop or Downloads, because
+many computers sync those folders to OneDrive or iCloud, which would upload
+your database.
+
+- **On Windows:** open File Explorer, click the address bar at the top, type
+  `%USERPROFILE%` and press Enter — that is your home folder
+  (`C:\Users\<your name>`). Note that Windows' **Extract All** often creates an
+  extra outer folder; open the inner folder that contains `package.json`.
+- **On macOS:** open Finder and press **Shift + Command + H** to open your Home
+  folder, then drag the unzipped folder there.
+
+### Step 2: Install Node.js
+
+Install [**Node.js 22 or newer**](https://nodejs.org) — **Node.js** is the
+free runtime that lets this app run directly on your computer. Download the
+installer from nodejs.org and click through it with the default options.
+
+### Step 3: Start the dashboard
+
+- **On Windows (Command Prompt — no WSL or Git Bash needed):** open the
+  unzipped folder that contains `package.json` in File Explorer, click the
+  address bar at the top, type `cmd` and press Enter. Run these two commands:
+
+  ```cmd
+  npm install
+  npm start
+  ```
+
+- **On macOS:** open the **Terminal** app (press **Command + Space**, type
+  `Terminal`, press **Return**). Type `cd ` (with a space after `cd`), drag
+  the unzipped folder that contains `package.json` onto the Terminal window,
+  and press **Return**. Then run:
+
+  ```sh
+  npm install
+  npm start
+  ```
+
+- **On Linux:** open a terminal in the unzipped folder that contains
+  `package.json` and run `npm install` followed by `npm start`.
+
+When you see `running at http://localhost:3000`, open **http://localhost:3000**
+in your browser. **`localhost`** is an address that means "this computer only"
+— no other device on your network or the internet can open it, so no password
+is asked for on this computer.
+
+Press **Control + C** in that window to stop the dashboard (press **Y** if
+Windows asks to confirm).
+
+> **Want a password (for phone access) or automatic Plaid syncing right now?**
+> That uses a private settings file called **`.env`** — a plain text file in
+> the dashboard folder that holds your private settings and is never uploaded.
+> On macOS or Linux, run `./setup.sh` to create it. On Windows, copy
+> `.env.example` to `.env`, open `.env` in Notepad, set `APP_PASSWORD=` to a
+> password of 12 or more characters (and any Plaid keys you want), save, and
+> restart the dashboard (see [docs/PLAID.md](docs/PLAID.md) and
+> [docs/HOSTING.md](docs/HOSTING.md)).
+
+## First steps in the app
+
+1. **Start with bank files (recommended):** open **Import**, add an account
+   under "Your own accounts", and drop in a CSV or QFX/OFX file downloaded
+   from your bank. You can preview every row before anything is saved.
+   Details: [docs/IMPORT.md](docs/IMPORT.md).
+2. **Optional — automatic syncing with Plaid:** when you want balances and
+   transactions to update automatically, get your own free Plaid keys by
+   following [docs/PLAID.md](docs/PLAID.md).
+   - You start in **Sandbox** — Plaid's practice mode with fake test banks —
+     so you can test linking safely. Open **Banks & sync → Add account**,
+     pick any bank, and log in with `user_good` / `pass_good`. (Note: today,
+     adding Sandbox keys switches to a separate practice database, so any bank
+     files you imported earlier will seem to disappear — they are untouched
+     and come back when you switch to Production.)
+   - When you are ready for your real banks, you switch to **Production** —
+     Plaid's live mode for real bank logins.
+   - Each bank login you link in Production uses one **Plaid connection** (all
+     checking, savings and card accounts under that login count together as one
+     connection). Plaid's free Trial plan includes 10 lifetime connections, and
+     the dashboard can count and guard them for you.
+
+## Or let your AI agent set it up
+
+Prefer not to type commands? Paste this into an AI coding agent that can run
+commands on your computer (Claude Code, Cursor, Codex and similar). It will
+install the dashboard with Node.js or **Docker** (a tool that packages the app
+and everything it needs into an isolated container) and walk you through each
+choice.
+
+```text
+Please set up the self-hosted Personal Finance Dashboard on this computer and
+walk me through it step by step. I am not a programmer, so explain each step
+in plain language and wait for my answer when you need a choice from me.
+
+Repository: https://github.com/danielaicc/live-financial-dashboard
+
+1. Read README.md, docs/HOSTING.md and docs/PLAID.md in that repository first
+   and follow them; do not guess at steps they already describe.
+2. Check whether I have Node.js 22 or newer (or Docker). If I have neither,
+   tell me which one you recommend for my computer and help me install it.
+3. Ask me where to put the folder (inside my home folder, not Documents,
+   Desktop or Downloads), then download or clone the repository there.
+4. Run ./setup.sh from that folder (or help me create .env on Windows if I want
+   a password or Plaid keys). Tell me to save any password in my password manager.
+5. Ask whether I want to start with bank files (CSV) only or link banks with
+   Plaid now. If Plaid: point me to docs/PLAID.md to get my own keys, and
+   have me enter them into ./setup.sh or the .env file myself.
+6. Start the app (npm install && npm start, or docker compose up -d --build),
+   confirm http://localhost:3000 opens, and show me where to import a file on
+   the Import page or link a bank in Banks & sync.
+7. Ask whether I want it to keep running in the background and whether I want
+   to open it from my phone. If so, follow docs/HOSTING.md and explain the
+   options before changing anything.
+
+Rules: never ask me to paste my Plaid keys, my dashboard password or my bank
+logins into this chat, and never print, log or commit the contents of .env or
+the data folder. Start in Plaid Sandbox mode and only switch to real banks
+when I say so. Do not expose the app to the internet unless I ask for it.
+```
+
+## Guides
+
+| Guide | What it covers |
+| --- | --- |
+| [docs/IMPORT.md](docs/IMPORT.md) | Bank files: where to download them, which banks are recognized, how duplicates are avoided |
+| [docs/PLAID.md](docs/PLAID.md) | Getting your own Plaid keys, Sandbox, going live in Production, Plaid connection limits, banks that log in on their own site |
+| [docs/HOSTING.md](docs/HOSTING.md) | Every way to run it: your computer, Docker, a home server, a cloud server, and opening it from your phone with Tailscale, Cloudflare Tunnel or a reverse proxy |
+| [docs/CLOUD.md](docs/CLOUD.md) | Running it on a cloud host instead: one-click Render, Railway, Fly.io, and what any host needs |
+| [docs/UPDATING.md](docs/UPDATING.md) | Getting new versions: the update notice, `./update.sh`, updating from a ZIP ("Without git" — keep your `data/` folder!), automatic backups, going back |
+| [docs/DASHBOARD.md](docs/DASHBOARD.md) | What each page shows and how the numbers are worked out |
+| [docs/MCP.md](docs/MCP.md) | Connecting Claude, ChatGPT and other AI apps |
+| [docs/DATA_MODEL.md](docs/DATA_MODEL.md) | How the data is stored (for developers) |
+
+## Privacy and safety
+
+- Your Plaid keys and password live only in `.env` on your machine. That
+  file is ignored by git, so it is never uploaded.
+- All data is in one SQLite file under `data/` (or the Docker volume),
+  readable only by your user. It contains bank access tokens, so treat
+  backups of it like a password.
+- By default the app only answers on the computer it runs on (`localhost`).
+  The moment it is reachable from other devices, every page needs your
+  password, wrong tries are rate-limited, and sessions last 30 days.
+- The AI (MCP) server is off until you turn it on, is read-only, and each AI
+  app must be approved with your password.
+- Sandbox test data and real data are kept in separate database files.
+- Besides your bank connections through Plaid, the app makes one outside
+  request: once a day it asks GitHub for this project's newest release
+  number, so it can tell you about updates. Nothing about you is sent, and
+  `UPDATE_CHECK=false` in `.env` turns it off.
+- This is a personal tool for one person or household. It is not a bank, not
+  financial advice, and comes with no warranty.
+
+## Developer setup
+
+For developers or self-hosters who prefer Git and Docker:
+
+- **Where the data lives:** in `data/` (with Node.js) or the `finance-data`
+  Docker volume on your machine or server.
+- **What it costs:** free on your own machine (or the cost of your own server).
+- **Computer must stay on?** Yes, while running locally or on a home server.
+- **Works on a phone?** On `localhost` by default; reachable from other devices
+  with Tailscale, a reverse proxy, or a tunnel ([docs/HOSTING.md](docs/HOSTING.md)).
 
 You need [Docker](https://docs.docker.com/get-docker/) **or**
-[Node.js 22 or newer](https://nodejs.org). Then, in a terminal:
+[Node.js 22 or newer](https://nodejs.org). In a terminal:
 
 ```sh
 git clone https://github.com/danielaicc/live-financial-dashboard.git
@@ -60,9 +284,9 @@ cd live-financial-dashboard
 ./setup.sh
 ```
 
-`setup.sh` creates your private settings file (`.env`), makes a strong
-password and shows it to you once, and offers to save your Plaid keys (press
-Enter to skip). Then start the app whichever way you like:
+`setup.sh` creates `.env`, makes a strong password and shows it to you once,
+and offers to save your Plaid keys (press Enter to skip). Then start the app
+whichever way you like:
 
 **With Docker**
 
@@ -80,103 +304,10 @@ npm start
 Open **http://localhost:3000**. With Docker it asks for the password from
 setup; with Node.js on your own computer it opens straight away.
 
-On Windows, run these in WSL or Git Bash, or use Docker Desktop. No `bash`?
-Copy `.env.example` to `.env` and set `APP_PASSWORD` to 12 or more
+No `bash`? Copy `.env.example` to `.env` and set `APP_PASSWORD` to 12 or more
 characters by hand.
 
-## Or let your AI agent set it up
-
-Prefer not to type commands? Paste this into an AI coding agent that can run
-commands on your computer (Claude Code, Cursor, Codex and similar). It will
-install the dashboard and walk you through each choice.
-
-```text
-Please set up the self-hosted Personal Finance Dashboard on this computer and
-walk me through it step by step. I am not a programmer, so explain each step
-in plain language and wait for my answer when you need a choice from me.
-
-Repository: https://github.com/danielaicc/live-financial-dashboard
-
-1. Read README.md, docs/HOSTING.md and docs/PLAID.md in that repository first
-   and follow them; do not guess at steps they already describe.
-2. Check whether I have Docker or Node.js 22 or newer. If I have neither,
-   tell me which one you recommend for my computer and help me install it.
-3. Ask me where to put the folder, then clone the repository there.
-4. Run ./setup.sh from that folder. It creates my private .env file and a
-   dashboard password. Tell me to save that password in my password manager.
-5. Ask whether I want to link banks with Plaid now or start with bank files
-   (CSV) only. If Plaid: point me to docs/PLAID.md to get my own keys, and
-   have me enter them into ./setup.sh or the .env file myself.
-6. Start the app (docker compose up -d --build, or npm install && npm start),
-   confirm http://localhost:3000 opens, and show me where to link a bank in
-   Banks & sync or import a file on the Import page.
-7. Ask whether I want it to keep running in the background and whether I want
-   to open it from my phone. If so, follow docs/HOSTING.md and explain the
-   options before changing anything.
-
-Rules: never ask me to paste my Plaid keys, my dashboard password or my bank
-logins into this chat, and never print, log or commit the contents of .env or
-the data folder. Start in Plaid Sandbox mode and only switch to real banks
-when I say so. Do not expose the app to the internet unless I ask for it.
-```
-
-## Or host it in the cloud
-
-No computer to leave running? A cloud host can run it for you, with an https
-address that works from any device and the password always on.
-
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/danielaicc/live-financial-dashboard)
-
-That button sets everything up on Render in one click. Railway, Fly.io and
-any server that runs Docker work too. [docs/CLOUD.md](docs/CLOUD.md) has the
-steps, what it costs (a few dollars a month; free plans have no saved disk),
-and why hosts like Vercel cannot run it. Your data then lives on that
-company's servers, so pick this only if you are comfortable with that.
-
-## First steps in the app
-
-1. **No Plaid yet?** Open **Import**, add an account under "Your own
-   accounts", and drop in a file downloaded from your bank.
-   Details: [docs/IMPORT.md](docs/IMPORT.md).
-2. **With Plaid keys:** the app starts in **Sandbox**, with Plaid's fake test
-   banks, so you can try everything safely. Open **Banks & sync → Add account**,
-   pick any bank and log in with `user_good` / `pass_good`. When you're
-   ready for your real banks, see [docs/PLAID.md](docs/PLAID.md).
-
-## Guides
-
-| Guide | What it covers |
-| --- | --- |
-| [docs/PLAID.md](docs/PLAID.md) | Getting your own Plaid keys, Sandbox, going live, connection limits, banks that log in on their own site |
-| [docs/IMPORT.md](docs/IMPORT.md) | Bank files: where to download them, which banks are recognized, how duplicates are avoided |
-| [docs/HOSTING.md](docs/HOSTING.md) | Every way to run it: your computer, Docker, a home server, a cloud server, and opening it from your phone with Tailscale, Cloudflare Tunnel or a reverse proxy |
-| [docs/CLOUD.md](docs/CLOUD.md) | Running it on a cloud host instead: one-click Render, Railway, Fly.io, and what any host needs |
-| [docs/UPDATING.md](docs/UPDATING.md) | Getting new versions: the update notice, `./update.sh`, automatic backups, going back |
-| [docs/DASHBOARD.md](docs/DASHBOARD.md) | What each page shows and how the numbers are worked out |
-| [docs/MCP.md](docs/MCP.md) | Connecting Claude, ChatGPT and other AI apps |
-| [docs/DATA_MODEL.md](docs/DATA_MODEL.md) | How the data is stored (for developers) |
-
-## Privacy and safety
-
-- Your Plaid keys and password live only in `.env` on your machine. That
-  file is ignored by git, so it is never uploaded.
-- All data is in one SQLite file under `data/` (or the Docker volume),
-  readable only by your user. It contains bank access tokens, so treat
-  backups of it like a password.
-- By default the app only answers on the computer it runs on. The moment it
-  is reachable from other devices, every page needs your password, wrong
-  tries are rate-limited, and sessions last 30 days.
-- The AI (MCP) server is off until you turn it on, is read-only, and each AI
-  app must be approved with your password.
-- Sandbox test data and real data are kept in separate database files.
-- Besides your bank connections through Plaid, the app makes one outside
-  request: once a day it asks GitHub for this project's newest release
-  number, so it can tell you about updates. Nothing about you is sent, and
-  `UPDATE_CHECK=false` in `.env` turns it off.
-- This is a personal tool for one person or household. It is not a bank, not
-  financial advice, and comes with no warranty.
-
-## Commands
+### Commands
 
 | Command | What it does |
 | --- | --- |
@@ -191,7 +322,7 @@ company's servers, so pick this only if you are comfortable with that.
 | `docker compose up -d --build` | Start with Docker |
 | `./update.sh` | Update to the newest release (the dashboard tells you when there is one) |
 
-## For developers
+### Codebase notes
 
 - Node.js 22+, Express, SQLite (`better-sqlite3`), the official `plaid` SDK.
   Plain JavaScript, no build step. `npm test` runs everything offline.

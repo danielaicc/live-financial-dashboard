@@ -1,7 +1,9 @@
 # Ways to host your dashboard
 
 Pick where it runs, then (if you want) how you reach it from other devices.
-Run `./setup.sh` first in every case.
+Run `./setup.sh` first if you use Docker, need a password for other devices, or
+want to save Plaid keys in `.env`; for bank files on your own computer with
+Node.js, `npm install` and `npm start` work with no `.env` file.
 
 | I want to... | Do this |
 | --- | --- |
