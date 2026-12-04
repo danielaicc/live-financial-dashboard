@@ -27,6 +27,26 @@ async function browserStyleDatabase() {
   return adaptDatabase(raw);
 }
 
+const TIMESTAMP_KEYS = new Set(['created_at', 'updated_at', 'last_synced_at', 'liabilities_updated_at']);
+const SQLITE_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+
+function withoutTimestamps(value) {
+  if (Array.isArray(value)) return value.map(withoutTimestamps);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (TIMESTAMP_KEYS.has(k) && typeof v === 'string') {
+        assert.match(v, SQLITE_TIMESTAMP, `expected SQLite timestamp for ${k}`);
+        out[k] = '<timestamp>';
+      } else {
+        out[k] = withoutTimestamps(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
 test('demo database gives the same answers as the real one', async () => {
   const today = new Date();
   const real = openDatabase(':memory:');
@@ -34,9 +54,18 @@ test('demo database gives the same answers as the real one', async () => {
   const demo = await browserStyleDatabase();
   seedDemo(demo, { today });
 
-  assert.deepEqual(overview(demo, 'production', { manual }), overview(real, 'production', { manual }));
-  assert.deepEqual(report(demo, 'production', { type: 'all', limit: 50 }), report(real, 'production', { type: 'all', limit: 50 }));
-  assert.deepEqual(interestReport(demo, 'production', {}), interestReport(real, 'production', {}));
+  assert.deepEqual(
+    withoutTimestamps(overview(demo, 'production', { manual })),
+    withoutTimestamps(overview(real, 'production', { manual }))
+  );
+  assert.deepEqual(
+    withoutTimestamps(report(demo, 'production', { type: 'all', limit: 50 })),
+    withoutTimestamps(report(real, 'production', { type: 'all', limit: 50 }))
+  );
+  assert.deepEqual(
+    withoutTimestamps(interestReport(demo, 'production', {})),
+    withoutTimestamps(interestReport(real, 'production', {}))
+  );
 });
 
 test('demo database rolls back a failed change', async () => {

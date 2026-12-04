@@ -19,10 +19,9 @@ user guides, delivered as one pull request per work order.
 
 ## Where the plan is
 
-Branch `claude/issue-6-architecture-prs-6amv6v`, folder `docs/dev/issue-6/`.
-If that folder is not on `main` yet, read it from the branch
-(`git fetch origin claude/issue-6-architecture-prs-6amv6v`) and do not copy
-the plan files into your own pull requests.
+On `main`, folder `docs/dev/issue-6/`. The specs can still change while
+you work: pull the latest `main` before you start each work order, and do
+not edit the plan files in your own pull requests.
 
 Read in this order:
 
@@ -48,11 +47,13 @@ Also read `CONTRIBUTING.md` and `SECURITY.md` in the repository root.
    reason unrelated to this issue. The work order "Before PR-00" says why
    and what to do. Do it in its own small pull request so every later test
    run can be trusted.
-3. **Then the four that need nothing first:** PR-00, PR-01, PR-02,
+3. **Then the ones that need nothing first:** PR-00, "Before PR-01" and
    PR-04. PR-00 is the smallest and fixes a bug that costs real users a
-   lifetime Plaid connection today, so do it first. After that follow the
-   "Needs" column in `README.md`; a pull request can start once everything
-   it needs is merged.
+   lifetime Plaid connection today, so do it first. "Before PR-01" is a
+   second small fix outside the numbering (installing must work on a
+   computer that has Node and nothing else); PR-01 and PR-02 need it.
+   After that follow the "Needs" column in `README.md`; a pull request can
+   start once everything it needs is merged.
 4. **Where the gate is "Architect", the spec decides.** If a spec is wrong,
    unclear or cannot be built, stop and say so in the pull request or on
    the issue. Do not build something different and explain afterwards. The
@@ -115,10 +116,9 @@ The full list is in `acceptance.md`. The parts that are easiest to miss:
 ## What you cannot do, and who does it
 
 - Anything that needs real Plaid keys: the maintainer (action M-2). You
-  build and test against the fake. PR-08 includes a small command,
-  `npm run plaid:linkcheck`, that the maintainer runs to settle the open
-  questions about Plaid's behaviour (V1 to V5 in `acceptance.md`) before
-  PR-09 is accepted.
+  build and test against the fake. How Plaid really behaves was checked
+  in Sandbox on 2026-12-04 and is written into `hosted-link.md`; make the
+  fake behave the same way.
 - Double-clicking a starter on a real Mac or Windows machine, a fresh
   cloud deploy, a phone: the hand scripts in `acceptance.md`, run by the
   maintainer.
