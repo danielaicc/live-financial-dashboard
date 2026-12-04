@@ -30,18 +30,26 @@
 
   // One tooltip shared by every chart.
   const tip = () => document.getElementById('chart-tip');
-  function showTip(evt, html) {
+  function showTipAt(anchorX, anchorY, html) {
     const t = tip();
     if (!t) return;
     t.innerHTML = html;
     t.hidden = false;
     const r = t.getBoundingClientRect();
-    let x = evt.clientX + 14;
-    let y = evt.clientY - r.height - 10;
-    if (x + r.width > window.innerWidth - 8) x = evt.clientX - r.width - 14;
-    if (y < 8) y = evt.clientY + 18;
+    let x = anchorX + 14;
+    let y = anchorY - r.height - 10;
+    if (x + r.width > window.innerWidth - 8) x = anchorX - r.width - 14;
+    if (x < 8) x = 8;
+    if (y < 8) y = anchorY + 18;
     t.style.left = `${x}px`;
     t.style.top = `${y}px`;
+  }
+  function showTip(evt, html) {
+    showTipAt(evt.clientX, evt.clientY, html);
+  }
+  function showTipForEl(target, html) {
+    const rect = target.getBoundingClientRect();
+    showTipAt(rect.left + rect.width / 2, rect.top + 12, html);
   }
   const hideTip = () => { const t = tip(); if (t) t.hidden = true; };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -81,6 +89,7 @@
     const prev = memory.get(container) ?? new Map();
     const next = new Map();
     const tweens = [];
+    const initialTabIndex = selected != null && selected >= 0 && selected < labels.length ? selected : labels.length - 1;
 
     labels.forEach((label, i) => {
       const x0 = pad.l + slot * i + (slot - (barW + gap) * stacks.length + gap) / 2;
@@ -113,15 +122,24 @@
       col.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') showTip(e, tipHtml); });
       col.addEventListener('pointerleave', hideTip);
       if (onClick) {
-        col.setAttribute('tabindex', '0');
+        col.setAttribute('tabindex', i === initialTabIndex ? '0' : '-1');
         col.setAttribute('role', 'button');
+        col.addEventListener('focus', () => {
+          for (const other of svg.querySelectorAll('.col')) other.setAttribute('tabindex', other === col ? '0' : '-1');
+          showTipForEl(col, tipHtml);
+        });
+        col.addEventListener('blur', hideTip);
         col.addEventListener('click', () => { hideTip(); onClick(i); });
         col.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(i); }
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); hideTip(); onClick(i); }
           if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
             e.preventDefault();
             const cols = [...svg.querySelectorAll('.col')];
-            cols[(i + (e.key === 'ArrowRight' ? 1 : cols.length - 1)) % cols.length]?.focus();
+            const nextCol = cols[(i + (e.key === 'ArrowRight' ? 1 : cols.length - 1)) % cols.length];
+            if (nextCol) {
+              for (const other of cols) other.setAttribute('tabindex', other === nextCol ? '0' : '-1');
+              nextCol.focus();
+            }
           }
         });
       } else {

@@ -191,8 +191,21 @@ function showMessage(text, isError = false) {
  * inputmode, placeholder }]. Resolves to the field values, true (no fields),
  * or null when cancelled.
  */
+const skipLink = document.querySelector('.skip');
+if (skipLink) {
+  skipLink.addEventListener('click', (e) => {
+    e.preventDefault();
+    const main = $('main');
+    main.focus();
+    main.scrollIntoView({ block: 'start' });
+  });
+}
+
+$('ask-cancel')?.addEventListener('click', () => $('ask').close('cancel'));
+
 function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
   const dlg = $('ask');
+  const opener = document.activeElement;
   $('ask-title').textContent = title;
   $('ask-text').textContent = text;
   $('ask-text').hidden = !text;
@@ -205,6 +218,7 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
   (dlg.querySelector('#ask-fields input') || $('ask-ok')).focus();
   return new Promise((resolve) => {
     dlg.addEventListener('close', () => {
+      if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
       if (dlg.returnValue !== 'ok') return resolve(null);
       if (!fields.length) return resolve(true);
       resolve(Object.fromEntries(fields.map((f) => [f.name, dlg.querySelector(`[name="${f.name}"]`).value])));
@@ -960,14 +974,22 @@ async function renderReports(params) {
 
   if (!r.by_account.length) emptyRow($('rp-accounts'), 5, 'No matching transactions.');
   else {
-    $('rp-accounts').replaceChildren(...r.by_account.map((a) => h('tr', {
-      class: 'clickable', title: 'Show only this account', onclick: () => go('reports', { ...s, scope: `acct:${a.account_id}` }),
-    },
-    cell(a.display_name),
-    cell(money(a.spending_cents), 'num'),
-    cell(money(a.income_cents), 'num'),
-    cell(money(a.interest_cents), a.interest_cents > 0 ? 'num neg' : 'num'),
-    cell(money(a.fees_cents), a.fees_cents > 0 ? 'num neg' : 'num'))));
+    $('rp-accounts').replaceChildren(...r.by_account.map((a) => {
+      const openAccount = () => go('reports', { ...s, scope: `acct:${a.account_id}` });
+      return h('tr', {
+        class: 'clickable',
+        tabindex: '0',
+        role: 'button',
+        title: 'Show only this account',
+        onclick: openAccount,
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openAccount(); } },
+      },
+      cell(a.display_name),
+      cell(money(a.spending_cents), 'num'),
+      cell(money(a.income_cents), 'num'),
+      cell(money(a.interest_cents), a.interest_cents > 0 ? 'num neg' : 'num'),
+      cell(money(a.fees_cents), a.fees_cents > 0 ? 'num neg' : 'num'));
+    }));
   }
 
   Charts.hbars($('rp-merchants'), r.top_merchants.filter((m) => m.spending_cents > 0).map((m) => ({
@@ -1035,16 +1057,24 @@ async function renderInterest(params) {
 
   if (!r.by_card.length) emptyRow($('in-cards'), 7, 'No interest or fees in this period.');
   else {
-    $('in-cards').replaceChildren(...r.by_card.map((c) => h('tr', {
-      class: 'clickable', title: 'See these charges', onclick: () => go('reports', { range: 'custom', from: r.from, to: r.to, scope: `acct:${c.account_id}`, type: 'interest_fees' }),
-    },
-    cell(c.display_name),
-    cell(c.purchase_apr != null ? `${c.purchase_apr.toFixed(2)}%` : 'not shared yet', 'num'),
-    cell(money(c.balance_cents), 'num'),
-    cell(money(c.interest_cents), c.interest_cents > 0 ? 'num neg' : 'num'),
-    cell(money(c.fees_cents), c.fees_cents > 0 ? 'num neg' : 'num'),
-    cell(money(c.pace_per_year_cents), 'num'),
-    cell(String(c.months_with_interest), 'num'))));
+    $('in-cards').replaceChildren(...r.by_card.map((c) => {
+      const openCharges = () => go('reports', { range: 'custom', from: r.from, to: r.to, scope: `acct:${c.account_id}`, type: 'interest_fees' });
+      return h('tr', {
+        class: 'clickable',
+        tabindex: '0',
+        role: 'button',
+        title: 'See these charges',
+        onclick: openCharges,
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCharges(); } },
+      },
+      cell(c.display_name),
+      cell(c.purchase_apr != null ? `${c.purchase_apr.toFixed(2)}%` : 'not shared yet', 'num'),
+      cell(money(c.balance_cents), 'num'),
+      cell(money(c.interest_cents), c.interest_cents > 0 ? 'num neg' : 'num'),
+      cell(money(c.fees_cents), c.fees_cents > 0 ? 'num neg' : 'num'),
+      cell(money(c.pace_per_year_cents), 'num'),
+      cell(String(c.months_with_interest), 'num'));
+    }));
   }
 
   if (!r.charges.length) emptyRow($('in-charges'), 5, 'No interest or fees in this period. That\'s the goal.');
@@ -1126,6 +1156,7 @@ async function renderCards() {
       $('cd-new-wrap').open = false;
       await loadMeta();
       renderCards();
+      $('cd-new-wrap').querySelector('summary')?.focus();
     } catch (err) {
       showMessage(err.message, true);
     }
@@ -1159,7 +1190,7 @@ async function renderManualEntries(netCashCents) {
   $('manual-entries').replaceChildren(...entries.map((e) => {
     const actions = h('div');
     if (e.type === 'loan' && e.outstanding_cents > 0) {
-      actions.append(h('button', { type: 'button', class: 'small', text: 'Record repayment', onclick: () => recordRepayment(e) }));
+      actions.append(h('button', { type: 'button', class: 'small', 'data-focus-key': `repay-${e.id}`, text: 'Record repayment', onclick: () => recordRepayment(e) }));
     }
     actions.append(h('button', { type: 'button', class: 'small ghost danger', text: 'Delete', onclick: () => deleteEntry(e) }));
     return h('tr', {},
@@ -1187,7 +1218,8 @@ async function recordRepayment(entry) {
   try {
     await api(`/api/manual-entries/${entry.id}/repayments`, v);
     showMessage('Repayment saved.');
-    renderLoans();
+    await renderLoans();
+    (document.querySelector(`[data-focus-key="repay-${entry.id}"]`) || $('me-form-wrap')?.querySelector('summary'))?.focus();
   } catch (err) {
     showMessage(err.message, true);
   }
@@ -1199,7 +1231,8 @@ async function deleteEntry(entry) {
   try {
     await api(`/api/manual-entries/${entry.id}/delete`, {});
     showMessage('Entry deleted.');
-    renderLoans();
+    await renderLoans();
+    $('me-form-wrap')?.querySelector('summary')?.focus();
   } catch (err) {
     showMessage(err.message, true);
   }
@@ -1217,7 +1250,8 @@ $('me-form').onsubmit = async (event) => {
       form.reset();
       form.date.value = today();
       $('me-form-wrap').open = false;
-      renderLoans();
+      await renderLoans();
+      $('me-form-wrap').querySelector('summary')?.focus();
     } catch (err) {
       showMessage(err.message, true);
     }
@@ -1256,7 +1290,7 @@ function renderOwnAccounts() {
       cell(a.is_card ? 'Credit card' : category(a.subtype || a.type)),
       cell(money(a.balance_cents), 'num'),
       h('td', { class: 'row-actions' }, h('div', {},
-        h('button', { type: 'button', class: 'small ghost', text: 'Set balance', onclick: async () => {
+        h('button', { type: 'button', class: 'small ghost', 'data-focus-key': `balance-${a.id}`, text: 'Set balance', onclick: async () => {
           const v = await ask({
             title: `Balance today for ${a.display_name}`,
             text: a.kind === 'liability' ? 'For a card, enter what you owe.' : '',
@@ -1268,6 +1302,7 @@ function renderOwnAccounts() {
             await api(`/api/accounts/${a.id}/balance`, { balance: v.balance });
             await loadMeta();
             renderOwnAccounts();
+            document.querySelector(`[data-focus-key="balance-${a.id}"]`)?.focus();
           } catch (err) { showMessage(err.message, true); }
         } }),
         h('button', { type: 'button', class: 'small ghost', text: 'Delete', onclick: async () => {
@@ -1277,7 +1312,8 @@ function renderOwnAccounts() {
             const r = await api(`/api/accounts/${a.id}/delete`, {});
             showMessage(`Deleted, along with ${r.transactions} transactions.`);
             await loadMeta();
-            renderImport();
+            await renderImport();
+            $('im-account-wrap')?.querySelector('summary')?.focus();
           } catch (err) { showMessage(err.message, true); }
         } }))))));
   }
@@ -1293,6 +1329,7 @@ function renderOwnAccounts() {
       $('im-account-wrap').open = false;
       await loadMeta();
       renderOwnAccounts();
+      $('im-account-wrap').querySelector('summary')?.focus();
     } catch (err) {
       showMessage(err.message, true);
     }
