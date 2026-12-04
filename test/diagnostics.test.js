@@ -179,11 +179,28 @@ test('PR-11: classifyDatabaseLocation categorizes locations without ever emittin
         homeDir: '/home/lena_me',
         rootDir: '/home/lena_me/app',
         tmpDir: '/tmp',
-        realpathSync: () => '/home/lena_me/Dropbox/synced-data',
+        realpathSync: (p) => (p.replace(/\\/g, '/') === '/home/lena_me/app/data' ? '/home/lena_me/Dropbox/synced-data' : p),
       },
       wantKind: 'cloud_synced_folder',
       wantLabelIncludes: 'Dropbox',
       forbidden: ['lena_me', 'synced-data'],
+    },
+    {
+      name: 'macOS /var/folders symlink resolving to /private/var/folders stays temp_folder',
+      dbPath: '/var/folders/q2/xx/T/pfd-temp-dir/finance-production.db',
+      opts: {
+        platform: process.platform,
+        env: {},
+        homeDir: '/Users/macuser',
+        rootDir: '/Users/macuser/app',
+        tmpDir: '/var/folders/q2/xx/T',
+        realpathSync: (p) => {
+          const norm = p.replace(/\\/g, '/');
+          return norm.startsWith('/var/folders/') ? `/private${norm}` : p;
+        },
+      },
+      wantKind: 'temp_folder',
+      forbidden: ['macuser', 'pfd-temp-dir', '/private/var'],
     },
     {
       name: 'Windows shared folder C:\\Users\\Public',

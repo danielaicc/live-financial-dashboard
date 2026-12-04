@@ -290,23 +290,26 @@ export function classifyDatabaseLocation(
   const isWin = platform === 'win32';
   const pathMod = isWin ? path.win32 : path.posix;
   const rawStr = isWin ? stripWindowsExtendedPrefix(String(databasePath)) : String(databasePath);
-  let targetDir = pathMod.dirname(rawStr);
-
-  // Follow symlinks when the directory exists on the current OS so a symlink
-  // pointing into a cloud-synced or temporary folder is classified accurately.
-  if (platform === process.platform && typeof realpathSync === 'function') {
+  const tryRealpath = (p) => {
+    if (!p || platform !== process.platform || typeof realpathSync !== 'function') return p;
     try {
-      const resolved = realpathSync(targetDir);
-      if (resolved) targetDir = resolved;
+      return realpathSync(p) || p;
     } catch {
-      // Directory may not exist yet or path may be synthetic in tests.
+      return p;
     }
-  }
+  };
+
+  // Follow symlinks consistently across targetDir, homeDir, tmpDir, and defaultDataDir
+  // (e.g. macOS /var -> /private/var, or a symlink pointing into a cloud-synced folder).
+  const targetDir = tryRealpath(pathMod.dirname(rawStr));
+  const resolvedHome = homeDir ? tryRealpath(homeDir) : '';
+  const resolvedTmp = tmpDir ? tryRealpath(tmpDir) : '';
+  const resolvedDefaultData = rootDir ? tryRealpath(pathMod.join(rootDir, 'data')) : '';
 
   const normDir = normalizePathForCheck(targetDir, isWin);
-  const normHome = homeDir ? normalizePathForCheck(homeDir, isWin) : '';
-  const normTmp = tmpDir ? normalizePathForCheck(tmpDir, isWin) : '';
-  const defaultDataDir = rootDir ? normalizePathForCheck(pathMod.join(rootDir, 'data'), isWin) : '';
+  const normHome = resolvedHome ? normalizePathForCheck(resolvedHome, isWin) : '';
+  const normTmp = resolvedTmp ? normalizePathForCheck(resolvedTmp, isWin) : '';
+  const defaultDataDir = resolvedDefaultData ? normalizePathForCheck(resolvedDefaultData, isWin) : '';
 
   const cloudProvider = detectCloudSyncProvider(targetDir, { isWin, env, normHome });
   if (cloudProvider && CLOUD_SYNC_PROVIDERS.has(cloudProvider)) {
