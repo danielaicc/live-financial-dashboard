@@ -213,6 +213,7 @@ test('Before PR-06 (D6): full canary sweep over succeeding responses with succee
         CANARIES.passwordSalt,
         CANARIES.accessToken,
         CANARIES.exchangedAccessToken,
+        CANARIES.publicToken,
         CANARIES.linkToken,
         CANARIES.hostedLinkUrl,
         CANARIES.itemId,
