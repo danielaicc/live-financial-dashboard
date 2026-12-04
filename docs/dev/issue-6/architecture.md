@@ -222,12 +222,56 @@ the *current* app.
    migrations), creates the Plaid client, creates the app. If any step
    fails, the current generation stays untouched and the caller gets the
    error. Swapping is all or nothing.
-6. Swaps. Requests already in flight finish on the old generation; its
-   database closes when they are done (or after 30 seconds).
-7. Opens or closes the public port (`WEB_PUBLIC_PORT`) and the AI port to
-   match, restarts the sync schedule, and lets the link-session service
-   look over the database it now has (hosted-link H2, "Starting up, and
+6. Opens the ports the next generation needs and does not have yet (the
+   public port `WEB_PUBLIC_PORT`, the AI port). A port that cannot be
+   opened fails the reload here, with nothing swapped and nothing written
+   to either database.
+7. Swaps, in one step with no waiting inside it: sign-in sessions are
+   written to the new database (see below), the new generation takes
+   over, and every timer of the old generation is cancelled. Requests
+   already in flight finish on the old generation; its database closes
+   when they are done (or after 30 seconds).
+8. Closes the ports that are no longer wanted, **without waiting for
+   them**: the listener stops accepting at once, idle connections are
+   closed, and whatever is still open is closed after a short limit. Then
+   it restarts the sync schedule and lets the link-session service look
+   over the database it now has (hosted-link H2, "Starting up, and
    entering a mode").
+
+An earlier version of this section swapped first and opened or closed the
+ports afterwards. Reviewing PR-05 showed what that order allows, so these
+rules are fixed:
+
+- **The public listener never serves an app without its sign-in guard.**
+  A request that arrives on the public listener is refused unless the
+  generation in charge has the public address on. This is decided for each
+  request by which listener accepted it, not by a port number. Measured on
+  PR-05: with the address being turned off, a visitor who had never signed
+  in was answered with the account list on a connection opened earlier.
+- **A reload never waits for somebody's connection.** Measured on PR-05:
+  one unfinished connection on the public port held a reload for as long
+  as it stayed open, and a request on the public port that turned the
+  address off and waited for the reload was never answered, because the
+  reload was waiting for that request's own connection.
+- **Nothing can fail after sessions are written.** Ports are opened in
+  step 6 for this reason. If the swap step fails anyway, the rows it wrote
+  are removed again. Measured on PR-05: a reload that failed on a taken
+  port left copies of every session in the other database, and a sign-out
+  made afterwards was undone by the next switch.
+- **Signing in, signing out and checking a session act on the database in
+  charge at that moment**, not on the one the request started with. A
+  sign-out answered during a switch must hold afterwards.
+- **A reload does not start a sync.** The first sync shortly after start
+  belongs to the start of the process. After a reload, failed or not, the
+  next scheduled sync is due when it was due before. Otherwise every save
+  in the setup wizard waits for a sync that the save before it caused.
+
+**Stopping is quick.** On SIGTERM or SIGINT the process is gone within
+about two seconds, whatever is connected: it closes every connection,
+closes the database, and exits after a hard limit even if something has
+not finished. A browser keeps spare connections open that never send
+anything; waiting for those would make Stop Dashboard (PR-02) and
+`docker stop` fall back to killing the process every time.
 
 **Nothing from an old generation may run after its database closes.** Every
 timer a generation starts (the sync schedule, the follow-up syncs after a
@@ -276,7 +320,13 @@ in-process.
    back-quoted paths too.
 2. Route handlers never receive the store, the resolved configuration or a
    secret. They receive narrow services (`plaidSetup`, `passwords`) whose
-   every return value is safe to send to a browser.
+   every return value is safe to send to a browser. The same holds for
+   whatever the runtime hands to a route group when it builds one: the
+   database, the Plaid client, the sign-in helper, the mode, a function
+   that asks for a reload, and those services. Never the store, the
+   resolved configuration, or the runtime object itself (its current
+   generation holds the configuration). The import test cannot see an
+   argument, so this is checked in review and by the canary.
 3. The only secret-free view is `store.publicView()`, built from an
    **allow-list** of fields. Diagnostics and the support bundle are built
    the same way. Never a deny-list ("everything except…").
@@ -314,7 +364,9 @@ diagnostics output or the support bundle.
   salt) and the database (access tokens), and the app is built from them
   the way `src/server.js` builds it, with the real Plaid client and only
   its network call replaced by one that fails with a raw SDK-style error
-  carrying the secret in its request headers.
+  carrying the secret in its request headers. From PR-06 on that means
+  through the runtime: route groups are handed to the app by the runtime,
+  so a canary that builds the app directly would not see their routes.
 - "Every endpoint" is taken from the app's own list of registered routes.
   The test fails when a route exists that it does not call, so a new
   route cannot be forgotten.
@@ -327,7 +379,9 @@ diagnostics output or the support bundle.
 - From "Before PR-06" on, the signed-in call must also succeed: each route
   gets a valid body and the test names the status it expects, and a second
   pass uses a Plaid stand-in that answers successfully with markers for
-  everything that must stay on the server. Log capture covers direct
+  everything that must stay on the server. The public token the test
+  sends in is a marker as well, so an answer that echoes it, or a line
+  that logs it or the request body, fails. Log capture covers direct
   writes to the process's output, not only `console`.
 
 ### D7. No Production access token is ever dropped silently
