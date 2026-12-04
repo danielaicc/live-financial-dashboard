@@ -1,0 +1,1336 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openDatabase } from '../src/db/index.js';
+import { createApp } from '../src/app.js';
+import { createRuntime } from '../src/runtime.js';
+import { createPlaidClient } from '../src/plaid/client.js';
+import { createSettingsStore } from '../src/settings/store.js';
+import { addFileAccount } from '../src/services/accounts.js';
+import { saveGroup } from '../src/services/accountSettings.js';
+import { addManualEntry, addRepayment } from '../src/services/manualEntries.js';
+import { commitImport, planImport, readFile } from '../src/services/imports.js';
+import express from 'express';
+import {
+  KNOWN_ERROR_CODES,
+  buildDiagnostics,
+  classifyDatabaseLocation,
+  createDiagnosticsRoutes,
+  createDiagnosticsService,
+  detectInDocker,
+  formatSupportBundle,
+  readDatabaseDiagnostics,
+  sanitizeErrorCode,
+} from '../src/diagnostics/index.js';
+import { createFakePlaid } from './fake-plaid.js';
+import {
+  CANARIES,
+  assertNoCanaries,
+  captureLogs,
+  createSucceedingPlaidAdapter,
+  runFullCanarySweep,
+} from './canary.js';
+import { createCdpClient, requireChrome } from './cdp-helper.js';
+
+function mkTmpDir(prefix = 'pfd-diag-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+// --- Unit tests: database location classification (never leaks paths) --------
+
+test('PR-11: classifyDatabaseLocation categorizes locations without ever emitting paths or usernames', () => {
+  const cases = [
+    {
+      name: 'in-memory',
+      dbPath: ':memory:',
+      opts: {},
+      wantKind: 'in_memory',
+      forbidden: [':memory:'],
+    },
+    {
+      name: 'OneDrive via Windows env var',
+      dbPath: 'C:\\Users\\AliceSecret\\OneDrive\\Finance\\data\\finance-production.db',
+      opts: {
+        platform: 'win32',
+        env: { OneDrive: 'C:\\Users\\AliceSecret\\OneDrive' },
+        homeDir: 'C:\\Users\\AliceSecret',
+        rootDir: 'C:\\Users\\AliceSecret\\OneDrive\\Finance',
+        tmpDir: 'C:\\Users\\AliceSecret\\AppData\\Local\\Temp',
+      },
+      wantKind: 'cloud_synced_folder',
+      wantLabelIncludes: 'OneDrive',
+      forbidden: ['AliceSecret', 'C:\\', 'Finance'],
+    },
+    {
+      name: 'iCloud Drive on macOS',
+      dbPath: '/Users/bob_private/Library/Mobile Documents/com~apple~CloudDocs/Finances/data/finance-production.db',
+      opts: {
+        platform: 'darwin',
+        env: {},
+        homeDir: '/Users/bob_private',
+        rootDir: '/Users/bob_private/Library/Mobile Documents/com~apple~CloudDocs/Finances',
+        tmpDir: '/var/folders/xx/yy/T',
+      },
+      wantKind: 'cloud_synced_folder',
+      wantLabelIncludes: 'iCloud Drive',
+      forbidden: ['bob_private', 'Mobile Documents', 'Finances'],
+    },
+    {
+      name: 'Dropbox folder on Linux',
+      dbPath: '/home/carol_99/Dropbox/dashboard/data/finance-production.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/home/carol_99',
+        rootDir: '/home/carol_99/Dropbox/dashboard',
+        tmpDir: '/tmp',
+      },
+      wantKind: 'cloud_synced_folder',
+      wantLabelIncludes: 'Dropbox',
+      forbidden: ['carol_99', '/home/'],
+    },
+    {
+      name: 'Google Drive folder on macOS',
+      dbPath: '/Users/dave_x/Library/CloudStorage/GoogleDrive-dave@example.com/My Drive/app/data/finance.db',
+      opts: {
+        platform: 'darwin',
+        env: {},
+        homeDir: '/Users/dave_x',
+        rootDir: '/Users/dave_x/Library/CloudStorage/GoogleDrive-dave@example.com/My Drive/app',
+        tmpDir: '/tmp',
+      },
+      wantKind: 'cloud_synced_folder',
+      wantLabelIncludes: 'Google Drive',
+      forbidden: ['dave_x', 'dave@example.com'],
+    },
+    {
+      name: 'username named Dropbox does not false-positive as cloud-synced',
+      dbPath: '/Users/Dropbox/personal-finance/data/finance-production.db',
+      opts: {
+        platform: 'darwin',
+        env: {},
+        homeDir: '/Users/Dropbox',
+        rootDir: '/Users/Dropbox/personal-finance',
+        tmpDir: '/tmp',
+      },
+      wantKind: 'app_data_folder',
+      forbidden: ['/Users/', 'Dropbox', 'personal-finance'],
+    },
+    {
+      name: 'user named after sync service outside /home or /Users does not false-positive',
+      dbPath: '/srv/dropbox/personal-finance/data/finance-production.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/srv/dropbox',
+        rootDir: '/srv/dropbox/personal-finance',
+        tmpDir: '/tmp',
+      },
+      wantKind: 'app_data_folder',
+      forbidden: ['/srv/', 'dropbox', 'personal-finance'],
+    },
+    {
+      name: 'ordinary folder named My Drive outside Google Drive is not cloud-synced',
+      dbPath: '/home/alice_p/My Drive/finance-production.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/home/alice_p',
+        rootDir: '/home/alice_p/app',
+        tmpDir: '/tmp',
+      },
+      wantKind: 'home_folder',
+      forbidden: ['alice_p', 'My Drive'],
+    },
+    {
+      name: 'Windows extended-length local path \\\\?\\C:\\... is not mislabeled as shared',
+      dbPath: '\\\\?\\C:\\Users\\AliceLong\\Finance\\data\\finance-production.db',
+      opts: {
+        platform: 'win32',
+        env: {},
+        homeDir: 'C:\\Users\\AliceLong',
+        rootDir: 'C:\\Users\\AliceLong\\Finance',
+        tmpDir: 'C:\\Users\\AliceLong\\AppData\\Local\\Temp',
+      },
+      wantKind: 'app_data_folder',
+      forbidden: ['AliceLong', 'C:\\', 'Finance'],
+    },
+    {
+      name: 'temp folder equal to home folder does not mark home as temporary',
+      dbPath: '/home/kyle_me/vault/finance-production.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/home/kyle_me',
+        rootDir: '/home/kyle_me/app',
+        tmpDir: '/home/kyle_me',
+      },
+      wantKind: 'home_folder',
+      forbidden: ['kyle_me', 'vault'],
+    },
+    {
+      name: 'symlink resolving into cloud-synced folder is classified as cloud-synced',
+      dbPath: '/home/lena_me/app/data/finance-production.db',
+      opts: {
+        platform: process.platform,
+        env: {},
+        homeDir: '/home/lena_me',
+        rootDir: '/home/lena_me/app',
+        tmpDir: '/tmp',
+        realpathSync: (p) => (p.replace(/\\/g, '/') === '/home/lena_me/app/data' ? '/home/lena_me/Dropbox/synced-data' : p),
+      },
+      wantKind: 'cloud_synced_folder',
+      wantLabelIncludes: 'Dropbox',
+      forbidden: ['lena_me', 'synced-data'],
+    },
+    {
+      name: 'macOS /var/folders symlink resolving to /private/var/folders stays temp_folder',
+      dbPath: '/var/folders/q2/xx/T/pfd-temp-dir/finance-production.db',
+      opts: {
+        platform: process.platform,
+        env: {},
+        homeDir: '/Users/macuser',
+        rootDir: '/Users/macuser/app',
+        tmpDir: '/var/folders/q2/xx/T',
+        realpathSync: (p) => {
+          const norm = p.replace(/\\/g, '/');
+          return norm.startsWith('/var/folders/') ? `/private${norm}` : p;
+        },
+      },
+      wantKind: 'temp_folder',
+      forbidden: ['macuser', 'pfd-temp-dir', '/private/var'],
+    },
+    {
+      name: 'Windows shared folder C:\\Users\\Public',
+      dbPath: 'C:\\Users\\Public\\Finance\\data\\finance-production.db',
+      opts: {
+        platform: 'win32',
+        env: {},
+        homeDir: 'C:\\Users\\ErinPrivate',
+        rootDir: 'C:\\Users\\Public\\Finance',
+        tmpDir: 'C:\\Users\\ErinPrivate\\AppData\\Local\\Temp',
+      },
+      wantKind: 'shared_folder',
+      forbidden: ['ErinPrivate', 'Public', 'C:\\'],
+    },
+    {
+      name: 'Windows UNC network share',
+      dbPath: '\\\\fileserver.home.local\\shared\\finance\\data\\finance-production.db',
+      opts: {
+        platform: 'win32',
+        env: {},
+        homeDir: 'C:\\Users\\FrankPrivate',
+        rootDir: '\\\\fileserver.home.local\\shared\\finance',
+        tmpDir: 'C:\\Temp',
+      },
+      wantKind: 'shared_folder',
+      forbidden: ['fileserver.home.local', 'FrankPrivate'],
+    },
+    {
+      name: 'macOS /Users/Shared folder',
+      dbPath: '/Users/Shared/Finance/data/finance-production.db',
+      opts: {
+        platform: 'darwin',
+        env: {},
+        homeDir: '/Users/grace_me',
+        rootDir: '/Users/Shared/Finance',
+        tmpDir: '/tmp',
+      },
+      wantKind: 'shared_folder',
+      forbidden: ['grace_me', '/Users/Shared'],
+    },
+    {
+      name: 'temporary folder',
+      dbPath: '/tmp/pfd-secret-user-dir/finance-production.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/home/helen',
+        rootDir: '/home/helen/finance',
+        tmpDir: '/tmp',
+      },
+      wantKind: 'temp_folder',
+      forbidden: ['pfd-secret-user-dir', '/tmp', 'helen'],
+    },
+    {
+      name: 'default app data folder inside home',
+      dbPath: '/home/ivan_private/live-financial-dashboard/data/finance-production.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/home/ivan_private',
+        rootDir: '/home/ivan_private/live-financial-dashboard',
+        tmpDir: '/tmp',
+      },
+      wantKind: 'app_data_folder',
+      forbidden: ['ivan_private', 'live-financial-dashboard'],
+    },
+    {
+      name: 'custom folder inside personal home',
+      dbPath: '/home/judy_private/vault/custom.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/home/judy_private',
+        rootDir: '/home/judy_private/live-financial-dashboard',
+        tmpDir: '/tmp',
+        hasCustomDatabasePath: true,
+      },
+      wantKind: 'home_folder',
+      wantCustomPath: true,
+      forbidden: ['judy_private', 'vault', 'custom.db'],
+    },
+    {
+      name: 'custom folder outside home (e.g. Docker /data or Render /var/data)',
+      dbPath: '/var/data/finance-production.db',
+      opts: {
+        platform: 'linux',
+        env: {},
+        homeDir: '/root',
+        rootDir: '/app',
+        tmpDir: '/tmp',
+        hasCustomDatabasePath: true,
+      },
+      wantKind: 'custom_folder',
+      wantCustomPath: true,
+      forbidden: ['/var/data', 'finance-production.db'],
+    },
+  ];
+
+  for (const tc of cases) {
+    const out = classifyDatabaseLocation(tc.dbPath, tc.opts);
+    assert.equal(out.locationKind, tc.wantKind, tc.name);
+    if (tc.wantLabelIncludes) {
+      assert.ok(out.locationLabel.includes(tc.wantLabelIncludes), `${tc.name}: label should mention ${tc.wantLabelIncludes}`);
+    }
+    if (tc.wantCustomPath !== undefined) {
+      assert.equal(out.customPath, tc.wantCustomPath, tc.name);
+    }
+    const serialized = JSON.stringify(out);
+    for (const bad of tc.forbidden) {
+      assert.ok(!serialized.includes(bad), `${tc.name}: leaked "${bad}" in ${serialized}`);
+    }
+  }
+});
+
+// --- Unit tests: error code allow-list (Item 1) ------------------------------
+
+test('PR-11 (Item 1): sanitizeErrorCode allows only fixed KNOWN_ERROR_CODES and replaces any other non-empty value with Other', () => {
+  assert.ok(KNOWN_ERROR_CODES.has('ITEM_LOGIN_REQUIRED'));
+  assert.ok(KNOWN_ERROR_CODES.has('PLAID_UNREACHABLE'));
+
+  assert.equal(sanitizeErrorCode('ITEM_LOGIN_REQUIRED'), 'ITEM_LOGIN_REQUIRED');
+  assert.equal(sanitizeErrorCode('INSTITUTION_DOWN'), 'INSTITUTION_DOWN');
+  assert.equal(sanitizeErrorCode('PLAID_UNREACHABLE'), 'PLAID_UNREACHABLE');
+  assert.equal(sanitizeErrorCode('  NO_ACCOUNTS  '), 'NO_ACCOUNTS');
+
+  // Unlisted uppercase-underscore strings that look like codes MUST become 'Other' (never echoed).
+  assert.equal(sanitizeErrorCode('FIRST_PLATYPUS_BANK'), 'Other');
+  assert.equal(sanitizeErrorCode('ACCT_7391'), 'Other');
+  assert.equal(sanitizeErrorCode('OWES_8123_47'), 'Other');
+  assert.equal(sanitizeErrorCode('THIS_IS_A_PRIVATE_SENTENCE_IN_CAPITALS_AND_UNDERSCORES_61CHAR'), 'Other');
+  assert.equal(sanitizeErrorCode('HTTP_500'), 'Other');
+
+  // Free-text bank messages, amounts, paths, and URLs also collapse to 'Other'.
+  assert.equal(sanitizeErrorCode('Your login at Chase Checking 1234 failed'), 'Other');
+  assert.equal(sanitizeErrorCode('Balance $4,321.99 exceeded'), 'Other');
+  assert.equal(sanitizeErrorCode('/Users/alice/data/finance.db'), 'Other');
+  assert.equal(sanitizeErrorCode('https://my-laptop.ts.net'), 'Other');
+  assert.equal(sanitizeErrorCode('A'.repeat(65)), 'Other');
+
+  // Empty / missing returns null.
+  assert.equal(sanitizeErrorCode(''), null);
+  assert.equal(sanitizeErrorCode('   '), null);
+  assert.equal(sanitizeErrorCode(null), null);
+  assert.equal(sanitizeErrorCode(undefined), null);
+});
+
+test('PR-11: buildDiagnostics ignores unexpected fields and reports Node, Docker, and cloud hosts accurately', () => {
+  const fixedNow = () => Date.parse('2026-12-04T18:30:00Z');
+
+  const nodeDiag = buildDiagnostics({
+    version: '1.2.3',
+    nodeVersion: 'v22.14.0',
+    platform: 'darwin',
+    cloudHost: null,
+    inDocker: false,
+    database: { locationKind: 'app_data_folder', locationLabel: 'INJECTED_PATH /Users/alice', customPath: false },
+    mode: 'real',
+    environment: 'production',
+    // Attempted extraneous / secret fields must be ignored.
+    secret: CANARIES.plaidProductionSecret,
+    password: CANARIES.appPassword,
+    publicUrl: 'https://private-home.example.com',
+    now: fixedNow,
+  });
+
+  assert.equal(nodeDiag.runtime.host, 'Node');
+  assert.equal(nodeDiag.runtime.platform, 'macOS');
+  assert.equal(nodeDiag.database.locationLabel, 'Default app data folder');
+  assert.equal(nodeDiag.generatedAt, '2026-12-04T18:30:00Z');
+  assert.equal(nodeDiag.bundleText, formatSupportBundle(nodeDiag));
+  assertNoCanaries(nodeDiag, {
+    markers: [CANARIES.plaidProductionSecret, CANARIES.appPassword, 'INJECTED_PATH', '/Users/alice', 'private-home.example.com'],
+    label: 'buildDiagnostics output',
+  });
+
+  const dockerDiag = buildDiagnostics({ version: '1.2.3', inDocker: true, cloudHost: null, now: fixedNow });
+  assert.equal(dockerDiag.runtime.host, 'Docker');
+  assert.ok(dockerDiag.bundleText.includes('How it is run: Docker'));
+
+  const renderDiag = buildDiagnostics({ version: '1.2.3', inDocker: true, cloudHost: 'Render', now: fixedNow });
+  assert.equal(renderDiag.runtime.host, 'Render');
+  assert.ok(renderDiag.bundleText.includes('How it is run: Render (Docker)'));
+
+  const railwayDiag = buildDiagnostics({ version: '1.2.3', inDocker: false, cloudHost: 'Railway', now: fixedNow });
+  assert.equal(railwayDiag.runtime.host, 'Railway');
+
+  const flyDiag = buildDiagnostics({ version: '1.2.3', inDocker: true, cloudHost: 'Fly.io', now: fixedNow });
+  assert.equal(flyDiag.runtime.host, 'Fly.io');
+
+  assert.equal(detectInDocker({ env: { DOCKER: '1' }, existsSync: () => false }), true);
+  assert.equal(detectInDocker({ env: {}, existsSync: (p) => p === '/.dockerenv' }), true);
+  assert.equal(detectInDocker({ env: {}, existsSync: () => false }), false);
+});
+
+// --- Runtime integration: API, bundle equality, mode switch, remote auth -----
+
+test('PR-11: runtime wires GET /api/diagnostics and GET /api/diagnostics/bundle.txt with identical text, no-store, mode updates, and remote auth', async () => {
+  const dir = mkTmpDir('pfd-diag-rt-');
+  const fixedNowMs = Date.parse('2026-12-04T19:00:00Z');
+  try {
+    // Direct createApp (live demo path, D12) does not enable diagnostics capability.
+    const directDb = openDatabase(':memory:');
+    const directApp = createApp({ db: directDb, plaid: createFakePlaid() });
+    const directServer = await new Promise((resolve) => {
+      const s = directApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const st = await (await fetch(`http://127.0.0.1:${directServer.address().port}/api/status`)).json();
+      assert.equal(st.capabilities.diagnostics, false);
+    } finally {
+      directServer.close();
+      directDb.close();
+    }
+
+    const store = createSettingsStore(dir);
+    store.update((s) => {
+      s.mode = 'real';
+      s.plaid.clientId = 'client-test-1234';
+      s.plaid.secrets.sandbox = CANARIES.plaidSandboxSecret;
+      s.plaid.verifiedAt.sandbox = '2026-12-04T18:00:00Z';
+      s.plaid.secrets.production = CANARIES.plaidProductionSecret;
+      s.plaid.verifiedAt.production = '2026-12-04T18:05:00Z';
+      s.plaid.plan = 'trial';
+      s.plaid.liveSince = '2026-12-04T18:10:00Z';
+      s.plaid.linkMode = 'hosted';
+    });
+
+    const runtime = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        REQUIRE_LOGIN: 'true',
+        APP_PASSWORD: CANARIES.appPassword,
+        RENDER: 'true',
+        RENDER_EXTERNAL_HOSTNAME: 'my-private-app.onrender.com',
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dir,
+      inDocker: true,
+      pkg: { version: '0.9.5', repo: 'danielaicc/live-financial-dashboard' },
+      now: () => fixedNowMs,
+      createPlaid: (cfg) => createFakePlaid({ env: cfg.env, enabled: cfg.enabled }),
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+
+    await runtime.start();
+    const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+
+    try {
+      // Signed-out requests must be refused with 401 when sign-in is required.
+      const unauthJson = await fetch(`${base}/api/diagnostics`);
+      assert.equal(unauthJson.status, 401);
+      const unauthTxt = await fetch(`${base}/api/diagnostics/bundle.txt`);
+      assert.equal(unauthTxt.status, 401);
+
+      // Sign in.
+      const loginRes = await fetch(`${base}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: CANARIES.appPassword }),
+      });
+      assert.equal(loginRes.status, 200);
+      const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+      // Seed connections across statuses and sync runs in the production DB.
+      const db = runtime.current.db;
+      const c1 = Number(
+        db
+          .prepare(
+            `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, last_synced_at)
+             VALUES ('plaid', 'production', 'item-1', 'tok-1', 'Secret First Bank', 'active', '2026-12-04 18:15:00')`
+          )
+          .run().lastInsertRowid
+      );
+      const c2 = Number(
+        db
+          .prepare(
+            `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, last_error_code, last_error_message)
+             VALUES ('plaid', 'production', 'item-2', 'tok-2', 'Secret Second Bank', 'needs_reauth', 'ITEM_LOGIN_REQUIRED', 'Bank said secret message')`
+          )
+          .run().lastInsertRowid
+      );
+      const c3 = Number(
+        db
+          .prepare(
+            `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, last_error_code, last_error_message)
+             VALUES ('plaid', 'production', 'item-3', 'tok-3', 'Secret Third Bank', 'error', 'INSTITUTION_DOWN', 'Internal bank note for Checking 9999')`
+          )
+          .run().lastInsertRowid
+      );
+      db.prepare(
+        `INSERT INTO sync_runs (connection_id, started_at, finished_at, status, error_code, error_message)
+         VALUES (?, '2026-12-04 18:14:00', '2026-12-04 18:15:00', 'ok', NULL, NULL)`
+      ).run(c1);
+      db.prepare(
+        `INSERT INTO sync_runs (connection_id, started_at, finished_at, status, error_code, error_message)
+         VALUES (?, '2026-12-04 18:20:00', '2026-12-04 18:21:00', 'error', 'INSTITUTION_DOWN', 'Bank free text error should never leak')`
+      ).run(c3);
+      assert.ok(c2 > 0);
+
+      // /api/status advertises capabilities.diagnostics = true.
+      const statusRes = await fetch(`${base}/api/status`, { headers: { Cookie: cookie } });
+      assert.equal(statusRes.status, 200);
+      const st = await statusRes.json();
+      assert.equal(st.capabilities.diagnostics, true);
+
+      // GET /api/diagnostics returns allow-listed JSON with Cache-Control: no-store.
+      const diagRes = await fetch(`${base}/api/diagnostics`, { headers: { Cookie: cookie } });
+      assert.equal(diagRes.status, 200);
+      assert.equal(diagRes.headers.get('cache-control'), 'no-store');
+      const diag = await diagRes.json();
+
+      assert.equal(diag.version, '0.9.5');
+      assert.equal(diag.runtime.host, 'Render');
+      assert.equal(diag.runtime.cloudHost, 'Render');
+      assert.equal(diag.runtime.inDocker, true);
+      assert.equal(diag.database.locationKind, 'temp_folder');
+      assert.equal(diag.mode, 'real');
+      assert.equal(diag.environment, 'production');
+      assert.equal(diag.plaidEnabled, true);
+      assert.equal(diag.linkMode, 'hosted');
+      assert.equal(diag.plan, 'trial');
+      assert.deepEqual(diag.sources, {
+        plaid: 'app',
+        password: 'environment',
+        publicUrl: 'app',
+        redirectUri: 'app',
+        linkMode: 'app',
+      });
+      assert.deepEqual(diag.keys, {
+        clientIdSaved: true,
+        sandboxSaved: true,
+        sandboxVerified: true,
+        productionSaved: true,
+        productionVerified: true,
+        realBanksActive: true,
+      });
+      assert.equal(diag.passwordSet, true);
+      assert.equal(diag.remoteAccessConfigured, false, 'REQUIRE_LOGIN=true on localhost without public URL is not remote access');
+      assert.equal(diag.database.readable, true);
+      assert.deepEqual(diag.connections, { total: 3, active: 1, needsReauth: 1, error: 1 });
+      assert.deepEqual(diag.sync, {
+        lastSyncAt: '2026-12-04T18:21:00Z',
+        lastSyncResult: 'error',
+        lastErrorCode: 'INSTITUTION_DOWN',
+      });
+
+      // GET /api/diagnostics/bundle.txt matches diag.bundleText byte-for-byte.
+      const txtRes = await fetch(`${base}/api/diagnostics/bundle.txt`, { headers: { Cookie: cookie } });
+      assert.equal(txtRes.status, 200);
+      assert.equal(txtRes.headers.get('cache-control'), 'no-store');
+      assert.match(txtRes.headers.get('content-type') || '', /^text\/plain/i);
+      assert.match(txtRes.headers.get('content-disposition') || '', /attachment;\s*filename="finance-dashboard-diagnostics\.txt"/i);
+      const bundleTxt = await txtRes.text();
+      assert.equal(bundleTxt, diag.bundleText, 'Copy (bundleText) and Download (bundle.txt) must produce identical text');
+
+      // Plain-text readability & unified label checks (Item 5).
+      assert.ok(bundleTxt.includes('Personal Finance Dashboard — Support Bundle'));
+      assert.ok(bundleTxt.includes('Version: 0.9.5'));
+      assert.ok(bundleTxt.includes('How it is run: Render (Docker)'));
+      assert.ok(bundleTxt.includes('Database status: Readable'));
+      assert.ok(bundleTxt.includes('Mode: Real accounts'));
+      assert.ok(bundleTxt.includes('How Plaid opens: Hosted Link'));
+      assert.ok(bundleTxt.includes('Total: 3'));
+      assert.ok(bundleTxt.includes('Working: 1'));
+      assert.ok(bundleTxt.includes('Needs sign-in: 1'));
+      assert.ok(bundleTxt.includes('Failed: 1'));
+      assert.ok(bundleTxt.includes('Last error code: INSTITUTION_DOWN'));
+      assert.ok(bundleTxt.includes('Remote access set up: No'));
+      assert.ok(bundleTxt.includes('AI apps turned on: No'));
+      assert.ok(!bundleTxt.includes('(temp_folder)'));
+      assert.ok(!bundleTxt.includes('OAuth'));
+      assert.ok(!bundleTxt.includes('MCP'));
+      assert.ok(!bundleTxt.includes('my-private-app.onrender.com'));
+      assert.ok(!bundleTxt.includes('Secret First Bank'));
+      assert.ok(!bundleTxt.includes('Bank free text error should never leak'));
+
+      // Item 2: key answers are read per request even when reload is a no-op (e.g. changing Sandbox key in real mode).
+      store.update((s) => {
+        s.plaid.secrets.sandbox = null;
+        s.plaid.verifiedAt.sandbox = null;
+      });
+      await runtime.reload();
+      const afterClearSb = await (await fetch(`${base}/api/diagnostics`, { headers: { Cookie: cookie } })).json();
+      assert.equal(afterClearSb.keys.sandboxSaved, false, 'clearing Sandbox key in real mode must reflect immediately');
+      assert.equal(afterClearSb.keys.sandboxVerified, false);
+
+      store.update((s) => {
+        s.plaid.secrets.sandbox = CANARIES.plaidSandboxSecret;
+        s.plaid.verifiedAt.sandbox = '2026-12-04T19:01:00Z';
+      });
+      await runtime.reload();
+      const afterVerifySb = await (await fetch(`${base}/api/diagnostics`, { headers: { Cookie: cookie } })).json();
+      assert.equal(afterVerifySb.keys.sandboxSaved, true, 'saving Sandbox key in real mode must reflect immediately');
+      assert.equal(afterVerifySb.keys.sandboxVerified, true);
+
+      // Switching mode to sandbox updates diagnostics after reload (and isolates connection counts).
+      store.update((s) => {
+        s.mode = 'sandbox';
+      });
+      await runtime.reload();
+
+      const sbDiagRes = await fetch(`${base}/api/diagnostics`, { headers: { Cookie: cookie } });
+      assert.equal(sbDiagRes.status, 200);
+      const sbDiag = await sbDiagRes.json();
+      assert.equal(sbDiag.mode, 'sandbox');
+      assert.equal(sbDiag.environment, 'sandbox');
+      assert.equal(sbDiag.database.readable, true);
+      assert.deepEqual(sbDiag.connections, { total: 0, active: 0, needsReauth: 0, error: 0 });
+      assert.equal(sbDiag.sync.lastSyncResult, 'never');
+      assert.equal(sbDiag.sync.lastErrorCode, null);
+
+      // Removing Production key while in practice mode reflects immediately even when reload is a no-op.
+      store.update((s) => {
+        s.plaid.secrets.production = null;
+        s.plaid.verifiedAt.production = null;
+        s.plaid.liveSince = null;
+      });
+      await runtime.reload();
+      const afterRemoveProd = await (await fetch(`${base}/api/diagnostics`, { headers: { Cookie: cookie } })).json();
+      assert.equal(afterRemoveProd.keys.productionSaved, false);
+      assert.equal(afterRemoveProd.keys.productionVerified, false);
+      assert.equal(afterRemoveProd.keys.realBanksActive, false);
+    } finally {
+      await runtime.stop();
+    }
+
+    // Item 3: on a local runtime with its DB handle closed, /api/status returns 500 while
+    // /api/diagnostics and /api/diagnostics/bundle.txt still return 200 reporting unreadable (never empty).
+    const localRt = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      now: () => fixedNowMs,
+      createPlaid: (cfg) => createFakePlaid({ env: cfg.env, enabled: cfg.enabled }),
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    await localRt.start();
+    const localBase = `http://127.0.0.1:${localRt.addresses().main.port}`;
+    try {
+      localRt.current.db.close();
+      const stClosed = await fetch(`${localBase}/api/status`);
+      assert.equal(stClosed.status, 500);
+
+      const unreadableRes = await fetch(`${localBase}/api/diagnostics`);
+      assert.equal(unreadableRes.status, 200);
+      const unreadable = await unreadableRes.json();
+      assert.equal(unreadable.database.readable, false);
+      assert.equal(unreadable.connections.total, null);
+      assert.equal(unreadable.sync.lastSyncResult, 'unreadable');
+      assert.ok(unreadable.bundleText.includes('Database status: Could not read database'));
+      assert.ok(unreadable.bundleText.includes('Status: Could not read database'));
+      assert.ok(!unreadable.bundleText.includes('Total: 0'));
+      assert.ok(!/database connection is not open/i.test(unreadable.bundleText), 'must never echo raw SQLite error message');
+
+      const unreadableTxt = await (await fetch(`${localBase}/api/diagnostics/bundle.txt`)).text();
+      assert.equal(unreadableTxt, unreadable.bundleText);
+    } finally {
+      await localRt.stop();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- Full PR-11 Canary & Redaction Sweep through createRuntime (I1, I2, D6) --
+
+test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, tokens, bank/account names, merchant, amounts, free-text bank errors, user paths, and device addresses never leak', async () => {
+  const userPathCanary = 'CANARY_USER_ALICE_8821';
+  const dir = mkTmpDir(`pfd-${userPathCanary}-`);
+
+  const plantedPrivateMarkers = {
+    plaidClientId: 'CANARY_PLAID_CLIENT_ID_9900',
+    plaidSandboxSecret: CANARIES.plaidSandboxSecret,
+    plaidProductionSecret: CANARIES.plaidProductionSecret,
+    appPassword: CANARIES.appPassword,
+    passwordHash: CANARIES.passwordHash,
+    passwordSalt: CANARIES.passwordSalt,
+    accessToken: CANARIES.accessToken,
+    exchangedAccessToken: CANARIES.exchangedAccessToken,
+    publicToken: CANARIES.publicToken,
+    linkToken: CANARIES.linkToken,
+    hostedLinkUrl: CANARIES.hostedLinkUrl,
+    itemId: CANARIES.itemId,
+    bankName: 'CANARY_BANK_FIRST_CITIZENS',
+    accountName: 'CANARY_ACCOUNT_PLATINUM_CHECKING',
+    officialName: 'CANARY_OFFICIAL_NAME_5533',
+    accountMask: '8472',
+    merchantName: 'CANARY_MERCHANT_BLUE_BOTTLE',
+    txDescription: 'CANARY_TX_DESC_COFFEE_SHOP',
+    txAmountDollars: '4321.99',
+    txAmountCents: '432199',
+    balanceDollars: '98765.43',
+    balanceCents: '9876543',
+    loanPerson: 'CANARY_LOAN_PERSON_MORGAN',
+    loanDesc: 'CANARY_LOAN_CAR_REPAIR',
+    bankErrMessage: 'CANARY_BANK_ERR_MSG_7711',
+    syncErrMessage: 'CANARY_SYNC_ERR_MSG_6622',
+    userPathCanary,
+    webPublicHost: 'canary-device-4412.example.com',
+    mcpPublicHost: 'canary-mcp-5513.example.com',
+    redirectHost: 'canary-redirect-6614.example.com',
+    allowedHost: 'canary-allowed-7715.example.com',
+    renderHost: 'canary-render-8816.onrender.com',
+  };
+
+  try {
+    const store = createSettingsStore(dir);
+    store.update((s) => {
+      s.mode = 'real';
+      s.plaid.clientId = plantedPrivateMarkers.plaidClientId;
+      s.plaid.secrets.sandbox = plantedPrivateMarkers.plaidSandboxSecret;
+      s.plaid.secrets.production = plantedPrivateMarkers.plaidProductionSecret;
+      s.plaid.verifiedAt.production = '2026-12-04T18:00:00Z';
+      s.plaid.liveSince = '2026-12-04T18:05:00Z';
+      s.plaid.redirectUri = `https://${plantedPrivateMarkers.redirectHost}/oauth`;
+      s.password = {
+        algo: 'scrypt',
+        N: 32768,
+        r: 8,
+        p: 1,
+        salt: plantedPrivateMarkers.passwordSalt,
+        hash: plantedPrivateMarkers.passwordHash,
+        changedAt: 1796400000,
+      };
+    });
+
+    const secretMarkers = [
+      CANARIES.plaidSandboxSecret,
+      CANARIES.plaidProductionSecret,
+      CANARIES.appPassword,
+      CANARIES.passwordHash,
+      CANARIES.passwordSalt,
+      CANARIES.accessToken,
+      CANARIES.exchangedAccessToken,
+      CANARIES.publicToken,
+      CANARIES.linkToken,
+      CANARIES.hostedLinkUrl,
+      CANARIES.itemId,
+    ];
+
+    const { logs } = await captureLogs(async () => {
+    const runtime = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        REQUIRE_LOGIN: 'true',
+        APP_PASSWORD: plantedPrivateMarkers.appPassword,
+        WEB_PUBLIC_URL: `https://${plantedPrivateMarkers.webPublicHost}`,
+        WEB_PUBLIC_PORT: '0',
+        MCP_ENABLED: 'false',
+        MCP_PUBLIC_URL: `https://${plantedPrivateMarkers.mcpPublicHost}`,
+        ALLOWED_HOSTS: plantedPrivateMarkers.allowedHost,
+        RENDER: 'true',
+        RENDER_EXTERNAL_HOSTNAME: plantedPrivateMarkers.renderHost,
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dir,
+      createPlaid: (cfg) => createPlaidClient({ ...cfg, adapter: createSucceedingPlaidAdapter() }),
+      log: (...args) => console.log(...args),
+      warn: (...args) => console.warn(...args),
+      error: (...args) => console.error(...args),
+    });
+
+    await runtime.start();
+    const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+
+    try {
+      const db = runtime.current.db;
+
+      // Plant connection, account, balance, transaction, sync run with free-text errors, and manual entry.
+      const connId = Number(
+        db
+          .prepare(
+            `INSERT INTO connections (
+               provider, environment, provider_item_id, access_token,
+               institution_id, institution_name, status, last_error_code, last_error_message
+             )
+             VALUES ('plaid', 'production', 'item-existing-canary', ?, 'ins_canary', ?, 'needs_reauth', 'ITEM_LOGIN_REQUIRED', ?)`
+          )
+          .run(
+            plantedPrivateMarkers.accessToken,
+            plantedPrivateMarkers.bankName,
+            `Bank failure: ${plantedPrivateMarkers.bankErrMessage} on account ${plantedPrivateMarkers.accountMask}`
+          ).lastInsertRowid
+      );
+
+      const acctId = Number(
+        db
+          .prepare(
+            `INSERT INTO accounts (
+               connection_id, provider_account_id, name, official_name, mask,
+               type, subtype, kind, currency
+             )
+             VALUES (?, 'acc-planted-1', ?, ?, ?, 'depository', 'checking', 'asset', 'USD')`
+          )
+          .run(
+            connId,
+            plantedPrivateMarkers.accountName,
+            plantedPrivateMarkers.officialName,
+            plantedPrivateMarkers.accountMask
+          ).lastInsertRowid
+      );
+
+      db.prepare(
+        `INSERT INTO balance_snapshots (account_id, as_of_date, current_cents, available_cents, currency)
+         VALUES (?, '2026-12-04', 9876543, 9876543, 'USD')`
+      ).run(acctId);
+
+      db.prepare(
+        `INSERT INTO transactions (
+           account_id, source, provider_transaction_id, date, amount_cents,
+           currency, description, merchant_name, category_primary
+         )
+         VALUES (?, 'plaid', 'tx-planted-1', '2026-12-03', -432199, 'USD', ?, ?, 'FOOD_AND_DRINK')`
+      ).run(acctId, plantedPrivateMarkers.txDescription, plantedPrivateMarkers.merchantName);
+
+      db.prepare(
+        `INSERT INTO sync_runs (connection_id, started_at, finished_at, status, error_code, error_message)
+         VALUES (?, '2026-12-04 18:10:00', '2026-12-04 18:11:00', 'error', 'INSTITUTION_DOWN', ?)`
+      ).run(connId, `Free text bank error: ${plantedPrivateMarkers.syncErrMessage} $${plantedPrivateMarkers.txAmountDollars}`);
+
+      // Seed records so every route in the full 39-route canary sweep succeeds.
+      const manualEntry = addManualEntry(db, {
+        type: 'loan',
+        date: '2026-12-01',
+        amount: 7654.32,
+        counterparty: plantedPrivateMarkers.loanPerson,
+        description: plantedPrivateMarkers.loanDesc,
+      });
+      const manualEntryWithRepayment = addRepayment(db, manualEntry.id, {
+        date: '2026-12-02',
+        amount: 50,
+        notes: 'Seeded repayment',
+      });
+      const seededRepaymentId = manualEntryWithRepayment.repayments[0].id;
+      const manualEntryToDelete = addManualEntry(db, {
+        type: 'gift',
+        date: '2026-12-01',
+        amount: 40,
+        counterparty: 'Sam',
+        description: 'Delete me in canary sweep',
+      });
+      const fileAccountId = addFileAccount(db, { name: 'File Checking', kind: 'checking', institution: 'File Bank' });
+      const fileAccountToDeleteId = addFileAccount(db, { name: 'Delete File Checking', kind: 'checking', institution: 'File Bank' });
+      const group = saveGroup(db, { name: 'Canary Group', accountIds: [fileAccountId] });
+      const groupToDelete = saveGroup(db, { name: 'Delete Group', accountIds: [fileAccountId] });
+      const seedCsv = 'Date,Description,Amount\n2026-11-15,SEEDED COFFEE,-4.25\n';
+      const seedParsed = readFile({ filename: 'seed.csv', content: seedCsv });
+      const seedPlan = planImport(db, { accountId: fileAccountId, parsed: seedParsed });
+      const seededImport = commitImport(db, { filename: 'seed.csv', content: seedCsv, parsed: seedParsed, plan: seedPlan });
+
+      const loginRes = await fetch(`${base}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: plantedPrivateMarkers.appPassword }),
+      });
+      assert.equal(loginRes.status, 200);
+      const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+      // 1. Check diagnostics JSON, plain-text bundle, and served page assets against EVERY planted marker.
+      const allPrivateValues = Object.values(plantedPrivateMarkers);
+      for (const reqPath of ['/api/diagnostics', '/api/diagnostics/bundle.txt', '/', '/app.js']) {
+        const res = await fetch(`${base}${reqPath}`, { headers: { Cookie: cookie } });
+        assert.equal(res.status, 200, `${reqPath} should return 200`);
+        const body = await res.text();
+        const headers = JSON.stringify(Object.fromEntries(res.headers.entries()));
+        assertNoCanaries(body, { markers: allPrivateValues, label: `${reqPath} response body` });
+        assertNoCanaries(headers, { markers: allPrivateValues, label: `${reqPath} response headers` });
+      }
+
+      // 2. Full 39-route canary sweep through createRuntime (signed out, signed in succeeding, and failing).
+      const { routeCount } = await runFullCanarySweep({
+        app: runtime.current.app,
+        base,
+        cookie,
+        markers: secretMarkers,
+        requireExpectedStatus: true,
+        routeCases: {
+          'GET /healthz': { expectedStatus: 200 },
+          'GET /api/session': { expectedStatus: 200 },
+          'POST /login': {
+            expectedStatus: 200,
+            body: { password: CANARIES.appPassword },
+            failBody: { password: 'wrong-password' },
+          },
+          'POST /logout': { expectedStatus: 200 },
+          'GET /api/status': { expectedStatus: 200 },
+          'POST /api/link/token': {
+            expectedStatus: 200,
+            body: {},
+            failBody: { connectionId: 999999 },
+            allowInResponse: [CANARIES.linkToken],
+          },
+          'POST /api/link/exchange': {
+            expectedStatus: 200,
+            body: { publicToken: CANARIES.publicToken },
+            failBody: { publicToken: '' },
+          },
+          'POST /api/link/repaired': {
+            expectedStatus: 200,
+            body: { connectionId: connId },
+            failBody: { connectionId: 999999 },
+          },
+          'GET /api/version': { expectedStatus: 200 },
+          'POST /api/sync': { expectedStatus: 200, body: {} },
+          'GET /api/accounts': { expectedStatus: 200 },
+          'GET /api/transactions': { expectedStatus: 200 },
+          'GET /api/manual-entries': { expectedStatus: 200 },
+          'GET /api/manual-entries/:id': {
+            expectedStatus: 200,
+            params: { id: manualEntry.id },
+            failParams: { id: 999999 },
+          },
+          'POST /api/manual-entries': {
+            expectedStatus: 201,
+            body: { type: 'gift', date: '2026-12-03', amount: 25, counterparty: 'Jordan', description: 'Canary gift' },
+            failBody: { type: 'invalid' },
+          },
+          'POST /api/manual-entries/:id/update': {
+            expectedStatus: 200,
+            params: { id: manualEntry.id },
+            body: { notes: 'Updated canary note' },
+            failParams: { id: 999999 },
+            failBody: { amount: -10 },
+          },
+          'POST /api/manual-entries/:id/delete': {
+            expectedStatus: 200,
+            params: { id: manualEntryToDelete.id },
+            failParams: { id: 999999 },
+          },
+          'POST /api/manual-entries/:id/repayments': {
+            expectedStatus: 201,
+            params: { id: manualEntry.id },
+            body: { date: '2026-12-03', amount: 10 },
+            failParams: { id: 999999 },
+            failBody: { amount: -5 },
+          },
+          'POST /api/manual-entries/repayments/:repaymentId/delete': {
+            expectedStatus: 200,
+            params: { repaymentId: seededRepaymentId },
+            failParams: { repaymentId: 999999 },
+          },
+          'GET /api/overview': { expectedStatus: 200, query: '?month=2026-12' },
+          'GET /api/report': { expectedStatus: 200, query: '?from=2026-11-01&to=2026-12-31' },
+          'GET /api/report.csv': { expectedStatus: 200, query: '?from=2026-11-01&to=2026-12-31' },
+          'GET /api/interest': { expectedStatus: 200 },
+          'GET /api/ui-settings/:key': { expectedStatus: 200, params: { key: 'overview-layout' } },
+          'POST /api/ui-settings/:key': {
+            expectedStatus: 200,
+            params: { key: 'overview-layout' },
+            body: { value: { order: ['balance'] } },
+            failParams: { key: 'bad key with spaces!' },
+          },
+          'GET /api/meta': { expectedStatus: 200 },
+          'POST /api/accounts': {
+            expectedStatus: 201,
+            body: { name: 'Canary Savings', kind: 'savings', institution: 'Canary Local Bank' },
+            failBody: { name: '' },
+          },
+          'POST /api/accounts/:id/balance': {
+            expectedStatus: 200,
+            params: { id: fileAccountId },
+            body: { balance: 125.5 },
+            failParams: { id: 999999 },
+            failBody: { balance: 'not-a-number' },
+          },
+          'POST /api/accounts/:id/delete': {
+            expectedStatus: 200,
+            params: { id: fileAccountToDeleteId },
+            failParams: { id: 999999 },
+          },
+          'POST /api/accounts/:id/nickname': {
+            expectedStatus: 200,
+            params: { id: fileAccountId },
+            body: { nickname: 'Main Checking' },
+            failParams: { id: 999999 },
+          },
+          'POST /api/groups': {
+            expectedStatus: 201,
+            body: { name: 'New Canary Group', accountIds: [fileAccountId] },
+            failBody: { name: '' },
+          },
+          'POST /api/groups/:id/update': {
+            expectedStatus: 200,
+            params: { id: group.id },
+            body: { name: 'Renamed Canary Group', accountIds: [fileAccountId] },
+            failParams: { id: 999999 },
+            failBody: { name: '' },
+          },
+          'POST /api/groups/:id/delete': {
+            expectedStatus: 200,
+            params: { id: groupToDelete.id },
+            failParams: { id: 999999 },
+          },
+          'POST /api/import/preview': {
+            expectedStatus: 200,
+            body: {
+              filename: 'preview.csv',
+              content: 'Date,Description,Amount\n2026-11-20,PREVIEW CAFE,-6.50\n',
+              accountId: fileAccountId,
+            },
+            failBody: { filename: 'empty.csv', content: '' },
+          },
+          'POST /api/import/commit': {
+            expectedStatus: 200,
+            body: {
+              filename: 'commit.csv',
+              content: 'Date,Description,Amount\n2026-11-21,COMMIT BAKERY,-9.00\n',
+              accountId: fileAccountId,
+            },
+            failBody: { filename: 'empty.csv', content: '' },
+          },
+          'GET /api/imports': { expectedStatus: 200 },
+          'POST /api/imports/:id/undo': {
+            expectedStatus: 200,
+            params: { id: seededImport.batch_id },
+            failParams: { id: 999999 },
+          },
+          'GET /api/diagnostics': { expectedStatus: 200 },
+          'GET /api/diagnostics/bundle.txt': { expectedStatus: 200 },
+        },
+      });
+      assert.equal(routeCount, 39, `expected exact count of registered routes via runtime (got ${routeCount})`);
+    } finally {
+      await runtime.stop();
+    }
+    });
+    assert.ok(logs.length > 0, 'runtime startup and route logs must be captured');
+    assertNoCanaries(logs.join('\n'), { markers: secretMarkers, label: 'runtime & sweep logs' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- Items 1, 4, 6: unlisted values in code columns, raw sync status, 500 headers ---
+
+test('PR-11 (Items 1, 4, 6): unlisted code-column values and free text collapse to Other, raw sync status never passes through, and 500 bundle.txt has no download headers', async () => {
+  // (a) Unlisted uppercase-underscore codes and free text in sync_runs.error_code and connections.last_error_code.
+  const db = openDatabase(':memory:');
+  try {
+    const connId = Number(
+      db
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, last_error_code, last_error_message)
+           VALUES ('plaid', 'production', 'item-unlisted-1', 'tok-1', 'First Platypus Bank', 'error', 'FIRST_PLATYPUS_BANK', 'Free text $8,123.47 message')`
+        )
+        .run().lastInsertRowid
+    );
+
+    // Connections fallback call site: unlisted code-shaped value -> 'Other', never echoed, and never falls back to free-text message!
+    const fromConn = readDatabaseDiagnostics(db, 'production');
+    assert.equal(fromConn.readable, true);
+    assert.equal(fromConn.sync.lastErrorCode, 'Other');
+    assert.ok(!JSON.stringify(fromConn).includes('FIRST_PLATYPUS_BANK'));
+    assert.ok(!JSON.stringify(fromConn).includes('8,123.47'));
+
+    // Also test non-code-shaped value in connections.last_error_code.
+    db.prepare(`UPDATE connections SET last_error_code = 'Owes $8,123.47 on ACCT 7391' WHERE id = ?`).run(connId);
+    const fromConnFree = readDatabaseDiagnostics(db, 'production');
+    assert.equal(fromConnFree.sync.lastErrorCode, 'Other');
+    assert.ok(!JSON.stringify(fromConnFree).includes('7391'));
+
+    // sync_runs call site: unlisted code-shaped value + raw non-enum sync status!
+    // Temporarily disable CHECK constraints via a minimal table in a fresh in-memory DB to verify readDatabaseDiagnostics rejects raw status strings.
+    db.prepare(
+      `INSERT INTO sync_runs (connection_id, started_at, finished_at, status, error_code, error_message)
+       VALUES (?, '2026-12-04 18:10:00', '2026-12-04 18:11:00', 'error', 'OWES_8123_47', 'Secret sync text')`
+    ).run(connId);
+    const fromRun = readDatabaseDiagnostics(db, 'production');
+    assert.equal(fromRun.sync.lastErrorCode, 'Other');
+    assert.ok(!JSON.stringify(fromRun).includes('OWES_8123_47'));
+    assert.ok(!JSON.stringify(fromRun).includes('Secret sync text'));
+  } finally {
+    db.close();
+  }
+
+  // Raw non-enum sync_runs.status must never pass through raw.
+  const rawDb = openDatabase(':memory:');
+  try {
+    rawDb.exec('DROP TABLE sync_runs');
+    rawDb.exec(`
+      CREATE TABLE sync_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        connection_id INTEGER NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        status TEXT NOT NULL,
+        error_code TEXT,
+        error_message TEXT
+      );
+    `);
+    const cid = Number(
+      rawDb
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status)
+           VALUES ('plaid', 'production', 'item-raw-1', 'tok-raw', 'Bank Raw', 'error')`
+        )
+        .run().lastInsertRowid
+    );
+    rawDb
+      .prepare(
+        `INSERT INTO sync_runs (connection_id, started_at, finished_at, status, error_code)
+         VALUES (?, '2026-12-04 18:10:00', '2026-12-04 18:11:00', 'RAW_SECRET_STATUS_LEAK', 'ACCT_7391')`
+      )
+      .run(cid);
+    const out = readDatabaseDiagnostics(rawDb, 'production');
+    assert.equal(out.sync.lastSyncResult, 'error', 'raw unknown sync_runs.status must collapse to error');
+    assert.equal(out.sync.lastErrorCode, 'Other');
+    assert.ok(!JSON.stringify(out).includes('RAW_SECRET_STATUS_LEAK'));
+    assert.ok(!JSON.stringify(out).includes('ACCT_7391'));
+  } finally {
+    rawDb.close();
+  }
+
+  // (b) Item 4: a 500 from GET /api/diagnostics/bundle.txt must NOT carry Content-Disposition attachment headers.
+  const failApp = express();
+  const failingService = createDiagnosticsService(() => {
+    throw new Error('simulated diagnostics failure');
+  });
+  createDiagnosticsRoutes({ diagnosticsService: failingService })(failApp);
+  failApp.use((err, req, res, _next) => {
+    res.status(500).json({ error: 'Something went wrong.' });
+  });
+  const failServer = await new Promise((resolve) => {
+    const s = failApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const res = await fetch(`http://127.0.0.1:${failServer.address().port}/api/diagnostics/bundle.txt`);
+    assert.equal(res.status, 500);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('content-disposition'), null, '500 error must not include download attachment header');
+    assert.match(res.headers.get('content-type') || '', /application\/json/i);
+  } finally {
+    failServer.close();
+  }
+});
+
+// --- Item 6: Headless Chrome browser test with shared test/cdp-helper.js -----
+
+test('PR-11 (Item 6, Browser): Copy, Download, and bundle.txt produce identical text; failed load disables Copy/Download cleanly; link & page absent without capability', { timeout: 30_000 }, async (t) => {
+  const chromePath = requireChrome(t);
+  if (!chromePath) return;
+
+  const dir = mkTmpDir('pfd-diag-browser-');
+  const fixedNowMs = Date.parse('2026-12-04T20:00:00Z');
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    pkg: { version: '1.1.0', repo: 'danielaicc/live-financial-dashboard' },
+    now: () => fixedNowMs,
+    createPlaid: (cfg) => createFakePlaid({ env: cfg.env, enabled: cfg.enabled }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+
+  // Also spin up a direct createApp server WITHOUT diagnostics capability (like the live demo).
+  const noDiagDb = openDatabase(':memory:');
+  const noDiagApp = createApp({ db: noDiagDb, plaid: createFakePlaid() });
+  const noDiagServer = await new Promise((resolve) => {
+    const s = noDiagApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-diag-cdp-' });
+  try {
+    await runtime.start();
+    const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+    const noDiagBase = `http://127.0.0.1:${noDiagServer.address().port}`;
+
+    // 1. Live runtime: navigate to Settings -> click Open diagnostics -> verify Copy === Download === bundle.txt.
+    await cdp.send('Page.navigate', { url: `${base}/#/settings` });
+    await cdp.waitFor(`(() => { const s = document.getElementById('diagnostics-section'); return Boolean(s && !s.hidden); })()`);
+
+    await cdp.evalJs(`document.querySelector('#diagnostics-section a[href="#/diagnostics"]').click()`);
+
+    await cdp.waitFor(
+      `(() => { const v = document.querySelector('.view[data-view="diagnostics"]'); const p = document.getElementById('dg-bundle'); return Boolean(v && !v.hidden && p && p.textContent.includes('Support Bundle')); })()`
+    );
+
+    // Focus should land on #dg-heading (not drop to BODY).
+    const activeId = await cdp.evalJs(`document.activeElement?.id || document.activeElement?.tagName`);
+    assert.equal(activeId, 'dg-heading', 'Open diagnostics must move focus to #dg-heading, not BODY');
+
+    // Capture Copy text and Download Blob text in-page, and compare all three against GET /api/diagnostics/bundle.txt!
+    const browserResult = await cdp.evalJs(`(async () => {
+      let copiedText = null;
+      let downloadedText = null;
+      let downloadedFilename = null;
+
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          async writeText(text) {
+            copiedText = text;
+          },
+        },
+      });
+
+      const origCreateObjectURL = URL.createObjectURL.bind(URL);
+      const blobMap = new Map();
+      URL.createObjectURL = (blob) => {
+        const u = origCreateObjectURL(blob);
+        blobMap.set(u, blob);
+        return u;
+      };
+      const origClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function interceptedClick() {
+        if (this.download && blobMap.has(this.href)) {
+          downloadedFilename = this.download;
+          return;
+        }
+        return origClick.call(this);
+      };
+
+      const preText = document.getElementById('dg-bundle').textContent;
+      document.getElementById('dg-copy').click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      const dlBtn = document.getElementById('dg-download');
+      const prevAppend = document.body.append.bind(document.body);
+      let capturedBlob = null;
+      document.body.append = (...nodes) => {
+        for (const n of nodes) {
+          if (n && n.tagName === 'A' && n.download && blobMap.has(n.href)) {
+            capturedBlob = blobMap.get(n.href);
+            downloadedFilename = n.download;
+          }
+        }
+        return prevAppend(...nodes);
+      };
+      dlBtn.click();
+      document.body.append = prevAppend;
+      HTMLAnchorElement.prototype.click = origClick;
+      URL.createObjectURL = origCreateObjectURL;
+
+      if (capturedBlob) {
+        downloadedText = await capturedBlob.text();
+      }
+      return {
+        preText,
+        copiedText,
+        downloadedText,
+        downloadedFilename,
+        copyDisabled: document.getElementById('dg-copy').disabled,
+        downloadDisabled: document.getElementById('dg-download').disabled,
+      };
+    })()`);
+
+    const serverBundleTxt = await (await fetch(`${base}/api/diagnostics/bundle.txt`)).text();
+    assert.equal(browserResult.copyDisabled, false);
+    assert.equal(browserResult.downloadDisabled, false);
+    assert.equal(browserResult.downloadedFilename, 'finance-dashboard-diagnostics.txt');
+    assert.equal(browserResult.preText, serverBundleTxt, 'displayed bundle must match bundle.txt');
+    assert.equal(browserResult.copiedText, serverBundleTxt, 'Copy must produce identical text to bundle.txt');
+    assert.equal(browserResult.downloadedText, serverBundleTxt, 'Download must produce identical text to bundle.txt');
+
+    // 2. Item 4: failed Refresh shows one error message, disables Copy & Download, and throws zero uncaught errors.
+    const errState = await cdp.evalJs(`(async () => {
+      const uncaught = [];
+      const onReject = (e) => uncaught.push(String(e.reason));
+      window.addEventListener('unhandledrejection', onReject);
+
+      const origFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (String(input).includes('/api/diagnostics')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: 'Diagnostics temporarily unavailable.' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        return origFetch(input, init);
+      };
+
+      document.getElementById('dg-refresh').click();
+      await new Promise((r) => setTimeout(r, 80));
+
+      window.fetch = origFetch;
+      window.removeEventListener('unhandledrejection', onReject);
+      return {
+        errorHidden: document.getElementById('dg-error').hidden,
+        errorText: document.getElementById('dg-error').textContent,
+        contentHidden: document.getElementById('dg-content').hidden,
+        copyDisabled: document.getElementById('dg-copy').disabled,
+        downloadDisabled: document.getElementById('dg-download').disabled,
+        uncaught,
+      };
+    })()`);
+    assert.equal(errState.errorHidden, false, 'error alert must be shown on failed Refresh');
+    assert.match(errState.errorText, /unavailable/i);
+    assert.equal(errState.contentHidden, true, 'empty panels must be hidden on failed load');
+    assert.equal(errState.copyDisabled, true, 'Copy must be disabled when nothing is loaded');
+    assert.equal(errState.downloadDisabled, true, 'Download must be disabled when nothing is loaded');
+    assert.deepEqual(errState.uncaught, [], 'failed Refresh must not produce unhandled promise rejections');
+
+    // 3. Without capabilities.diagnostics (direct createApp / demo): link is absent and #/diagnostics is not shown.
+    await cdp.send('Page.navigate', { url: `${noDiagBase}/#/settings` });
+    await cdp.waitFor(`(() => { const v = document.querySelector('.view[data-view="settings"]'); return Boolean(v && !v.hidden); })()`);
+    const noDiagSettings = await cdp.evalJs(`({ sectionHidden: document.getElementById('diagnostics-section').hidden })`);
+    assert.equal(noDiagSettings.sectionHidden, true, 'diagnostics link section must be hidden without capability');
+
+    await cdp.send('Page.navigate', { url: `${noDiagBase}/#/diagnostics` });
+    await cdp.waitFor(`(() => { const ov = document.querySelector('.view[data-view="overview"]'); return Boolean(ov && !ov.hidden); })()`);
+    const noDiagView = await cdp.evalJs(
+      `({ diagHidden: document.querySelector('.view[data-view="diagnostics"]').hidden, overviewVisible: !document.querySelector('.view[data-view="overview"]').hidden })`
+    );
+    assert.equal(noDiagView.diagHidden, true, 'diagnostics view must stay hidden without capability');
+    assert.equal(noDiagView.overviewVisible, true, 'navigating to #/diagnostics without capability falls back to overview');
+  } finally {
+    await cdp.close();
+    await runtime.stop();
+    noDiagServer.close();
+    noDiagDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
