@@ -50,8 +50,9 @@ wizard and Hosted Link. P1 follows.
 | # | Pull request | Gate | Size | Needs | Priority |
 | --- | --- | --- | --- | --- | --- |
 | PR-00 | Never lose a bank connection after Plaid creates it | Architect | S | | P0 |
-| PR-01 | README: three plain choices and a download without Git | Standard | M | | P0 |
-| PR-02 | One launcher that finishes the job, and the macOS starter | Standard | L | | P0 |
+| Before PR-01 | Install with nothing but Node | Standard | S | | P0 |
+| PR-01 | README: three plain choices and a download without Git | Standard | M | Before PR-01 | P0 |
+| PR-02 | One launcher that finishes the job, and the macOS starter | Standard | L | Before PR-01 | P0 |
 | PR-03 | Windows starter, stop, and start-at-login | Standard | M | 02 | P0 |
 | PR-04 | Settings file, one resolver, and request hardening | Architect | M | | P0 |
 | PR-05 | Apply settings without a restart | Architect | L | 04 | P0 |
@@ -80,11 +81,12 @@ request can start once everything in its "Needs" column is merged.
 
 | Lane | In order |
 | --- | --- |
-| A. Front door | PR-01, PR-02, PR-03, then PR-15 once PR-07 is in |
+| A. Front door | "Before PR-01", then PR-01, PR-02, PR-03, then PR-15 once PR-07 is in |
 | B. Plaid (the critical path) | PR-00, PR-04, PR-05, PR-06, then PR-07 and PR-08 side by side, then PR-09 |
 | C. Upkeep (P1) | PR-11 (from PR-05 on), then after PR-07: PR-10, PR-12, PR-13, PR-14, then PR-16, PR-17, PR-18 |
 
-Start with PR-00, PR-01, PR-02 and PR-04: none depends on anything. PR-07
+Start with PR-00, "Before PR-01" and PR-04: none depends on anything.
+PR-01 and PR-02 need only "Before PR-01", which is small. PR-07
 (screens) and PR-08 (link sessions) can run side by side once PR-06 is
 merged. PR-09 is the only pull request that rewrites existing tests: it
 moves the page to link sessions and removes the three old link routes.

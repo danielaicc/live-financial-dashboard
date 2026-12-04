@@ -98,7 +98,9 @@ browser and the system.
 1. On a clean Windows machine and a clean Mac, with only a browser: from
    the repository page, download, start, and reach the dashboard following
    only the README. No terminal typed into. The system's own warning about
-   downloaded files appears and the README's steps get past it.
+   downloaded files appears and the README's steps get past it. "Clean"
+   means no Python, no Xcode command line tools, no Visual Studio and no
+   Git: installing must work with Node alone.
 2. Import a made-up CSV file.
 3. Restart the computer; reach the dashboard again without a command.
 4. Break each prerequisite in turn (no Node, old Node, port taken, read-only

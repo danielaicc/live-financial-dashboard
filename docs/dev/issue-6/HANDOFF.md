@@ -47,11 +47,13 @@ Also read `CONTRIBUTING.md` and `SECURITY.md` in the repository root.
    reason unrelated to this issue. The work order "Before PR-00" says why
    and what to do. Do it in its own small pull request so every later test
    run can be trusted.
-3. **Then the four that need nothing first:** PR-00, PR-01, PR-02,
+3. **Then the ones that need nothing first:** PR-00, "Before PR-01" and
    PR-04. PR-00 is the smallest and fixes a bug that costs real users a
-   lifetime Plaid connection today, so do it first. After that follow the
-   "Needs" column in `README.md`; a pull request can start once everything
-   it needs is merged.
+   lifetime Plaid connection today, so do it first. "Before PR-01" is a
+   second small fix outside the numbering (installing must work on a
+   computer that has Node and nothing else); PR-01 and PR-02 need it.
+   After that follow the "Needs" column in `README.md`; a pull request can
+   start once everything it needs is merged.
 4. **Where the gate is "Architect", the spec decides.** If a spec is wrong,
    unclear or cannot be built, stop and say so in the pull request or on
    the issue. Do not build something different and explain afterwards. The
