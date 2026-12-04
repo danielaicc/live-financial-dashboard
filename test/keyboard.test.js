@@ -1,15 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { addFileAccount } from '../src/services/accounts.js';
 import { commitImport, planImport, readFile } from '../src/services/imports.js';
 import { addManualEntry } from '../src/services/manualEntries.js';
 import { createFakePlaid } from './fake-plaid.js';
+import { createCdpClient, requireChrome } from './cdp-helper.js';
 
 function seedKeyboardDb() {
   const db = openDatabase(':memory:');
@@ -50,190 +48,6 @@ function seedKeyboardDb() {
   return db;
 }
 
-function findChrome() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  ].filter(Boolean);
-  return candidates.find((p) => fs.existsSync(p)) || null;
-}
-
-async function createCdpClient(chromePath) {
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-kbd-chrome-'));
-  const proc = spawn(
-    chromePath,
-    [
-      '--headless=new',
-      '--no-sandbox',
-      '--disable-gpu',
-      '--disable-dev-shm-usage',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-background-networking',
-      '--disable-extensions',
-      '--disable-sync',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${userDataDir}`,
-      'about:blank',
-    ],
-    {
-      stdio: ['ignore', 'ignore', 'pipe'],
-      env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: '/dev/null' },
-    }
-  );
-
-  const cleanupProc = () => {
-    try {
-      proc.kill('SIGKILL');
-    } catch {
-      // Ignore.
-    }
-    try {
-      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    } catch {
-      // Ignore.
-    }
-  };
-
-  let wsUrl;
-  let browserWs;
-  try {
-    wsUrl = await new Promise((resolve, reject) => {
-      let stderr = '';
-      const timer = setTimeout(() => reject(new Error(`Chrome DevTools did not start: ${stderr}`)), 20_000);
-      timer.unref?.();
-      proc.stderr.on('data', (chunk) => {
-        stderr += chunk.toString('utf8');
-        const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-        if (m) {
-          clearTimeout(timer);
-          resolve(m[1]);
-        }
-      });
-      proc.once('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Chrome exited early (${code}): ${stderr}`));
-      });
-    });
-
-    browserWs = new WebSocket(wsUrl);
-    await new Promise((resolve, reject) => {
-      browserWs.addEventListener('open', resolve, { once: true });
-      browserWs.addEventListener('error', reject, { once: true });
-    });
-  } catch (err) {
-    try {
-      browserWs?.close();
-    } catch {
-      // Ignore.
-    }
-    cleanupProc();
-    throw err;
-  }
-
-  let nextId = 1;
-  const pending = new Map();
-  browserWs.addEventListener('message', (ev) => {
-    const msg = JSON.parse(String(ev.data));
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(msg.error.message));
-      else resolve(msg.result);
-    }
-  });
-
-  const send = (method, params = {}, sessionId = undefined) =>
-    new Promise((resolve, reject) => {
-      const id = nextId++;
-      pending.set(id, { resolve, reject });
-      const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-      browserWs.send(JSON.stringify(payload));
-    });
-
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  await send('Page.enable', {}, sessionId);
-  await send('Runtime.enable', {}, sessionId);
-  await send('Page.bringToFront', {}, sessionId);
-  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, sessionId);
-
-  const evalJs = async (expression) => {
-    const res = await send(
-      'Runtime.evaluate',
-      { expression, awaitPromise: true, returnByValue: true },
-      sessionId
-    );
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
-    }
-    return res.result?.value;
-  };
-
-  const pressKey = async (key, code = key, keyCode = 0) => {
-    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode }, sessionId);
-    if (key === 'Enter') {
-      await send('Input.dispatchKeyEvent', { type: 'char', key, code, text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: keyCode }, sessionId);
-    }
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode }, sessionId);
-  };
-
-  const waitFor = async (predicateExpr, timeoutMs = 5000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (await evalJs(predicateExpr)) return;
-      await new Promise((r) => setTimeout(r, 40));
-    }
-    const diag = await evalJs(`JSON.stringify({
-      hash: location.hash,
-      hasFocus: document.hasFocus(),
-      active: document.activeElement?.tagName + '#' + (document.activeElement?.id || ''),
-      askOpen: document.getElementById('ask')?.open,
-      askRet: document.getElementById('ask')?.returnValue,
-      toasts: document.getElementById('toasts')?.textContent,
-    })`).catch(() => '');
-    throw new Error(`Timed out waiting for: ${predicateExpr} (state: ${diag})`);
-  };
-
-  const close = async () => {
-    try {
-      await Promise.race([send('Browser.close'), new Promise((r) => setTimeout(r, 500))]);
-    } catch {
-      // Ignore.
-    }
-    try {
-      browserWs.close();
-    } catch {
-      // Ignore.
-    }
-    await Promise.race([
-      new Promise((r) => proc.once('exit', r)),
-      new Promise((r) => setTimeout(r, 500)),
-    ]);
-    if (proc.exitCode === null && proc.signalCode === null) {
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        // Ignore.
-      }
-      await Promise.race([
-        new Promise((r) => proc.once('exit', r)),
-        new Promise((r) => setTimeout(r, 1000)),
-      ]);
-    }
-    try {
-      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    } catch {
-      // Ignore leftover temp lock.
-    }
-  };
-
-  return { send: (m, p) => send(m, p, sessionId), evalJs, pressKey, waitFor, close };
-}
-
 test('Issue #33 static: dialog Cancel is type=button (OK is sole submit) and .drop input is not display:none', () => {
   const html = fs.readFileSync('public/index.html', 'utf8');
   const css = fs.readFileSync('public/styles.css', 'utf8');
@@ -243,11 +57,8 @@ test('Issue #33 static: dialog Cancel is type=button (OK is sole submit) and .dr
 });
 
 test('Issue #33 browser: Enter saves dialogs, skip link stays on page, file chooser is focusable, focus restores, clickable rows and chart tooltips work by keyboard', { timeout: 40_000 }, async (t) => {
-  const chromePath = findChrome();
-  if (!chromePath) {
-    t.skip('No local Chrome/Chromium binary available in this environment');
-    return;
-  }
+  const chromePath = requireChrome(t);
+  if (!chromePath) return;
 
   const db = seedKeyboardDb();
   const app = createApp({ db, plaid: createFakePlaid({ env: 'production', enabled: false }) });
@@ -258,7 +69,7 @@ test('Issue #33 browser: Enter saves dialogs, skip link stays on page, file choo
   let cdp = null;
 
   try {
-    cdp = await createCdpClient(chromePath);
+    cdp = await createCdpClient(chromePath, { prefix: 'pfd-kbd-chrome-' });
     // --- 1. Dialog Enter saves (Loans repayment) + focus returns to opener ---
     await cdp.send('Page.navigate', { url: `${base}/#/loans` });
     await cdp.waitFor(`document.querySelector('#manual-entries button[data-focus-key^="repay-"]') != null`);
