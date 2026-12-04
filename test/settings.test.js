@@ -889,9 +889,11 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
             failBody: { redirectUri: 'http://not-https.example.com' },
           },
           'POST /api/backups': { body: {} },
+          'GET /api/diagnostics': {},
+          'GET /api/diagnostics/bundle.txt': {},
         },
       });
-      assert.equal(routeCount, 47, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 49, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

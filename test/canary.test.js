@@ -384,10 +384,13 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             body: { which: 'sandbox', confirm: true },
             failBody: { which: 'sandbox', confirm: false },
           },
+          // PR-11 Diagnostics routes (2)
+          'GET /api/diagnostics': { expectedStatus: 200 },
+          'GET /api/diagnostics/bundle.txt': { expectedStatus: 200 },
         },
       });
 
-      assert.equal(routeCount, 47, `expected all 47 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 49, `expected all 49 routes to succeed and be checked (got ${routeCount})`);
 
       // Confirm POST /api/link/exchange genuinely saved the exchanged access token & item id in SQLite.
       const savedConn = runtime.current.db

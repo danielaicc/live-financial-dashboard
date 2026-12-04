@@ -44,6 +44,12 @@ import { createLoginRateLimiter, createWebLogin } from './webAuth.js';
 import { createUpdateChecker, readPackageInfo } from './updates.js';
 import { clientFingerprint, createSettingsStore } from './settings/store.js';
 import { resolveConfig } from './settings/resolve.js';
+import {
+  classifyDatabaseLocation,
+  createDiagnosticsRoutes,
+  createDiagnosticsService,
+  detectInDocker,
+} from './diagnostics/index.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FOLLOW_UP_WINDOW_MS = 10 * 60 * 1000;
@@ -277,6 +283,7 @@ export function createRuntime({
   linkGuard,
   updates: updatesOverride,
   pkg = readPackageInfo(),
+  inDocker = detectInDocker({ env }),
   now = () => Date.now(),
   followUpDelaysMs = DEFAULT_FOLLOW_UP_DELAYS_MS,
   oldDbCloseGraceMs = DEFAULT_OLD_DB_CLOSE_GRACE_MS,
@@ -1034,10 +1041,78 @@ export function createRuntime({
       }
 
       const updates = getUpdateChecker(config);
+      const databaseLocation = classifyDatabaseLocation(config.databasePath, {
+        rootDir,
+        env,
+        hasCustomDatabasePath: Boolean(env.DATABASE_PATH),
+      });
+      const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+      const readPublicSettingsSafe = () => {
+        try {
+          return store.publicView();
+        } catch (err) {
+          error('[diagnostics] settings read failed:', err instanceof Error ? err.name : 'Error');
+          return null;
+        }
+      };
+      const diagnosticsService = createDiagnosticsService(() => {
+        const livePublic = readPublicSettingsSafe();
+        const plaidKeysSummary =
+          config.sources.plaid === 'environment'
+            ? {
+                clientIdSaved: Boolean(config.plaid.clientId),
+                sandboxSaved: Boolean(config.plaid.enabled && config.plaid.env === 'sandbox'),
+                sandboxVerified: false,
+                productionSaved: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
+                productionVerified: false,
+                realBanksActive: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
+              }
+            : livePublic
+              ? {
+                  clientIdSaved: Boolean(livePublic.plaid.hasClientId),
+                  sandboxSaved: Boolean(livePublic.plaid.keys.sandbox.saved),
+                  sandboxVerified: Boolean(livePublic.plaid.keys.sandbox.verifiedAt),
+                  productionSaved: Boolean(livePublic.plaid.keys.production.saved),
+                  productionVerified: Boolean(livePublic.plaid.keys.production.verifiedAt),
+                  realBanksActive: Boolean(
+                    livePublic.plaid.liveSince &&
+                      livePublic.plaid.keys.production.saved &&
+                      livePublic.plaid.keys.production.verifiedAt
+                  ),
+                }
+              : {
+                  clientIdSaved: Boolean(config.plaid.clientId),
+                  sandboxSaved: Boolean(config.plaid.enabled && config.plaid.env === 'sandbox'),
+                  sandboxVerified: false,
+                  productionSaved: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
+                  productionVerified: false,
+                  realBanksActive: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
+                };
+        return {
+          version: pkg.version,
+          cloudHost: config.cloudHost,
+          inDocker,
+          database: databaseLocation,
+          mode: config.mode,
+          environment: config.plaid.env,
+          plaidEnabled: config.plaid.enabled,
+          linkMode: config.plaid.linkMode,
+          plan: config.sources.plaid === 'app' ? livePublic?.plaid.plan ?? null : null,
+          sources: config.sources,
+          keys: plaidKeysSummary,
+          passwordSet: config.web.hasPassword,
+          remoteAccessConfigured: Boolean(config.web.enabled || !LOOPBACK_HOSTS.has(config.host)),
+          redirectUriConfigured: Boolean(config.plaid.redirectUri),
+          mcpEnabled: Boolean(config.mcp.enabled),
+          db,
+          now,
+        };
+      });
+      const diagnosticsRoutes = createDiagnosticsRoutes({ diagnosticsService });
 
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
       // never the settings store, the resolved configuration, or the runtime.
-      const builtInRoutes = [createPlaidSetupRoutes({ plaidSetup, webLogin })];
+      const builtInRoutes = [createPlaidSetupRoutes({ plaidSetup, webLogin }), diagnosticsRoutes];
       const extra = createRouteGroups
         ? createRouteGroups({
             db,
@@ -1088,7 +1163,7 @@ export function createRuntime({
         },
         allowedHosts: config.allowedHosts,
         routes: [...builtInRoutes, ...(extra.routes || [])],
-        capabilities: { plaidSetup: true, ...(extra.capabilities || {}) },
+        capabilities: { plaidSetup: true, diagnostics: true, ...(extra.capabilities || {}) },
         afterLink: (connectionId) => {
           if (gen.retired) return;
           const dbKey = normalizeDbKey(gen.config.databasePath);
