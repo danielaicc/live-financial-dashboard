@@ -75,6 +75,8 @@ export function loadConfig(env = process.env, { loadDotenv = true } = {}) {
       countryCodes: list(env.PLAID_COUNTRY_CODES || 'US').map((c) => c.toUpperCase()),
       language: (env.PLAID_LANGUAGE || 'en').trim(),
     },
+    // Look for a newer release once a day (UPDATE_CHECK=false turns it off).
+    updateCheck: !/^(0|false|no|off)$/i.test((env.UPDATE_CHECK || '').trim()),
     port: Number(env.PORT || 3000),
     host,
     allowedHosts: [

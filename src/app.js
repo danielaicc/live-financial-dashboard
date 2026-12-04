@@ -76,9 +76,10 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
  * Builds the web app. `plaid` is the client from plaid/client.js (or a fake
  * in tests). `afterLink` lets the server schedule a follow-up sync.
  * `connectionLimit` is how many real Plaid bank logins your plan allows for
- * life (10 on the free Trial plan); 0 means no limit.
+ * life (10 on the free Trial plan); 0 means no limit. `updates` is the
+ * checker from updates.js; without it the app never looks for new versions.
  */
-export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, webLogin, connectionLimit = 0 }) {
+export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, webLogin, connectionLimit = 0, updates }) {
   const app = express();
   app.disable('x-powered-by');
   const env = plaid.env;
@@ -187,6 +188,11 @@ export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, 
     } catch (err) {
       next(err);
     }
+  });
+
+  // Which version is installed, and whether a newer release is out.
+  app.get('/api/version', (req, res) => {
+    res.json(updates ? updates.status() : { current: null, checking: false, latest: null, updateAvailable: false, url: null });
   });
 
   app.post('/api/sync', async (req, res, next) => {

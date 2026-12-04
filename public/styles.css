@@ -206,6 +206,10 @@ main { padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 2
 .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .badge.production { background: var(--pos-soft); color: var(--pos); }
 .badge:empty { display: none; }
+.badge.update { background: var(--accent-soft); color: var(--accent-text, var(--accent)); text-decoration: none; }
+.badge[hidden] { display: none; }
+.note.update { background: var(--accent-soft); color: var(--accent-text, var(--accent)); }
+.version-line { font-size: 13px; margin-top: 8px; }
 
 /* More sheet (phone) */
 .sheet {

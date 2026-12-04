@@ -75,6 +75,7 @@
         <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
       </nav>
       <div class="side-foot">
+        <a id="update-pill" class="badge update" href="#/settings" hidden>Update available</a>
         <span id="env-badge" class="badge"></span>
         <div class="theme-switch" role="radiogroup" aria-label="Theme">
           <button type="button" role="radio" data-theme-set="system" aria-label="Match device"><svg class="icon"><use href="#i-system"/></svg></button>
@@ -410,6 +411,7 @@
             <button id="link-btn" type="button" class="primary"><svg class="icon"><use href="#i-plus"/></svg>Add account</button>
           </div>
         </div>
+        <p id="update-note" class="note update" hidden></p>
         <p id="plaid-off" class="note" hidden>Linking banks is off because no Plaid keys are set. To turn it on, get free keys at dashboard.plaid.com, put them in the <code>.env</code> file as <code>PLAID_CLIENT_ID</code> and <code>PLAID_SECRET</code>, and restart the app (see docs/PLAID.md). Until then, add transactions on the <a href="#/import">Import</a> page.</p>
         <section class="panel">
           <h2>Bank connections</h2>
@@ -420,6 +422,7 @@
           <p class="muted lead">Plaid can share each card's APR, last statement, minimum payment and due date. If a bank shows a button here, it needs a one-time OK: click it, approve in Plaid, done. It does <strong>not</strong> count as a new bank connection.</p>
           <ul id="apr-connections" class="connections"></ul>
         </section>
+        <p id="version-line" class="muted version-line"></p>
       </div>
     </main>
 
