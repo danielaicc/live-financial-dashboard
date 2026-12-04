@@ -26,21 +26,21 @@ import {
 // --- How transactions are classified (all SQL on aliases t, a, c) ----------
 const VISIBLE = `a.is_hidden = 0 AND (a.connection_id IS NULL OR c.environment = @environment)`;
 const IN_SELECTION = `(@accountIds IS NULL OR t.account_id IN (SELECT value FROM json_each(@accountIds)))`;
-export const IS_INTEREST = `(t.category_detailed = 'BANK_FEES_INTEREST_CHARGE'
+export const IS_INTEREST = `(COALESCE(t.category_detailed, '') = 'BANK_FEES_INTEREST_CHARGE'
   OR (a.kind = 'liability' AND COALESCE(t.category_primary, '') <> 'INCOME'
-      AND (UPPER(t.description) LIKE '%INTEREST CHARGE%' OR UPPER(t.description) LIKE '%PURCHASE INTEREST%'
-           OR UPPER(t.description) LIKE '%INTEREST CHARGED%')))`;
+      AND (UPPER(COALESCE(t.description, '')) LIKE '%INTEREST CHARGE%' OR UPPER(COALESCE(t.description, '')) LIKE '%PURCHASE INTEREST%'
+           OR UPPER(COALESCE(t.description, '')) LIKE '%INTEREST CHARGED%')))`;
 // Plaid files bounced payments ("Returned Payment", "Returned Insufficient
 // Funds - ACH Txn") under bank fees, but they are money moving back, not a fee.
 // A "Returned Payment" on a card is a card payment that bounced, so it is a
 // transfer too.
-const IS_RETURNED_PAYMENT = `((t.category_primary = 'BANK_FEES' AND NOT ${IS_INTEREST}
-    AND UPPER(t.description) LIKE '%RETURN%' AND UPPER(t.description) NOT LIKE '%FEE%')
-  OR (a.kind = 'liability' AND UPPER(t.description) LIKE 'RETURNED PAYMENT%'))`;
+const IS_RETURNED_PAYMENT = `((COALESCE(t.category_primary, '') = 'BANK_FEES' AND NOT ${IS_INTEREST}
+    AND UPPER(COALESCE(t.description, '')) LIKE '%RETURN%' AND UPPER(COALESCE(t.description, '')) NOT LIKE '%FEE%')
+  OR (a.kind = 'liability' AND UPPER(COALESCE(t.description, '')) LIKE 'RETURNED PAYMENT%'))`;
 export const IS_TRANSFER = `(COALESCE(t.category_primary, '') IN ('TRANSFER_IN', 'TRANSFER_OUT')
   OR COALESCE(t.category_detailed, '') = 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' OR ${IS_RETURNED_PAYMENT})`;
-export const IS_INCOME = `(t.category_primary = 'INCOME' OR (t.category_primary IS NULL AND t.amount_cents > 0))`;
-export const IS_FEE = `(t.category_primary = 'BANK_FEES' AND NOT ${IS_INTEREST} AND NOT ${IS_RETURNED_PAYMENT})`;
+export const IS_INCOME = `(COALESCE(t.category_primary, '') = 'INCOME' OR (t.category_primary IS NULL AND t.amount_cents > 0))`;
+export const IS_FEE = `(COALESCE(t.category_primary, '') = 'BANK_FEES' AND NOT ${IS_INTEREST} AND NOT ${IS_RETURNED_PAYMENT})`;
 /** The category name used for card interest in breakdowns and filters. */
 export const INTEREST_CATEGORY = 'CARD_INTEREST';
 const IS_SPENDING = `(NOT ${IS_TRANSFER} AND NOT ${IS_INCOME})`;
@@ -163,8 +163,10 @@ function buildFilter(environment, f = {}) {
   const where = [VISIBLE, IN_SELECTION, TYPE_SQL[type]];
   if (f.from) where.push('t.date >= @from');
   if (f.to) where.push('t.date <= @to');
-  if (f.category === INTEREST_CATEGORY) where.push(IS_INTEREST);
-  else if (f.category) where.push(`(t.category_primary = @category OR t.category_detailed = @category) AND NOT ${IS_INTEREST}`);
+  const categoryFilter = f.category ? String(f.category).toUpperCase() : null;
+  if (categoryFilter === INTEREST_CATEGORY) where.push(IS_INTEREST);
+  else if (categoryFilter === 'UNCATEGORIZED') where.push(`(t.category_primary IS NULL OR t.category_primary = 'UNCATEGORIZED') AND NOT ${IS_INTEREST}`);
+  else if (categoryFilter) where.push(`(t.category_primary = @category OR t.category_detailed = @category) AND NOT ${IS_INTEREST}`);
   if (f.text) where.push(`(t.description LIKE @text ESCAPE '\\' OR t.merchant_name LIKE @text ESCAPE '\\')`);
   if (f.minAmountCents != null) where.push('ABS(t.amount_cents) >= @minAmountCents');
   if (f.maxAmountCents != null) where.push('ABS(t.amount_cents) <= @maxAmountCents');
