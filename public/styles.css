@@ -645,3 +645,12 @@ table.stack td > .tag { align-self: flex-start; }
   #demo-banner { position: sticky; top: 0; z-index: 30; height: 36px; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   body:has(#demo-banner) .sidebar { top: 36px; height: calc(100dvh - 36px); }
 }
+
+/* Diagnostics page & plain-text support bundle */
+.diag-list { margin: 0; display: grid; gap: 0; }
+.diag-row { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 9px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.diag-row:first-child { border-top: 0; padding-top: 0; }
+.diag-row dt { color: var(--muted); font-size: 13.5px; }
+.diag-row dd { margin: 0; font-weight: 500; font-size: 14px; text-align: right; }
+.diag-bundle { margin: 0; padding: 14px 16px; border-radius: var(--r-sm, 10px); border: 1px solid var(--line); background: var(--surface-2, var(--bg)); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.55; overflow-x: auto; white-space: pre; color: var(--text); }
+

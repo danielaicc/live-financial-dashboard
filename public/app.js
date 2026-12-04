@@ -299,7 +299,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 
 const VIEW_TITLES = {
   overview: 'Overview', reports: 'Reports', interest: 'Interest & fees', cards: 'Cards & groups',
-  loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync',
+  loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
 function parseHash() {
@@ -332,6 +332,7 @@ const VIEWS = {
   loans: renderLoans,
   import: renderImport,
   settings: renderSettings,
+  diagnostics: renderDiagnostics,
 };
 
 let currentView = null;
@@ -339,18 +340,20 @@ let routeToken = 0;
 
 async function route() {
   const { view, params } = parseHash();
-  const name = VIEWS[view] ? view : 'overview';
+  const canDiagnostics = Boolean(status?.capabilities?.diagnostics);
+  const name = VIEWS[view] && (view !== 'diagnostics' || canDiagnostics) ? view : 'overview';
+  const navActive = name === 'diagnostics' ? 'settings' : name;
   const token = ++routeToken;
   const switching = currentView !== name;
   const show = () => {
     for (const v of document.querySelectorAll('.view')) v.hidden = v.dataset.view !== name;
     for (const a of document.querySelectorAll('[data-view]')) {
       if (a.tagName !== 'A') continue;
-      a.classList.toggle('active', a.dataset.view === name);
-      if (a.dataset.view === name) a.setAttribute('aria-current', 'page');
+      a.classList.toggle('active', a.dataset.view === navActive);
+      if (a.dataset.view === navActive) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
-    document.querySelector('[data-more]').classList.toggle('active', ['loans', 'import', 'settings'].includes(name));
+    document.querySelector('[data-more]').classList.toggle('active', ['loans', 'import', 'settings', 'diagnostics'].includes(name));
     $('topbar-title').textContent = VIEW_TITLES[name];
     document.title = `${VIEW_TITLES[name]} · Finances`;
     $('env-note').hidden = name !== 'settings';
@@ -1451,7 +1454,125 @@ async function renderSettings() {
     return h('li', {}, h('div', {}, h('strong', { text: c.institution_name || 'Unknown bank' }),
       h('div', { class: 'muted', style: 'font-size:13px', text: c.liabilities_status_text || 'Not checked yet. It is checked on the next sync.' })), right);
   }) : [h('li', { class: 'muted', text: 'Link a bank first.' })]));
+
+  const diagSection = $('diagnostics-section');
+  if (diagSection) diagSection.hidden = !status.capabilities?.diagnostics;
 }
+
+// ---------------------------------------------------------------------------
+// Diagnostics & safe support bundle (Issue #6, PR-11)
+
+let currentDiagnosticsBundle = '';
+
+function fillDiagList(el, rows) {
+  el.replaceChildren(...rows.map(([label, value]) => h('div', { class: 'diag-row' },
+    h('dt', { text: label }),
+    h('dd', { text: String(value) }))));
+}
+
+async function renderDiagnostics() {
+  cache.delete('/api/diagnostics');
+  const d = await api('/api/diagnostics');
+  currentDiagnosticsBundle = d.bundleText || '';
+
+  const yesNo = (v) => (v ? 'Yes' : 'No');
+  const srcText = (v) => (v === 'environment' ? 'Environment' : 'App settings');
+  const runDetail = d.runtime.cloudHost
+    ? `${d.runtime.cloudHost}${d.runtime.inDocker ? ' (Docker)' : ''}`
+    : d.runtime.inDocker
+      ? 'Docker'
+      : 'Node';
+  const modeLabel = d.mode === 'sandbox' ? 'Sandbox (practice)' : 'Real accounts';
+  const resultLabels = { ok: 'Succeeded', error: 'Failed', running: 'Running', never: 'Never synced' };
+
+  fillDiagList($('dg-summary'), [
+    ['Version', d.version],
+    ['How it is run', `${runDetail} · ${d.runtime.platform} · Node ${d.runtime.nodeVersion}`],
+    ['Database location', d.database.locationLabel],
+    ['Custom database path set', yesNo(d.database.customPath)],
+    ['Mode', modeLabel],
+    ['Plaid environment', d.environment],
+    ['Plaid active', yesNo(d.plaidEnabled)],
+    ['How Plaid opens', d.linkMode],
+    ['Plan', d.plan ?? 'Not set'],
+  ]);
+
+  fillDiagList($('dg-sources'), [
+    ['Plaid keys', srcText(d.sources.plaid)],
+    ['Password', srcText(d.sources.password)],
+    ['Public web address', srcText(d.sources.publicUrl)],
+    ['OAuth redirect address', srcText(d.sources.redirectUri)],
+    ['How Plaid opens', srcText(d.sources.linkMode)],
+  ]);
+
+  fillDiagList($('dg-keys'), [
+    ['Plaid client ID saved', yesNo(d.keys.clientIdSaved)],
+    ['Sandbox key saved', yesNo(d.keys.sandboxSaved)],
+    ['Sandbox key verified', yesNo(d.keys.sandboxVerified)],
+    ['Production key saved', yesNo(d.keys.productionSaved)],
+    ['Production key verified', yesNo(d.keys.productionVerified)],
+    ['Real banks turned on', yesNo(d.keys.realBanksActive)],
+    ['Password set', yesNo(d.passwordSet)],
+    ['Remote access configured', yesNo(d.remoteAccessConfigured)],
+    ['OAuth redirect configured', yesNo(d.redirectUriConfigured)],
+    ['AI (MCP) enabled', yesNo(d.mcpEnabled)],
+  ]);
+
+  fillDiagList($('dg-connections'), [
+    ['Total connections', d.connections.total],
+    ['Working', d.connections.active],
+    ['Needs login', d.connections.needsReauth],
+    ['Error', d.connections.error],
+  ]);
+
+  fillDiagList($('dg-sync'), [
+    ['Last sync (UTC)', d.sync.lastSyncAt ?? 'Never'],
+    ['Last sync result', resultLabels[d.sync.lastSyncResult] ?? d.sync.lastSyncResult],
+    ['Last error code', d.sync.lastErrorCode ?? 'None'],
+  ]);
+
+  $('dg-bundle').textContent = currentDiagnosticsBundle;
+}
+
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* fall back to textarea */ }
+  }
+  const ta = h('textarea', { value: text });
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+$('dg-copy').onclick = async () => {
+  if (!currentDiagnosticsBundle) return;
+  const ok = await copyText(currentDiagnosticsBundle);
+  showMessage(ok ? 'Support bundle copied.' : 'Could not copy automatically. Select the text below and copy it.', !ok);
+};
+
+$('dg-download').onclick = () => {
+  if (!currentDiagnosticsBundle) {
+    location.assign('/api/diagnostics/bundle.txt');
+    return;
+  }
+  const blob = new Blob([currentDiagnosticsBundle], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: 'finance-dashboard-diagnostics.txt' });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+$('dg-refresh').onclick = (e) => busy(e.currentTarget, renderDiagnostics);
 
 async function syncNow(button) {
   const run = async () => {
@@ -1564,7 +1685,8 @@ function paletteSource() {
   const items = [];
   const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
-    add('Go to', title, { overview: 'overview', reports: 'reports', interest: 'interest', cards: 'cards', loans: 'loans', import: 'import', settings: 'settings' }[view],
+    if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
+    add('Go to', title, { overview: 'overview', reports: 'reports', interest: 'interest', cards: 'cards', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view],
       () => go(view), { warm: view === 'overview' ? overviewUrl('all', today().slice(0, 7)) : null });
   }
   const month = parseHash().view === 'overview' ? (parseHash().params.get('month') || today().slice(0, 7)) : today().slice(0, 7);

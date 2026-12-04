@@ -36,6 +36,12 @@ import { createLoginRateLimiter, createWebLogin } from './webAuth.js';
 import { createUpdateChecker, readPackageInfo } from './updates.js';
 import { createSettingsStore } from './settings/store.js';
 import { resolveConfig } from './settings/resolve.js';
+import {
+  classifyDatabaseLocation,
+  createDiagnosticsRoutes,
+  createDiagnosticsService,
+  detectInDocker,
+} from './diagnostics/index.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FOLLOW_UP_WINDOW_MS = 10 * 60 * 1000;
@@ -261,6 +267,7 @@ export function createRuntime({
   linkGuard,
   updates: updatesOverride,
   pkg = readPackageInfo(),
+  inDocker = detectInDocker({ env }),
   now = () => Date.now(),
   followUpDelaysMs = DEFAULT_FOLLOW_UP_DELAYS_MS,
   oldDbCloseGraceMs = DEFAULT_OLD_DB_CLOSE_GRACE_MS,
@@ -659,6 +666,54 @@ export function createRuntime({
       }
 
       const updates = getUpdateChecker(config);
+      const publicSettings = store.publicView();
+      const databaseLocation = classifyDatabaseLocation(config.databasePath, {
+        rootDir,
+        env,
+        hasCustomDatabasePath: Boolean(env.DATABASE_PATH),
+      });
+      const plaidKeysSummary =
+        config.sources.plaid === 'environment'
+          ? {
+              clientIdSaved: Boolean(config.plaid.clientId),
+              sandboxSaved: Boolean(config.plaid.enabled && config.plaid.env === 'sandbox'),
+              sandboxVerified: false,
+              productionSaved: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
+              productionVerified: false,
+              realBanksActive: Boolean(config.plaid.enabled && config.plaid.env === 'production'),
+            }
+          : {
+              clientIdSaved: Boolean(publicSettings.plaid.hasClientId),
+              sandboxSaved: Boolean(publicSettings.plaid.keys.sandbox.saved),
+              sandboxVerified: Boolean(publicSettings.plaid.keys.sandbox.verifiedAt),
+              productionSaved: Boolean(publicSettings.plaid.keys.production.saved),
+              productionVerified: Boolean(publicSettings.plaid.keys.production.verifiedAt),
+              realBanksActive: Boolean(
+                publicSettings.plaid.liveSince &&
+                  publicSettings.plaid.keys.production.saved &&
+                  publicSettings.plaid.keys.production.verifiedAt
+              ),
+            };
+      const diagnosticsService = createDiagnosticsService(() => ({
+        version: pkg.version,
+        cloudHost: config.cloudHost,
+        inDocker,
+        database: databaseLocation,
+        mode: config.mode,
+        environment: config.plaid.env,
+        plaidEnabled: config.plaid.enabled,
+        linkMode: config.plaid.linkMode,
+        plan: config.sources.plaid === 'app' ? publicSettings.plaid.plan : null,
+        sources: config.sources,
+        keys: plaidKeysSummary,
+        passwordSet: config.web.hasPassword,
+        remoteAccessConfigured: Boolean(config.web.enabled || config.web.loginOnMainPort),
+        redirectUriConfigured: Boolean(config.plaid.redirectUri),
+        mcpEnabled: Boolean(config.mcp.enabled),
+        db,
+        now,
+      }));
+      const diagnosticsRoutes = createDiagnosticsRoutes({ diagnosticsService });
 
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
       // never the settings store, the resolved configuration, or the runtime.
@@ -669,7 +724,7 @@ export function createRuntime({
             webLogin,
             mode: config.mode,
             reload: (opts) => reload(opts),
-            services: {},
+            services: { diagnostics: diagnosticsService },
           }) || {}
         : {};
 
@@ -682,8 +737,8 @@ export function createRuntime({
         webLogin,
         connectionLimit: config.plaid.connectionLimit,
         allowedHosts: config.allowedHosts,
-        routes: extra.routes || [],
-        capabilities: extra.capabilities || {},
+        routes: [diagnosticsRoutes, ...(extra.routes || [])],
+        capabilities: { diagnostics: true, ...(extra.capabilities || {}) },
         afterLink: (connectionId) => {
           if (gen.retired) return;
           const dbKey = normalizeDbKey(gen.config.databasePath);

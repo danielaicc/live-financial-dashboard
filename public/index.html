@@ -50,6 +50,7 @@
       <symbol id="i-undo" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></symbol>
       <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
       <symbol id="i-mark" viewBox="0 0 24 24"><path d="M5 19v-4M10 19V10M15 19v-6M20 19V5"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
     </defs>
   </svg>
 
@@ -422,7 +423,63 @@
           <p class="muted lead">Plaid can share each card's APR, last statement, minimum payment and due date. If a bank shows a button here, it needs a one-time OK: click it, approve in Plaid, done. It does <strong>not</strong> count as a new bank connection.</p>
           <ul id="apr-connections" class="connections"></ul>
         </section>
+        <section class="panel" id="diagnostics-section" hidden>
+          <div class="section-head">
+            <h2>Diagnostics &amp; support bundle</h2>
+            <a href="#/diagnostics" class="button"><svg class="icon"><use href="#i-info"/></svg>Open diagnostics</a>
+          </div>
+          <p class="muted lead">View a safe summary of your setup to share when asking for help. Secrets, passwords, bank and account names, amounts, file paths and device addresses are never included.</p>
+        </section>
         <p id="version-line" class="muted version-line"></p>
+      </div>
+
+      <!-- DIAGNOSTICS -->
+      <div class="view" data-view="diagnostics" hidden>
+        <div class="page-head">
+          <h1>Diagnostics</h1>
+          <div class="head-actions">
+            <button id="dg-refresh" type="button" class="ghost"><svg class="icon"><use href="#i-sync"/></svg>Refresh</button>
+            <button id="dg-download" type="button" class="ghost"><svg class="icon"><use href="#i-download"/></svg>Download</button>
+            <button id="dg-copy" type="button" class="primary"><svg class="icon"><use href="#i-copy"/></svg>Copy</button>
+          </div>
+        </div>
+        <p class="note"><strong>Safe to share.</strong> This page and support bundle only include the fields below. Secrets, passwords, tokens, bank and account names, amounts, free-text bank error messages, file paths and device addresses are left out.</p>
+        <section class="panel">
+          <h2>Summary</h2>
+          <dl id="dg-summary" class="diag-list"></dl>
+        </section>
+        <div class="two-col">
+          <section class="panel">
+            <h2>Settings sources</h2>
+            <p class="muted lead">Where each group of settings comes from.</p>
+            <dl id="dg-sources" class="diag-list"></dl>
+          </section>
+          <section class="panel">
+            <h2>Saved keys &amp; access</h2>
+            <p class="muted lead">Yes or no only — values are never shown.</p>
+            <dl id="dg-keys" class="diag-list"></dl>
+          </section>
+        </div>
+        <div class="two-col">
+          <section class="panel">
+            <h2>Connections</h2>
+            <p class="muted lead">Counts by status only — no bank or account names.</p>
+            <dl id="dg-connections" class="diag-list"></dl>
+          </section>
+          <section class="panel">
+            <h2>Last sync</h2>
+            <p class="muted lead">Time, result and error code only — no bank messages.</p>
+            <dl id="dg-sync" class="diag-list"></dl>
+          </section>
+        </div>
+        <section class="panel">
+          <div class="section-head">
+            <h2>Support bundle</h2>
+            <a href="#/settings" class="button">Back to Banks &amp; sync</a>
+          </div>
+          <p class="muted lead">Plain text you can read before sending. Copy and Download produce this exact text.</p>
+          <pre id="dg-bundle" class="diag-bundle"></pre>
+        </section>
       </div>
     </main>
 
