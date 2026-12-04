@@ -116,6 +116,7 @@ export function createApp({
   webLogin,
   connectionLimit = 0,
   updates,
+  version,
   routes = [],
   capabilities = {},
 }) {
@@ -130,6 +131,7 @@ export function createApp({
   );
   const anyHost = hosts.has('*');
   const plaidEnabled = plaid.enabled !== false;
+  const appVersion = version ?? updates?.currentVersion ?? null;
   const capFlags = Object.fromEntries(CAPABILITY_NAMES.map((name) => [name, Boolean(capabilities[name])]));
 
   // Only answer requests addressed to this machine by an expected name.
@@ -178,6 +180,13 @@ export function createApp({
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     next();
+  });
+
+  // Health check for the local launcher, Docker and cloud hosts. No sign-in
+  // required, and reveals nothing except the app identifier and version.
+  app.get('/healthz', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, app: 'personal-finance-dashboard', version: appVersion });
   });
 
   // Opened from another device through the public address: sign in first.

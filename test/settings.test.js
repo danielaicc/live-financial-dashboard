@@ -864,7 +864,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           'POST /api/ui-settings/:key': { params: { key: 'overview-layout' }, body: { value: { a: 1 } } },
         },
       });
-      assert.equal(routeCount, 36, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 37, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       server.close();
       db.close();

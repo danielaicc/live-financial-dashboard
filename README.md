@@ -140,18 +140,31 @@ installer from nodejs.org and click through it with the default options.
   npm start
   ```
 
-- **On macOS:** open the **Terminal** app (press **Command + Space**, type
-  `Terminal`, press **Return**). Type `cd ` (with a space after `cd`), drag
-  the unzipped folder that contains `package.json` onto the Terminal window,
-  and press **Return**. Then run:
+- **On macOS (no terminal needed):** open the unzipped folder that contains
+  `Start Dashboard.command` and double-click **`Start Dashboard.command`**.
+  Because it was downloaded from the internet and is not signed with a paid
+  Apple Developer certificate, macOS may block it the first time: allow it
+  once in **System Settings → Privacy & Security** (**Open Anyway**), or
+  Control-click the file and choose **Open** on older macOS versions. A window
+  opens, installs the app's required files on the first run (about a minute),
+  starts the dashboard on this computer only with no password and no `.env`
+  file needed, and opens **http://localhost:3000** in your browser. You can
+  close that window once the dashboard is open; double-clicking
+  `Start Dashboard.command` again later opens your browser to the running
+  dashboard.
+
+  If macOS will not open the file, open **Terminal** (press **Command + Space**,
+  type `Terminal`, press Return), type `cd ` (with a space), drag the unzipped
+  folder onto the Terminal window, press Return, and run:
 
   ```sh
-  npm install
+  npm ci --omit=dev
   npm start
   ```
 
-- **On Linux:** open a terminal in the unzipped folder that contains
-  `package.json` and run `npm install` followed by `npm start`.
+- **On Linux:** double-click `Start Dashboard.command`, or open a terminal in
+  the unzipped folder that contains `package.json` and run
+  `node src/cli/launch.js`.
 
 When you see `running at http://localhost:3000`, open **http://localhost:3000**
 in your browser. **`localhost`** is an address that means "this computer only"
@@ -285,8 +298,10 @@ cd live-financial-dashboard
 ```
 
 `setup.sh` creates `.env`, makes a strong password and shows it to you once,
-and offers to save your Plaid keys (press Enter to skip). Then start the app
-whichever way you like:
+offers to save your Plaid keys (press Enter to skip), checks that Docker is
+running or Node.js 22+ is available, and offers to start the dashboard and
+open it in your browser. You can also start the app yourself whichever way you
+like:
 
 **With Docker**
 

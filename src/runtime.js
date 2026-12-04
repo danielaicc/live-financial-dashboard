@@ -572,6 +572,7 @@ export function createRuntime({
       app = createApp({
         db,
         updates,
+        version: pkg.version,
         plaid,
         webLogin,
         connectionLimit: config.plaid.connectionLimit,
