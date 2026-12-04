@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
+import { createRuntime } from '../src/runtime.js';
 import { createFakePlaid } from './fake-plaid.js';
 import {
   APP_ID,
@@ -313,11 +314,42 @@ test('checkFolderLocationWarnings warns on cloud-synced folders (OneDrive, iClou
     );
   }
 
-  // 7. Safe personal home folders emit zero warnings.
+  // 7. UNC network shares (Windows) and /Users/Shared (macOS) warn as shared folders.
+  const unc = checkFolderLocationWarnings('\\\\fileserver\\shared\\live-financial-dashboard', {
+    platform: 'win32',
+    homeDir: 'C:\\Users\\Alice',
+    env: {},
+  });
+  assert.ok(unc.some((w) => w.code === 'SHARED_FOLDER'));
+
+  const macShared = checkFolderLocationWarnings('/Users/Shared/live-financial-dashboard', {
+    platform: 'darwin',
+    homeDir: '/Users/alice',
+    env: {},
+  });
+  assert.ok(macShared.some((w) => w.code === 'SHARED_FOLDER'));
+
+  // 8. Safe personal home folders emit zero warnings, even if the username itself is Dropbox or OneDrive.
   assert.deepEqual(
     checkFolderLocationWarnings('C:\\Users\\Alice\\live-financial-dashboard', {
       platform: 'win32',
       homeDir: 'C:\\Users\\Alice',
+      env: {},
+    }),
+    []
+  );
+  assert.deepEqual(
+    checkFolderLocationWarnings('C:\\Users\\OneDrive\\live-financial-dashboard', {
+      platform: 'win32',
+      homeDir: 'C:\\Users\\OneDrive',
+      env: {},
+    }),
+    []
+  );
+  assert.deepEqual(
+    checkFolderLocationWarnings('/Users/Dropbox/live-financial-dashboard', {
+      platform: 'darwin',
+      homeDir: '/Users/Dropbox',
       env: {},
     }),
     []
@@ -480,12 +512,19 @@ test('macOS start-at-login works with no .env, uses crash-only KeepAlive, runs -
     assert.equal(unloadedByStop, true, 'stop() must unload launchd service when managedBy is launchd');
     assert.equal(fs.existsSync(pidFile), false);
 
-    // 4. Disable removes plist and unloads if loaded.
+    // 4. Disable removes plist and unloads via launchctl bootout if loaded.
     loaded = true;
+    const bootoutsBefore = launchctlCalls.filter((c) => c[0] === 'launchctl' && c[1] === 'bootout').length;
     const dis = disableAutostart({ platform: 'darwin', homeDir: fakeHome, uid: 501, run: mockRun, log: () => {} });
     assert.equal(dis.enabled, false);
     assert.equal(dis.unloaded, true);
     assert.equal(dis.removed, true);
+    assert.equal(loaded, false, 'disableAutostart must unload the launchd service');
+    assert.equal(
+      launchctlCalls.filter((c) => c[0] === 'launchctl' && c[1] === 'bootout').length,
+      bootoutsBefore + 1,
+      'disableAutostart must call launchctl bootout'
+    );
     assert.equal(fs.existsSync(getMacPlistPath(fakeHome)), false);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
@@ -506,11 +545,13 @@ test('runService (--run-service) works without .env, records launchd launcher.pi
     log: () => {},
   });
 
+  let recordedPid = null;
   try {
     const health = await waitUntilHealthy(`http://127.0.0.1:${port}/healthz`);
     assert.ok(typeof health.instance === 'string' && health.instance.length >= 16);
 
     const rec = readPidRecord(pidFile);
+    recordedPid = rec?.pid ?? null;
     assert.equal(rec.managedBy, 'launchd');
     assert.equal(rec.instance, health.instance);
 
@@ -530,8 +571,117 @@ test('runService (--run-service) works without .env, records launchd launcher.pi
     }
     assert.equal(fs.existsSync(pidFile), false);
   } finally {
+    const rec = readPidRecord(pidFile);
+    const pidToKill = rec?.pid ?? recordedPid;
     await stop({ env, readDotenv: false, unloadService: () => {}, log: () => {} }).catch(() => {});
+    if (pidToKill && isProcessAlive(pidToKill)) {
+      try {
+        process.kill(pidToKill, 'SIGKILL');
+      } catch {
+        // Ignore if already gone.
+      }
+    }
     await Promise.race([servicePromise, new Promise((r) => setTimeout(r, 3000))]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stop() falls back to SIGKILL if a proved process ignores SIGTERM, and throws STOP_FAILED if it still lives', { timeout: 15_000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr03-sigkill-fallback-'));
+  const dbPath = path.join(dir, 'finance-production.db');
+  const pidFile = path.join(dir, 'launcher.pid');
+  const env = { PORT: '3497', DATABASE_PATH: dbPath };
+  const healthFetch = async () => ({
+    ok: true,
+    json: async () => ({ ok: true, app: APP_ID, version: '1.1.0', instance: 'inst-stubborn-1' }),
+  });
+
+  try {
+    // 1. Process ignores SIGTERM, dies only on SIGKILL.
+    writePidRecord(pidFile, { pid: 8888, port: 3497, host: '127.0.0.1', instance: 'inst-stubborn-1', startedAt: new Date().toISOString() });
+    let alive = true;
+    let fakeNow = 1000;
+    const signals = [];
+    const logs = [];
+    const res = await stop({
+      env,
+      readDotenv: false,
+      isAlive: () => alive,
+      fetchImpl: healthFetch,
+      killProcess: (pid, sig) => {
+        signals.push([pid, sig]);
+        if (sig === 'SIGKILL') alive = false;
+      },
+      now: () => fakeNow,
+      sleep: async (ms) => {
+        fakeNow += ms;
+      },
+      timeoutMs: 300,
+      log: (l) => logs.push(l),
+    });
+    assert.equal(res.stopped, true);
+    assert.deepEqual(signals, [
+      [8888, 'SIGTERM'],
+      [8888, 'SIGKILL'],
+    ]);
+    assert.equal(fs.existsSync(pidFile), false);
+
+    // 2. Process stays alive even after SIGKILL -> must throw STOP_FAILED, never print "stopped".
+    writePidRecord(pidFile, { pid: 8889, port: 3497, host: '127.0.0.1', instance: 'inst-stubborn-1', startedAt: new Date().toISOString() });
+    fakeNow = 1000;
+    const logs2 = [];
+    await assert.rejects(
+      () =>
+        stop({
+          env,
+          readDotenv: false,
+          isAlive: () => true,
+          fetchImpl: healthFetch,
+          killProcess: () => {},
+          now: () => fakeNow,
+          sleep: async (ms) => {
+            fakeNow += ms;
+          },
+          timeoutMs: 300,
+          log: (l) => logs2.push(l),
+        }),
+      (err) => err.code === 'STOP_FAILED'
+    );
+    assert.doesNotMatch(logs2.join('\n'), /stopped/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runtime keeps DASHBOARD_INSTANCE_ID on /healthz after a settings reload', { timeout: 15_000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr03-reload-id-'));
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      DASHBOARD_INSTANCE_ID: 'reload-persisted-id-999',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    createPlaid: (cfg) => createFakePlaid({ env: cfg.env, enabled: cfg.enabled }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+
+  try {
+    const addrs = await runtime.start();
+    const base = `http://127.0.0.1:${addrs.main.port}`;
+    const before = await (await fetch(`${base}/healthz`)).json();
+    assert.equal(before.instance, 'reload-persisted-id-999');
+
+    await runtime.reload({ force: true });
+    const after = await (await fetch(`${base}/healthz`)).json();
+    assert.equal(after.instance, 'reload-persisted-id-999', '/healthz must still report the instance id after settings reload');
+  } finally {
+    await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -542,6 +692,9 @@ test('starter files: Stop Dashboard.command, Start/Stop Dashboard.bat, and setup
   const setupPs1 = fs.readFileSync('setup.ps1', 'utf8');
   const stopCmd = fs.readFileSync('Stop Dashboard.command', 'utf8');
 
+  assert.match(startBat, /if not exist "%~dp0setup\.ps1"/i);
+  assert.match(startBat, /Unzip the folder first: right-click the ZIP file, choose Extract All/i);
+  assert.match(stopBat, /if not exist "%~dp0setup\.ps1"/i);
   assert.match(startBat, /powershell\.exe.*-ExecutionPolicy Bypass.*setup\.ps1/i);
   assert.match(stopBat, /powershell\.exe.*-ExecutionPolicy Bypass.*setup\.ps1.*--stop/i);
   assert.match(setupPs1, /https:\/\/nodejs\.org/);
@@ -624,5 +777,125 @@ test('setup.ps1 reports missing and old Node cleanly on Windows using determinis
     assert.match(oldRes.stdout, /What to do: Download and install Node\.js 22 or newer/);
   } finally {
     fs.rmSync(fakeDir, { recursive: true, force: true });
+  }
+});
+
+test('Windows end-to-end: Start/Stop Dashboard.bat work from a folder with spaces and &, ZIP check warns when setup.ps1 is missing, and real enableAutostart creates/removes .lnk', { timeout: 45_000 }, async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows starter and shortcut creation run on Windows');
+    return;
+  }
+
+  const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pr03-win-e2e-'));
+  const appDir = path.join(baseTmp, 'My Finance & Taxes');
+  const zipOnlyDir = path.join(baseTmp, 'Unzipped Missing');
+  const fakeAppData = path.join(baseTmp, 'AppData');
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.mkdirSync(zipOnlyDir, { recursive: true });
+  fs.mkdirSync(fakeAppData, { recursive: true });
+
+  const port = await getFreePort();
+  const dbPath = path.join(appDir, 'data', 'finance-production.db');
+  const pidFile = path.join(appDir, 'data', 'launcher.pid');
+  let startedPid = null;
+
+  try {
+    // 1. Missing setup.ps1 (simulated double-click from inside a ZIP) prints Extract All message and exits 1.
+    fs.copyFileSync(path.resolve('Start Dashboard.bat'), path.join(zipOnlyDir, 'Start Dashboard.bat'));
+    const zipRes = spawnSync('cmd.exe', ['/d', '/s', '/c', `""${path.join(zipOnlyDir, 'Start Dashboard.bat')}""`], {
+      env: { ...process.env, START_DASHBOARD_NO_PAUSE: '1' },
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+      timeout: 10_000,
+    });
+    assert.equal(zipRes.status, 1);
+    assert.match(zipRes.stdout, /Unzip the folder first: right-click the ZIP file, choose Extract All/i);
+
+    // 2. Copy the app into a folder whose name contains both a space and an '&', junction node_modules.
+    for (const file of ['Start Dashboard.bat', 'Stop Dashboard.bat', 'setup.ps1', 'package.json', 'package-lock.json']) {
+      fs.copyFileSync(path.resolve(file), path.join(appDir, file));
+    }
+    fs.cpSync(path.resolve('src'), path.join(appDir, 'src'), { recursive: true });
+    fs.cpSync(path.resolve('public'), path.join(appDir, 'public'), { recursive: true });
+    fs.symlinkSync(path.resolve('node_modules'), path.join(appDir, 'node_modules'), 'junction');
+
+    const runEnv = {
+      ...process.env,
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      DATABASE_PATH: dbPath,
+      UPDATE_CHECK: 'false',
+      START_DASHBOARD_NO_OPEN: '1',
+      START_DASHBOARD_NO_PAUSE: '1',
+    };
+
+    const startRes = spawnSync('cmd.exe', ['/d', '/s', '/c', `""${path.join(appDir, 'Start Dashboard.bat')}" --no-open"`], {
+      cwd: appDir,
+      env: runEnv,
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+      timeout: 25_000,
+    });
+    assert.equal(startRes.status, 0, `Start Dashboard.bat failed:\n${startRes.stdout}\n${startRes.stderr}`);
+
+    const health = await waitUntilHealthy(`http://127.0.0.1:${port}/healthz`);
+    assert.equal(health.ok, true);
+    assert.ok(typeof health.instance === 'string' && health.instance.length >= 16);
+
+    const rec = readPidRecord(pidFile);
+    startedPid = rec?.pid ?? null;
+    assert.ok(startedPid && isProcessAlive(startedPid));
+
+    const stopRes = spawnSync('cmd.exe', ['/d', '/s', '/c', `""${path.join(appDir, 'Stop Dashboard.bat')}""`], {
+      cwd: appDir,
+      env: runEnv,
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+      timeout: 15_000,
+    });
+    assert.equal(stopRes.status, 0, `Stop Dashboard.bat failed:\n${stopRes.stdout}\n${stopRes.stderr}`);
+    assert.equal(fs.existsSync(pidFile), false, 'Stop Dashboard.bat must remove launcher.pid');
+    assert.equal(isProcessAlive(startedPid), false, 'Stop Dashboard.bat must stop the server process');
+    assert.equal(await probeHealthz(`http://127.0.0.1:${port}/healthz`), null, '/healthz must no longer answer after Stop Dashboard.bat');
+
+    // 3. Real Windows enableAutostart -> .lnk exists on disk -> disableAutostart removes it.
+    const winEnv = { ...process.env, APPDATA: fakeAppData };
+    const enabled = await enableAutostart({
+      rootDir: appDir,
+      nodePath: process.execPath,
+      platform: 'win32',
+      env: winEnv,
+      homeDir: baseTmp,
+      log: () => {},
+    });
+    assert.equal(enabled.enabled, true);
+    assert.equal(fs.existsSync(enabled.path), true, 'real enableAutostart must create the .lnk file');
+    assert.ok(fs.statSync(enabled.path).size > 0, '.lnk shortcut must be non-empty');
+
+    const disabled = disableAutostart({
+      platform: 'win32',
+      env: winEnv,
+      homeDir: baseTmp,
+      log: () => {},
+    });
+    assert.equal(disabled.enabled, false);
+    assert.equal(disabled.removed, true);
+    assert.equal(fs.existsSync(enabled.path), false, 'disableAutostart must remove the .lnk file');
+  } finally {
+    const leftover = readPidRecord(pidFile);
+    const pid = leftover?.pid ?? startedPid;
+    if (pid && isProcessAlive(pid)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Ignore.
+      }
+    }
+    try {
+      fs.rmSync(path.join(appDir, 'node_modules'), { recursive: true, force: true });
+    } catch {
+      // Ignore.
+    }
+    fs.rmSync(baseTmp, { recursive: true, force: true });
   }
 });

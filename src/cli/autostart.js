@@ -171,6 +171,11 @@ export async function enableAutostart({
     }
     const bootRes = run('launchctl', ['bootstrap', getMacDomain(uid), plistPath], { stdio: 'pipe', encoding: 'utf8' });
     if (bootRes.error || bootRes.status !== 0) {
+      try {
+        fsImpl.rmSync(plistPath, { force: true });
+      } catch {
+        // Ignore cleanup failure.
+      }
       const detail = (bootRes.stderr || bootRes.stdout || bootRes.error?.message || '').trim();
       const err = new Error(
         `Problem: Could not load the macOS start-at-login service${detail ? ` (${detail})` : ''}.\n` +

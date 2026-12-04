@@ -443,12 +443,17 @@ test(
         { mode: 0o600 }
       );
       let healthy1 = false;
+      let sleeps1 = 0;
       const res1 = await launch({
         env: { PORT: '3461', DATABASE_PATH: dbPath },
         readDotenv: false,
         open: false,
         log: () => {},
         now: () => nowMs,
+        sleep: async () => {
+          sleeps1 += 1;
+          if (sleeps1 > 3) throw new Error('launcher waited instead of taking over a 2-day-old lock');
+        },
         probePort: async () => !healthy1,
         fetchImpl: async () => {
           if (!healthy1) throw new Error('ECONNREFUSED');
@@ -473,12 +478,17 @@ test(
         { mode: 0o600 }
       );
       let healthyFuture = false;
+      let sleepsFuture = 0;
       const resFuture = await launch({
         env: { PORT: '3461', DATABASE_PATH: dbPath },
         readDotenv: false,
         open: false,
         log: () => {},
         now: () => nowMs,
+        sleep: async () => {
+          sleepsFuture += 1;
+          if (sleepsFuture > 3) throw new Error('launcher waited instead of taking over a future-dated lock');
+        },
         probePort: async () => !healthyFuture,
         fetchImpl: async () => {
           if (!healthyFuture) throw new Error('ECONNREFUSED');
@@ -513,6 +523,7 @@ test(
         now: () => nowMs,
         sleep: async () => {
           sleeps += 1;
+          if (sleeps > 10) throw new Error('lock wait loop exceeded expected bound');
           if (sleeps === 2) {
             // Holder finishes and removes its lock; server is now healthy.
             fs.rmSync(lockFile, { force: true });
@@ -656,7 +667,7 @@ test('verifyInstanceRecord requires a live process and an exact matching /health
   });
   assert.equal(unrelated.proved, false);
 
-  // Record without an instance id -> never proved.
+  // Record without an instance id -> never proved (even when /healthz also has no instance id!).
   const noId = await verifyInstanceRecord({
     record: { pid: 4242, port: 3458, host: '127.0.0.1' },
     paths,
@@ -664,6 +675,29 @@ test('verifyInstanceRecord requires a live process and an exact matching /health
     fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0', instance: 'inst-ours-123' }) }),
   });
   assert.equal(noId.proved, false);
+
+  const bothMissingId = await verifyInstanceRecord({
+    record: { pid: 4242, port: 3458, host: '127.0.0.1' },
+    paths,
+    isAlive: () => true,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) }),
+  });
+  assert.equal(bothMissingId.proved, false, 'both record and /healthz missing instance must NEVER count as proof');
+
+  // Recorded port is probed rather than today's configured port.
+  const probedUrls = [];
+  const recordedPort = await verifyInstanceRecord({
+    record: { pid: 4242, port: 3458, host: '127.0.0.1', instance: 'inst-ours-123' },
+    paths: { port: 3999, probeHost: '127.0.0.1' },
+    isAlive: () => true,
+    fetchImpl: async (url) => {
+      probedUrls.push(url);
+      return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0', instance: 'inst-ours-123' }) };
+    },
+  });
+  assert.equal(recordedPort.proved, true);
+  assert.equal(recordedPort.probePort, 3458);
+  assert.deepEqual(probedUrls, ['http://127.0.0.1:3458/healthz']);
 });
 
 test('status and stop never signal an unproved process: dead PID, reused PID, unmanaged dashboard, or another folder copy', async () => {
@@ -679,6 +713,20 @@ test('status and stop never signal an unproved process: dead PID, reused PID, un
   const decoy = spawn(process.execPath, ['src/server.js'], { cwd: otherProject, stdio: 'ignore' });
   try {
     assert.ok(isProcessAlive(decoy.pid));
+
+    // 0. --status clears a stale record whose process is gone.
+    writePidRecord(pidFile, { pid: 999_999_999, port: 3458, host: '127.0.0.1', instance: 'inst-gone', startedAt: new Date().toISOString() });
+    const stGone = await status({
+      env,
+      readDotenv: false,
+      isAlive: () => false,
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      log: () => {},
+    });
+    assert.equal(stGone.running, false);
+    assert.equal(fs.existsSync(pidFile), false, '--status must clear a stale record whose process is gone');
 
     // 1. Record whose process is gone -> clears record, stops nothing, says not running.
     writePidRecord(pidFile, { pid: 999_999_999, port: 3458, host: '127.0.0.1', instance: 'inst-dead', startedAt: new Date().toISOString() });
@@ -701,7 +749,7 @@ test('status and stop never signal an unproved process: dead PID, reused PID, un
     assert.equal(killCalls, 0);
     assert.equal(fs.existsSync(pidFile), false, 'record whose process is gone must be cleared');
 
-    // 2. Record whose PID now belongs to another program (live decoy, nothing on /healthz) -> stops nothing, keeps record, says what was found.
+    // 2. Record whose PID now belongs to another program (live decoy, nothing on /healthz) -> stops nothing, keeps record, says what was found + next step.
     writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', instance: 'inst-ours', startedAt: new Date().toISOString() });
     const reusedLogs = [];
     const stoppedReused = await stop({
@@ -721,8 +769,9 @@ test('status and stop never signal an unproved process: dead PID, reused PID, un
     assert.equal(isProcessAlive(decoy.pid), true, 'stop must NEVER signal an unrelated live process');
     assert.equal(fs.existsSync(pidFile), true, 'record for live unproved PID must not be silently removed');
     assert.match(reusedLogs.join('\n'), /Nothing was stopped/i);
+    assert.match(reusedLogs.join('\n'), /Start Dashboard will work/i);
 
-    // 3. Dashboard on the recorded port started another way (no instance field) -> status does not claim decoy PID; stop signals nothing.
+    // 3. Dashboard on the recorded port started another way (no instance field) -> status does not claim decoy PID; stop signals nothing + next step.
     const unmanagedFetch = async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) });
     const st = await status({ env, readDotenv: false, fetchImpl: unmanagedFetch, log: () => {} });
     assert.equal(st.running, true);
@@ -743,8 +792,9 @@ test('status and stop never signal an unproved process: dead PID, reused PID, un
     assert.equal(killCalls, 0);
     assert.equal(isProcessAlive(decoy.pid), true);
     assert.match(unmanagedLogs.join('\n'), /not started by Start Dashboard/i);
+    assert.match(unmanagedLogs.join('\n'), /close the window|restart the computer/i);
 
-    // 4. Another copy of the dashboard in another folder (different instance id) -> stops nothing and says so clearly.
+    // 4. Another copy of the dashboard in another folder (different instance id) -> stops nothing and says what to do.
     const otherCopyFetch = async () => ({ ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0', instance: 'inst-other-folder' }) });
     const otherLogs = [];
     const stoppedOtherCopy = await stop({
@@ -761,6 +811,26 @@ test('status and stop never signal an unproved process: dead PID, reused PID, un
     assert.equal(killCalls, 0);
     assert.equal(isProcessAlive(decoy.pid), true);
     assert.match(otherLogs.join('\n'), /Another copy/i);
+    assert.match(otherLogs.join('\n'), /Run Stop Dashboard from that folder/i);
+
+    // 5. Stop probes the recorded port (3458) even when today's PORT setting is different (3999).
+    let probedStopUrl = null;
+    let aliveRecorded = true;
+    const stoppedRecordedPort = await stop({
+      env: { PORT: '3999', DATABASE_PATH: dbPath },
+      readDotenv: false,
+      isAlive: () => aliveRecorded,
+      fetchImpl: async (url) => {
+        probedStopUrl = url;
+        return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0', instance: 'inst-ours' }) };
+      },
+      killProcess: () => {
+        aliveRecorded = false;
+      },
+      log: () => {},
+    });
+    assert.equal(stoppedRecordedPort.stopped, true);
+    assert.equal(probedStopUrl, 'http://127.0.0.1:3458/healthz');
   } finally {
     const exitDone = new Promise((resolve) => decoy.once('exit', resolve));
     try {
@@ -801,7 +871,7 @@ test('src/server.js exits non-zero when its port is already in use', async () =>
   }
 });
 
-test('launch starts the real server with minimal env and no .env, records PID and instance id, reports --status, and stops with --stop', async () => {
+test('launch starts the real server with minimal env and no .env, gives a fresh instance id each start, reports --status, and stops with --stop', { timeout: 25_000 }, async () => {
   const tmpSrv = net.createServer();
   await new Promise((resolve) => tmpSrv.listen(0, '127.0.0.1', resolve));
   const port = tmpSrv.address().port;
@@ -809,7 +879,9 @@ test('launch starts the real server with minimal env and no .env, records PID an
 
   const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-e2e-'));
   const dbPath = path.join(tempDataDir, 'finance-production.db');
+  const pidFile = path.join(tempDataDir, 'launcher.pid');
   const opened = [];
+  const startedPids = new Set();
   const env = { PORT: String(port), HOST: '127.0.0.1', DATABASE_PATH: dbPath, UPDATE_CHECK: 'false' };
 
   try {
@@ -822,6 +894,7 @@ test('launch starts the real server with minimal env and no .env, records PID an
       timeoutMs: 15_000,
       intervalMs: 150,
     });
+    if (started.pid) startedPids.add(started.pid);
     assert.equal(started.status, 'started');
     assert.ok(Number.isInteger(started.pid) && started.pid > 0);
     assert.equal(started.health.ok, true);
@@ -830,7 +903,6 @@ test('launch starts the real server with minimal env and no .env, records PID an
     assert.equal(started.health.instance, started.instance);
     assert.deepEqual(opened, [`http://localhost:${port}`]);
 
-    const pidFile = path.join(tempDataDir, 'launcher.pid');
     const rec = readPidRecord(pidFile);
     assert.equal(rec.pid, started.pid);
     assert.equal(rec.port, port);
@@ -851,8 +923,35 @@ test('launch starts the real server with minimal env and no .env, records PID an
 
     const afterStop = await status({ env, readDotenv: false, log: () => {} });
     assert.equal(afterStop.running, false);
+
+    // Starting a second time must issue a brand-new instance id (not a constant).
+    const started2 = await launch({
+      env,
+      readDotenv: false,
+      open: false,
+      log: () => {},
+      timeoutMs: 15_000,
+      intervalMs: 150,
+    });
+    if (started2.pid) startedPids.add(started2.pid);
+    assert.equal(started2.status, 'started');
+    assert.notEqual(started2.instance, started.instance, 'every start must generate a fresh instance id');
+
+    const stopped2 = await stop({ env, readDotenv: false, log: () => {} });
+    assert.equal(stopped2.stopped, true);
   } finally {
+    const leftover = readPidRecord(pidFile);
+    if (leftover?.pid) startedPids.add(leftover.pid);
     await stop({ env, readDotenv: false, log: () => {} }).catch(() => {});
+    for (const pid of startedPids) {
+      if (isProcessAlive(pid)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Ignore if already exited.
+        }
+      }
+    }
     fs.rmSync(tempDataDir, { recursive: true, force: true });
   }
 });

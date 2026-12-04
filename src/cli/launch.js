@@ -194,7 +194,15 @@ function detectCloudSyncProvider(targetDir, { isWin, env = {} }) {
   const rawNorm = String(targetDir || '')
     .replace(/\\/g, '/')
     .replace(/\/+$/, '');
-  const segments = rawNorm.split('/').filter(Boolean);
+  const allSegments = rawNorm.split('/').filter(Boolean);
+  // Skip the username segment itself (e.g. C:/Users/<name> or /Users/<name> or /home/<name>)
+  // so a user account named "Dropbox" or "OneDrive" does not false-positive.
+  let segments = allSegments;
+  if (isWin && allSegments.length >= 3 && /^[a-z]:$/i.test(allSegments[0]) && /^users$/i.test(allSegments[1])) {
+    segments = allSegments.slice(3);
+  } else if (!isWin && allSegments.length >= 2 && /^(?:Users|home)$/i.test(allSegments[0])) {
+    segments = allSegments.slice(2);
+  }
 
   for (const key of ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']) {
     const val = env[key];
@@ -225,9 +233,10 @@ function detectCloudSyncProvider(targetDir, { isWin, env = {} }) {
 
 /**
  * Checks whether the dashboard folder lives inside a cloud-synced folder
- * (OneDrive, iCloud Drive, Dropbox, Google Drive) or a shared Windows folder
- * such as `C:\` or `C:\Users\Public` (architecture D11). Returns non-fatal
- * plain-language warnings explaining the risk and how to move the folder.
+ * (OneDrive, iCloud Drive, Dropbox, Google Drive) or a shared folder such as
+ * `C:\`, `C:\Users\Public`, a UNC network share (`\\server\share`), or
+ * `/Users/Shared` (architecture D11). Returns non-fatal plain-language
+ * warnings explaining the risk and how to move the folder.
  */
 export function checkFolderLocationWarnings(
   targetDir,
@@ -253,9 +262,12 @@ export function checkFolderLocationWarnings(
   }
 
   if (isWin) {
+    const rawStr = String(targetDir);
     const normTarget = normalizePathForCheck(targetDir, true);
     const normHome = homeDir ? normalizePathForCheck(homeDir, true) : '';
+    const isUncShare = /^\\\\[^\\]+\\[^\\]+/.test(rawStr) || /^\/\/[^/]+\/[^/]+/.test(rawStr);
     const isKnownShared =
+      isUncShare ||
       /^[a-z]:\/[^/]*$/.test(normTarget) ||
       /^[a-z]:\/users\/public(?:\/|$)/.test(normTarget) ||
       /^[a-z]:\/programdata(?:\/|$)/.test(normTarget) ||
@@ -271,6 +283,13 @@ export function checkFolderLocationWarnings(
           `How to move it: ${moveHow}`,
       });
     }
+  } else if (/^\/Users\/Shared(?:\/|$)/i.test(String(targetDir).replace(/\\/g, '/'))) {
+    warnings.push({
+      code: 'SHARED_FOLDER',
+      message:
+        `Warning: This folder ("${targetDir}") is inside /Users/Shared, where other accounts on this Mac can see it.\n` +
+        `How to move it: ${moveHow}`,
+    });
   }
 
   return warnings;
@@ -909,11 +928,15 @@ export async function stop({
   if (!record || !alive) {
     if (record) removePidRecord(paths.pidFile, fsImpl);
     if (health?.instance) {
-      log(`Another copy of Personal Finance Dashboard is running on port ${probePort}, not the one started from this folder. Nothing was stopped.`);
+      log(
+        `Another copy of Personal Finance Dashboard is running on port ${probePort}, not the one started from this folder. Nothing was stopped. Run Stop Dashboard from that folder.`
+      );
       return { stopped: false, reason: 'different_instance' };
     }
     if (health) {
-      log(`A dashboard is running on port ${probePort}, but it was not started by Start Dashboard. Nothing was stopped.`);
+      log(
+        `A dashboard is running on port ${probePort}, but it was not started by Start Dashboard. Nothing was stopped. Close the window it was started from, or restart the computer.`
+      );
       return { stopped: false, reason: 'not_managed' };
     }
     log('Personal Finance Dashboard is not running.');
@@ -922,15 +945,19 @@ export async function stop({
 
   if (!proved) {
     if (health?.instance) {
-      log(`Another copy of Personal Finance Dashboard is running on port ${probePort}, not the one started from this folder. Nothing was stopped.`);
+      log(
+        `Another copy of Personal Finance Dashboard is running on port ${probePort}, not the one started from this folder. Nothing was stopped. Run Stop Dashboard from that folder.`
+      );
       return { stopped: false, reason: 'different_instance' };
     }
     if (health) {
-      log(`A dashboard is running on port ${probePort}, but it was not started by Start Dashboard. Nothing was stopped.`);
+      log(
+        `A dashboard is running on port ${probePort}, but it was not started by Start Dashboard. Nothing was stopped. Close the window it was started from, or restart the computer.`
+      );
       return { stopped: false, reason: 'not_managed' };
     }
     log(
-      `Process ${record.pid} is running, but Personal Finance Dashboard is not answering on port ${probePort} (that process number may now belong to another program). Nothing was stopped.`
+      `Process ${record.pid} is running, but Personal Finance Dashboard is not answering on port ${probePort} (that process number may now belong to another program). Nothing was stopped. There is nothing to do here; Start Dashboard will work.`
     );
     return { stopped: false, reason: 'unverified' };
   }
@@ -976,6 +1003,14 @@ export async function stop({
     while (isAlive(record.pid) && now() < killDeadline) {
       await sleep(50);
     }
+  }
+
+  if (isAlive(record.pid)) {
+    throw new LaunchError(
+      'STOP_FAILED',
+      `The dashboard process (pid ${record.pid}) did not stop.`,
+      'Close the dashboard from Activity Monitor or Task Manager, or restart your computer.'
+    );
   }
 
   removePidRecord(paths.pidFile, fsImpl);
