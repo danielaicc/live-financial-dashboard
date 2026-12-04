@@ -248,6 +248,15 @@ be split into two pull requests if each half passes on its own.
     each of: a record whose process is gone; a record whose number now
     belongs to another program; a dashboard on the recorded port that was
     started another way; another copy of the dashboard in another folder.
+- **Left over from PR-02's review** (small, all in the launcher):
+  - the lock-age test hangs instead of failing when the age limit is
+    removed, and the workflow has no time limit: give it one;
+  - a lock dated in the future (the clock was set back) with a live
+    holder waits until the clock catches up: judge the age by its size,
+    not its sign;
+  - on a Mac, `ps` prints one line with nothing between the arguments, so
+    `vim /usr/local/bin/node <server path>` passes as "Node running the
+    server". The id above is the proof that closes it.
 - **The macOS service needs rework, not reuse.** `src/cli/service.js`
   today exits when there is no `.env`, and installs with `KeepAlive` on, so
   launchd restarts the app the moment anything stops it. It must work with
@@ -318,6 +327,31 @@ be split into two pull requests if each half passes on its own.
   nothing touches the closed one; a rejected background sync does not stop
   the process; starting with only environment settings behaves exactly as
   today.
+- **Also accept when** (added after the first review of PR-05; each is a
+  rule in D5 or D6 and each needs a test that fails without it):
+  - with the public address being turned off, a visitor who never signed
+    in and already has a connection open on the public port gets no data;
+  - a connection held open by somebody else does not delay `reload()`, and
+    a request that arrives on the public port, turns the public address
+    off and waits for the reload is answered;
+  - a reload that fails (a port that cannot be opened) leaves no session
+    row in the other database, and a sign-out made after it still holds
+    after the next switch;
+  - a sign-out, and a sign-in, answered during a switch hold afterwards;
+  - a reload, failed or not, does not start a sync, and the schedule is
+    started, paused, restarted and tied to its generation (no test turned
+    the schedule on in the first version);
+  - with a connection open that has sent nothing, the process is gone
+    within about two seconds of SIGTERM;
+  - sign-in on the main port when `HOST` is not this-computer-only, and
+    the allowed-hosts list, are wired through the runtime;
+  - a route group is handed no store, no resolved configuration and no
+    runtime object;
+  - the runtime's tests have a time limit, so a broken behaviour fails
+    instead of hanging.
+- **Not here:** checking a saved password hash. That is PR-10
+  (`src/settings/password.js`, with the memory cap D8 names). Until then a
+  saved hash with no `APP_PASSWORD` behaves as it does today.
 
 ## Before PR-06 · The canary also checks answers that succeed
 
@@ -363,7 +397,10 @@ be split into two pull requests if each half passes on its own.
   the per-link agreement (`acknowledgedSlot`) arrives with PR-08 and PR-09.
   Today's link routes keep working, now counting with the new rules.
 - **Accept when:** every test listed at the end of the wizard spec passes;
-  the canary test covers every new route.
+  the canary test covers every new route. For that the canary builds the
+  app through the runtime, the way `src/server.js` does (D6): the new
+  routes reach the app only through the runtime's route groups, and both
+  sweeps and both route counts must see them.
 
 ## PR-07 · Plaid setup wizard on screen, and the Plaid guide
 
