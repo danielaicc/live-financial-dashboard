@@ -355,6 +355,7 @@ async function route() {
     document.title = `${VIEW_TITLES[name]} · Finances`;
     $('env-note').hidden = name !== 'settings';
     if (name !== 'overview') setEditing(false);
+    if (name !== 'reports') clearTimeout(reportTypeTimer);
   };
   if (switching && document.startViewTransition && !reduceMotion() && currentView) {
     const vt = document.startViewTransition(show);
@@ -858,6 +859,9 @@ const RANGES = {
 };
 const REPORT_FIELDS = ['range', 'from', 'to', 'scope', 'type', 'category', 'text', 'min', 'max', 'direction', 'sort', 'detailed'];
 let reportOffset = 0;
+let reportTypeTimer = null;
+let reportSyncingFromInput = false;
+let reportRenderSeq = 0;
 
 function reportState(params) {
   const s = Object.fromEntries(REPORT_FIELDS.map((k) => [k, params.get(k) || '']));
@@ -878,10 +882,31 @@ function reportQuery(s, extra = {}) {
 }
 const reportUrl = (params) => `/api/report?${reportQuery(reportState(params), { limit: 100 })}`;
 
+function readReportTextInputs() {
+  return {
+    text: $('rp-text').value.trim(),
+    min: $('rp-min').value.trim(),
+    max: $('rp-max').value.trim(),
+  };
+}
+
 function setupReportControls(s) {
+  const fromInput = reportSyncingFromInput;
+  reportSyncingFromInput = false;
+  if (!fromInput) clearTimeout(reportTypeTimer);
+
   $('rp-range').value = s.range;
-  $('rp-from').value = s.from;
-  $('rp-to').value = s.to;
+  // Never overwrite a date input while the user is typing into it, because
+  // Chrome fires `change` on every keystroke and setting `.value` resets the
+  // internal date-segment cursor.
+  if (!fromInput || document.activeElement !== $('rp-from')) $('rp-from').value = s.from;
+  if (!fromInput || document.activeElement !== $('rp-to')) $('rp-to').value = s.to;
+  const dateNote = $('rp-date-note');
+  if (dateNote) {
+    const reversed = Boolean(s.from && s.to && s.from > s.to);
+    dateNote.hidden = !reversed;
+    dateNote.textContent = reversed ? 'From date is after To date.' : '';
+  }
   fillScopeSelect($('rp-scope'), s.scope);
   $('rp-type').replaceChildren(...Object.entries(meta.report_types).map(([v, label]) => h('option', { value: v, text: label })));
   $('rp-type').value = s.type;
@@ -890,43 +915,54 @@ function setupReportControls(s) {
       h('option', { value: c.category, text: c.detailed.length ? `All ${c.label.toLowerCase()}` : c.label }),
       c.detailed.length ? c.detailed.map((d) => h('option', { value: d.category, text: d.label })) : null)));
   $('rp-category').value = s.category;
-  // Don't overwrite what you're typing while the report reloads.
+  // Don't overwrite the field currently being typed into during our own debounced
+  // input sync; on every other navigation (jump palette, reset, chart click),
+  // sync all three text boxes so what is visible always matches what is applied.
   for (const [id, key] of [['rp-text', 'text'], ['rp-min', 'min'], ['rp-max', 'max']]) {
-    if (document.activeElement !== $(id)) $(id).value = s[key];
+    if (!fromInput || document.activeElement !== $(id)) $(id).value = s[key];
   }
   $('rp-direction').value = s.direction;
   $('rp-sort').value = s.sort;
   $('rp-detailed').checked = Boolean(s.detailed);
 
-  const update = (patch) => go('reports', { ...s, ...patch }, { replace: true });
+  const update = (patch, { syncFromInput = false } = {}) => {
+    clearTimeout(reportTypeTimer);
+    const next = { ...s, ...readReportTextInputs(), ...patch };
+    if (syncFromInput) reportSyncingFromInput = true;
+    go('reports', next, { replace: true });
+  };
   $('rp-range').onchange = (e) => {
     const range = e.target.value;
     update(range === 'custom' ? { range } : { range, from: '', to: '' });
   };
-  $('rp-from').onchange = (e) => update({ range: 'custom', from: e.target.value });
-  $('rp-to').onchange = (e) => update({ range: 'custom', to: e.target.value });
+  $('rp-from').onchange = (e) => update({ range: 'custom', from: e.target.value }, { syncFromInput: true });
+  $('rp-to').onchange = (e) => update({ range: 'custom', to: e.target.value }, { syncFromInput: true });
   $('rp-scope').onchange = (e) => update({ scope: e.target.value });
   $('rp-type').onchange = (e) => update({ type: e.target.value });
   $('rp-category').onchange = (e) => update({ category: e.target.value });
   $('rp-direction').onchange = (e) => update({ direction: e.target.value });
   $('rp-sort').onchange = (e) => update({ sort: e.target.value });
   $('rp-detailed').onchange = (e) => update({ detailed: e.target.checked ? '1' : '' });
-  let timer;
-  const typed = (key) => (e) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => update({ [key]: e.target.value.trim() }), 450);
+  const scheduleTyped = () => {
+    clearTimeout(reportTypeTimer);
+    reportTypeTimer = setTimeout(() => update({}, { syncFromInput: true }), 450);
   };
-  $('rp-text').oninput = typed('text');
-  $('rp-min').oninput = typed('min');
-  $('rp-max').oninput = typed('max');
-  $('rp-reset').onclick = () => go('reports', {}, { replace: true });
+  $('rp-text').oninput = scheduleTyped;
+  $('rp-min').oninput = scheduleTyped;
+  $('rp-max').oninput = scheduleTyped;
+  $('rp-reset').onclick = () => {
+    clearTimeout(reportTypeTimer);
+    go('reports', {}, { replace: true });
+  };
 }
 
 async function renderReports(params) {
+  const seq = ++reportRenderSeq;
   const s = reportState(params);
   setupReportControls(s);
   reportOffset = 0;
   const r = await api(`/api/report?${reportQuery(s, { limit: 100 })}`);
+  if (seq !== reportRenderSeq) return;
   $('rp-csv').href = `/api/report.csv?${reportQuery(s)}`;
   const sum = r.summary;
   const typeName = meta.report_types[s.type] || 'Transactions';
