@@ -492,7 +492,7 @@ be split into two pull requests if each half passes on its own.
 
 | Id | Action |
 | --- | --- |
-| M-1 | Set the repository's homepage to the live demo address (repository settings; the first checkbox of workstream 1). |
+| M-1 | Set the repository's homepage to the live demo address (repository settings; the first checkbox of workstream 1). **Done on 2026-12-04.** |
 | M-2 | Hold the Plaid Sandbox keys, and later Trial Production keys, and run the live checks in [acceptance.md](acceptance.md) with them on a test machine: typed into the wizard for the hand scripts (which start with no keys anywhere), and in `.env` only where a script says so and for `npm run plaid:linkcheck`. Never in a chat, an issue or a pull request. |
 | M-3 | Run the usability test with one person who has never used GitHub; record how long it took and where they stopped. |
 | M-4 | Decide the version number for each release (see the suggested points in [README.md](README.md#releases)). |

@@ -132,7 +132,7 @@ users a lifetime Plaid connection today: PR-00.
 
 | Checkbox | Where |
 | --- | --- |
-| Set the repository homepage to the live demo | M-1 |
+| Set the repository homepage to the live demo | M-1 (done 2026-12-04) |
 | Reorder the README around three plain-language choices | PR-01 |
 | No-Git download path | PR-01 |
 | Separate Windows and macOS first-run instructions with screenshots | PR-02 and PR-03 (the steps in words), PR-15 (pictures) |
