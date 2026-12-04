@@ -32,7 +32,7 @@ const DAYS_OF_HISTORY = 730;
  * small interface, so tests can swap in a fake and another provider could be
  * added later without touching the sync code.
  */
-export function createPlaidClient({ enabled = true, clientId, secret, env, redirectUri, countryCodes = ['US'], language = 'en' }) {
+export function createPlaidClient({ enabled = true, clientId, secret, env, redirectUri, countryCodes = ['US'], language = 'en', adapter }) {
   if (!enabled) return createDisabledPlaidClient(env);
 
   const api = new PlaidApi(
@@ -43,6 +43,7 @@ export function createPlaidClient({ enabled = true, clientId, secret, env, redir
           'PLAID-CLIENT-ID': clientId,
           'PLAID-SECRET': secret,
         },
+        ...(adapter ? { adapter } : {}),
       },
     })
   );

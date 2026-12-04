@@ -215,6 +215,7 @@ working until you run `npm run mcp:revoke -- --all`.
 | What you see | What to do |
 | --- | --- |
 | `Host not allowed` | You opened the app by a name it does not expect. Set `WEB_PUBLIC_URL` to your https address, or add the name or address to `ALLOWED_HOSTS`, and restart. |
+| `Cross-site request blocked` | Your reverse proxy or tunnel sent a different `Host` than the address in your browser. Set `WEB_PUBLIC_URL` to your https address (or add the public hostname to `ALLOWED_HOSTS`) and restart. |
 | `HOST=... needs a password` at startup | Run `./setup.sh`, or set `APP_PASSWORD` in `.env`. |
 | `address already in use` | Something else uses the port, or the app is already running. Set `PORT=3002` in `.env`, or stop the other copy. |
 | "Too many wrong tries" | Wait 15 minutes. |

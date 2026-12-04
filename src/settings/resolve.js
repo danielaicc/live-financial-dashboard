@@ -9,7 +9,7 @@
 import path from 'node:path';
 
 const VALID_ENVS = ['sandbox', 'production'];
-const VALID_MODES = ['real', 'sandbox', 'demo'];
+const VALID_MODES = ['real', 'sandbox'];
 const VALID_LINK_MODES = ['auto', 'hosted', 'embedded'];
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const list = (value) => String(value).split(',').map((x) => x.trim()).filter(Boolean);
@@ -55,14 +55,14 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
     if (!Number.isInteger(connectionLimit) || connectionLimit < 0) {
       throw new Error('PLAID_CONNECTION_LIMIT must be a whole number (0 means no limit).');
     }
-    // With environment-managed keys, mode follows PLAID_ENV (demo still allowed, D4).
-    mode = s.mode === 'demo' ? 'demo' : plaidEnv === 'sandbox' ? 'sandbox' : 'real';
+    // With environment-managed keys, mode follows PLAID_ENV (D4).
+    mode = plaidEnv === 'sandbox' ? 'sandbox' : 'real';
   } else {
     // D2: without both keys in the environment, PLAID_ENV and
     // PLAID_CONNECTION_LIMIT are BOTH ignored; mode and plan decide.
     const rawMode = typeof s.mode === 'string' ? s.mode.trim().toLowerCase() : 'real';
     if (!VALID_MODES.includes(rawMode)) {
-      throw new Error(`Invalid mode in settings.json: "${s.mode}".`);
+      throw new Error(`Invalid mode in settings.json: "${s.mode}" (expected "real" or "sandbox").`);
     }
     // With DATABASE_PATH set there is only one database file, so in-app sandbox mode is not used (D4).
     mode = env.DATABASE_PATH && rawMode === 'sandbox' ? 'real' : rawMode;
@@ -72,10 +72,6 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
       plaidEnv = 'sandbox';
       secret = (s.plaid?.secrets?.sandbox || '').trim();
       plaidEnabled = Boolean(clientId && secret);
-    } else if (mode === 'demo') {
-      plaidEnv = 'production';
-      secret = '';
-      plaidEnabled = false;
     } else {
       // real mode (default): Production is active only once a verified Production
       // secret is saved AND the user has completed "turn on real banks" (liveSince, D4).
@@ -102,7 +98,9 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
     ? envLinkMode
     : (s.plaid?.linkMode || 'auto').trim().toLowerCase();
   if (!VALID_LINK_MODES.includes(linkMode)) {
-    throw new Error(`PLAID_LINK_MODE must be "auto", "hosted" or "embedded" (got "${linkModeFromEnv ? env.PLAID_LINK_MODE : s.plaid?.linkMode}").`);
+    const label = linkModeFromEnv ? 'PLAID_LINK_MODE' : 'plaid.linkMode in settings.json';
+    const raw = linkModeFromEnv ? env.PLAID_LINK_MODE : s.plaid?.linkMode;
+    throw new Error(`${label} must be "auto", "hosted" or "embedded" (got "${raw}").`);
   }
 
   // --- Database path --------------------------------------------------------
@@ -130,7 +128,7 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
   const rawPublicUrl = publicUrlFromEnv
     ? envPublicUrl
     : (s.web?.publicUrl || '').trim().replace(/\/+$/, '');
-  const web = loadWebPublicConfig(env, rawPublicUrl, hasPassword);
+  const web = loadWebPublicConfig(env, rawPublicUrl, hasPassword, publicUrlFromEnv ? 'WEB_PUBLIC_URL' : 'web.publicUrl in settings.json');
 
   // Listening beyond this computer (Docker, a home network, a server): every
   // page needs the password, on the main port too.
@@ -234,21 +232,21 @@ function loadMcpConfig(env, ownerPassphrase, hasPassword) {
   };
 }
 
-function loadWebPublicConfig(env, publicUrl, hasPassword) {
+function loadWebPublicConfig(env, publicUrl, hasPassword, label = 'WEB_PUBLIC_URL') {
   const port = Number(env.WEB_PUBLIC_PORT || 3200);
   if (!publicUrl) return { enabled: false, port };
   let url;
   try {
     url = new URL(publicUrl);
   } catch {
-    throw new Error(`WEB_PUBLIC_URL is not a valid address (got "${publicUrl}").`);
+    throw new Error(`${label} is not a valid address (got "${publicUrl}").`);
   }
-  if (url.protocol !== 'https:') throw new Error('WEB_PUBLIC_URL must start with https://');
+  if (url.protocol !== 'https:') throw new Error(`${label} must start with https://`);
   if (url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('WEB_PUBLIC_URL must be just the address, like https://finance.example.com (no path).');
+    throw new Error(`${label} must be just the address, like https://finance.example.com (no path).`);
   }
   if (!hasPassword) {
-    throw new Error('WEB_PUBLIC_URL needs a password first. Run ./setup.sh, or set APP_PASSWORD in .env.');
+    throw new Error(`${label} needs a password first. Run ./setup.sh, or set APP_PASSWORD in .env.`);
   }
   return { enabled: true, publicUrl, port };
 }

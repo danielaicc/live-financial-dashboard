@@ -13,6 +13,10 @@ import path from 'node:path';
 
 export const SETTINGS_VERSION = 1;
 export const SETTINGS_FILENAME = 'settings.json';
+const VALID_MODES = new Set(['real', 'sandbox']);
+const VALID_LINK_MODES = new Set(['auto', 'hosted', 'embedded']);
+const VALID_PLANS = new Set(['trial', 'paid']);
+const PRODUCT_STATES = new Set(['ok', 'missing', 'unknown']);
 
 export class SettingsFileError extends Error {
   constructor(message) {
@@ -20,6 +24,13 @@ export class SettingsFileError extends Error {
     this.name = 'SettingsFileError';
     this.code = 'SETTINGS_FILE_CORRUPT';
   }
+}
+
+function damagedError(filePath, detail) {
+  const reason = detail ? ` (${detail})` : '';
+  return new SettingsFileError(
+    `Your settings file (${filePath}) is damaged and could not be read${reason}. Move it out of the data folder and start again; the dashboard will ask for your Plaid keys and password again.`
+  );
 }
 
 /** First 12 hex characters of SHA-256(clientId), used to key per-account counters (D1, D7). */
@@ -55,37 +66,65 @@ export function defaultSettings() {
 }
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const PRODUCT_STATES = new Set(['ok', 'missing', 'unknown']);
-const productState = (v) => (PRODUCT_STATES.has(v) ? v : 'unknown');
+const isAbsent = (v) => v === undefined || v === null;
+
+function expectObjectOrAbsent(val, field, filePath) {
+  if (isAbsent(val)) return {};
+  if (!isPlainObject(val)) throw damagedError(filePath, `${field} must be an object`);
+  return val;
+}
+
+function expectStringOrAbsent(val, field, filePath) {
+  if (isAbsent(val)) return null;
+  if (typeof val !== 'string') throw damagedError(filePath, `${field} must be text`);
+  const trimmed = val.trim();
+  return trimmed || null;
+}
+
+function expectEnumOrDefault(val, allowed, fallback, field, filePath) {
+  if (isAbsent(val)) return fallback;
+  if (typeof val !== 'string' || !allowed.has(val)) {
+    throw damagedError(filePath, `${field} has an unexpected value`);
+  }
+  return val;
+}
 
 function normalizeSettings(raw, filePath) {
   if (!isPlainObject(raw)) {
-    throw new SettingsFileError(
-      `Your settings file (${filePath}) is damaged because it does not contain a valid settings object. Restore it from a backup or move it aside so the dashboard can start fresh.`
-    );
+    throw damagedError(filePath, 'expected a JSON object');
   }
   if (raw.version !== SETTINGS_VERSION) {
     throw new SettingsFileError(
-      `Your settings file (${filePath}) has an unsupported version (${String(raw.version)}). Update the dashboard or restore an earlier copy of the file.`
+      `Your settings file (${filePath}) has an unsupported version (${String(raw.version)}). Update the dashboard, or move the file out of the data folder and start again.`
     );
   }
 
-  const base = defaultSettings();
-  const p = isPlainObject(raw.plaid) ? raw.plaid : {};
-  const secrets = isPlainObject(p.secrets) ? p.secrets : {};
-  const verifiedAt = isPlainObject(p.verifiedAt) ? p.verifiedAt : {};
-  const products = isPlainObject(p.products) ? p.products : {};
-  const sbProducts = isPlainObject(products.sandbox) ? products.sandbox : {};
-  const prProducts = isPlainObject(products.production) ? products.production : {};
-  const web = isPlainObject(raw.web) ? raw.web : {};
-  const counters = isPlainObject(raw.counters) ? raw.counters : {};
-  const prodConns = isPlainObject(counters.productionConnections) ? counters.productionConnections : {};
-  const onboarding = isPlainObject(raw.onboarding) ? raw.onboarding : {};
+  const mode = expectEnumOrDefault(raw.mode, VALID_MODES, 'real', 'mode', filePath);
+
+  const p = expectObjectOrAbsent(raw.plaid, 'plaid', filePath);
+  const secrets = expectObjectOrAbsent(p.secrets, 'plaid.secrets', filePath);
+  const verifiedAt = expectObjectOrAbsent(p.verifiedAt, 'plaid.verifiedAt', filePath);
+  const products = expectObjectOrAbsent(p.products, 'plaid.products', filePath);
+  const sbProducts = expectObjectOrAbsent(products.sandbox, 'plaid.products.sandbox', filePath);
+  const prProducts = expectObjectOrAbsent(products.production, 'plaid.products.production', filePath);
+
+  const plan = expectEnumOrDefault(p.plan, VALID_PLANS, null, 'plaid.plan', filePath);
+  const linkMode = expectEnumOrDefault(p.linkMode, VALID_LINK_MODES, 'auto', 'plaid.linkMode', filePath);
 
   let password = null;
-  if (isPlainObject(raw.password) && typeof raw.password.hash === 'string' && raw.password.hash) {
+  if (!isAbsent(raw.password)) {
+    if (!isPlainObject(raw.password)) throw damagedError(filePath, 'password must be an object');
+    if (typeof raw.password.hash !== 'string' || !raw.password.hash) {
+      throw damagedError(filePath, 'password record is missing its hash');
+    }
+    if (typeof raw.password.salt !== 'string' || !raw.password.salt) {
+      throw damagedError(filePath, 'password record is missing its salt');
+    }
+    if (!isAbsent(raw.password.changedAt) && typeof raw.password.changedAt !== 'number' && typeof raw.password.changedAt !== 'string') {
+      throw damagedError(filePath, 'password.changedAt has an invalid type');
+    }
     password = {
-      algo: raw.password.algo || 'scrypt',
+      algo: isAbsent(raw.password.algo) ? 'scrypt' : String(raw.password.algo),
       N: raw.password.N,
       r: raw.password.r,
       p: raw.password.p,
@@ -95,48 +134,56 @@ function normalizeSettings(raw, filePath) {
     };
   }
 
+  const web = expectObjectOrAbsent(raw.web, 'web', filePath);
+  const counters = expectObjectOrAbsent(raw.counters, 'counters', filePath);
+  const prodConns = expectObjectOrAbsent(counters.productionConnections, 'counters.productionConnections', filePath);
   const normalizedCounters = {};
   for (const [fp, count] of Object.entries(prodConns)) {
-    if (Number.isInteger(count) && count >= 0) normalizedCounters[fp] = count;
+    if (!Number.isInteger(count) || count < 0) {
+      throw damagedError(filePath, `counters.productionConnections.${fp} must be a whole number`);
+    }
+    normalizedCounters[fp] = count;
   }
+
+  const onboarding = expectObjectOrAbsent(raw.onboarding, 'onboarding', filePath);
 
   return {
     version: SETTINGS_VERSION,
-    mode: typeof raw.mode === 'string' ? raw.mode : base.mode,
+    mode,
     plaid: {
-      clientId: typeof p.clientId === 'string' && p.clientId.trim() ? p.clientId.trim() : null,
+      clientId: expectStringOrAbsent(p.clientId, 'plaid.clientId', filePath),
       secrets: {
-        sandbox: typeof secrets.sandbox === 'string' && secrets.sandbox.trim() ? secrets.sandbox.trim() : null,
-        production: typeof secrets.production === 'string' && secrets.production.trim() ? secrets.production.trim() : null,
+        sandbox: expectStringOrAbsent(secrets.sandbox, 'plaid.secrets.sandbox', filePath),
+        production: expectStringOrAbsent(secrets.production, 'plaid.secrets.production', filePath),
       },
       verifiedAt: {
-        sandbox: typeof verifiedAt.sandbox === 'string' ? verifiedAt.sandbox : null,
-        production: typeof verifiedAt.production === 'string' ? verifiedAt.production : null,
+        sandbox: expectStringOrAbsent(verifiedAt.sandbox, 'plaid.verifiedAt.sandbox', filePath),
+        production: expectStringOrAbsent(verifiedAt.production, 'plaid.verifiedAt.production', filePath),
       },
       products: {
         sandbox: {
-          transactions: productState(sbProducts.transactions),
-          liabilities: productState(sbProducts.liabilities),
+          transactions: expectEnumOrDefault(sbProducts.transactions, PRODUCT_STATES, 'unknown', 'plaid.products.sandbox.transactions', filePath),
+          liabilities: expectEnumOrDefault(sbProducts.liabilities, PRODUCT_STATES, 'unknown', 'plaid.products.sandbox.liabilities', filePath),
         },
         production: {
-          transactions: productState(prProducts.transactions),
-          liabilities: productState(prProducts.liabilities),
+          transactions: expectEnumOrDefault(prProducts.transactions, PRODUCT_STATES, 'unknown', 'plaid.products.production.transactions', filePath),
+          liabilities: expectEnumOrDefault(prProducts.liabilities, PRODUCT_STATES, 'unknown', 'plaid.products.production.liabilities', filePath),
         },
       },
-      plan: p.plan === 'trial' || p.plan === 'paid' ? p.plan : null,
-      liveSince: typeof p.liveSince === 'string' ? p.liveSince : null,
-      linkMode: typeof p.linkMode === 'string' ? p.linkMode : base.plaid.linkMode,
-      redirectUri: typeof p.redirectUri === 'string' && p.redirectUri.trim() ? p.redirectUri.trim() : null,
+      plan,
+      liveSince: expectStringOrAbsent(p.liveSince, 'plaid.liveSince', filePath),
+      linkMode,
+      redirectUri: expectStringOrAbsent(p.redirectUri, 'plaid.redirectUri', filePath),
     },
     password,
     web: {
-      publicUrl: typeof web.publicUrl === 'string' && web.publicUrl.trim() ? web.publicUrl.trim() : null,
+      publicUrl: expectStringOrAbsent(web.publicUrl, 'web.publicUrl', filePath),
     },
     counters: {
       productionConnections: normalizedCounters,
     },
     onboarding: {
-      completedAt: typeof onboarding.completedAt === 'string' ? onboarding.completedAt : null,
+      completedAt: expectStringOrAbsent(onboarding.completedAt, 'onboarding.completedAt', filePath),
     },
   };
 }
@@ -149,6 +196,7 @@ function normalizeSettings(raw, filePath) {
 export function buildPublicView(settings) {
   const s = settings ?? defaultSettings();
   const clientId = s.plaid?.clientId || null;
+  const prodState = (v) => (PRODUCT_STATES.has(v) ? v : 'unknown');
   return {
     version: s.version ?? SETTINGS_VERSION,
     mode: s.mode ?? 'real',
@@ -167,15 +215,15 @@ export function buildPublicView(settings) {
       },
       products: {
         sandbox: {
-          transactions: productState(s.plaid?.products?.sandbox?.transactions),
-          liabilities: productState(s.plaid?.products?.sandbox?.liabilities),
+          transactions: prodState(s.plaid?.products?.sandbox?.transactions),
+          liabilities: prodState(s.plaid?.products?.sandbox?.liabilities),
         },
         production: {
-          transactions: productState(s.plaid?.products?.production?.transactions),
-          liabilities: productState(s.plaid?.products?.production?.liabilities),
+          transactions: prodState(s.plaid?.products?.production?.transactions),
+          liabilities: prodState(s.plaid?.products?.production?.liabilities),
         },
       },
-      plan: s.plaid?.plan === 'trial' || s.plaid?.plan === 'paid' ? s.plaid.plan : null,
+      plan: VALID_PLANS.has(s.plaid?.plan) ? s.plaid.plan : null,
       liveSince: s.plaid?.liveSince ?? null,
       linkMode: s.plaid?.linkMode ?? 'auto',
       redirectUri: s.plaid?.redirectUri ?? null,
@@ -193,6 +241,19 @@ export function buildPublicView(settings) {
   };
 }
 
+/** Removes any stale temporary settings files left behind by an earlier crash. */
+function cleanupStaleTempFiles(dir) {
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if (name.startsWith(`.${SETTINGS_FILENAME}.`) && name.endsWith('.tmp')) {
+        fs.rmSync(path.join(dir, name), { force: true });
+      }
+    }
+  } catch {
+    // Directory may not exist yet; nothing to clean up.
+  }
+}
+
 /**
  * Creates a settings store backed by `<dataDir>/settings.json`.
  * Reading when no file exists returns defaults without touching disk.
@@ -201,6 +262,7 @@ export function buildPublicView(settings) {
 export function createSettingsStore(dataDir) {
   const dir = path.resolve(dataDir);
   const filePath = path.join(dir, SETTINGS_FILENAME);
+  cleanupStaleTempFiles(dir);
 
   function read() {
     let text;
@@ -209,17 +271,18 @@ export function createSettingsStore(dataDir) {
     } catch (err) {
       if (err?.code === 'ENOENT') return defaultSettings();
       throw new SettingsFileError(
-        `Could not read your settings file (${filePath}). Check the folder permissions or restore it from a backup before starting the dashboard.`
+        `Could not read your settings file (${filePath}). Check the folder permissions, or move the file out of the data folder and start again.`
       );
     }
 
+    // Strip a leading UTF-8 BOM (e.g., files saved by Windows Notepad).
+    const cleanText = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+
     let parsed;
     try {
-      parsed = JSON.parse(text);
+      parsed = JSON.parse(cleanText);
     } catch {
-      throw new SettingsFileError(
-        `Your settings file (${filePath}) is damaged and could not be read. Restore it from a backup or move it aside so the dashboard can start fresh.`
-      );
+      throw damagedError(filePath);
     }
 
     return normalizeSettings(parsed, filePath);

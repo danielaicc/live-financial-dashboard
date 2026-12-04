@@ -141,19 +141,21 @@ export function createApp({
   });
 
   // Refuse cross-site state changes twice over (architecture D10).
+  const CROSS_SITE_ERROR =
+    'Cross-site request blocked. If you are using a reverse proxy or tunnel, set WEB_PUBLIC_URL or ALLOWED_HOSTS to your public address and restart.';
   app.use((req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
     const fetchSite = req.headers['sec-fetch-site'];
     if (typeof fetchSite === 'string' && fetchSite.trim()) {
       const site = fetchSite.trim().toLowerCase();
       if (site !== 'same-origin' && site !== 'none') {
-        return res.status(403).json({ error: 'Cross-site request blocked.' });
+        return res.status(403).json({ error: CROSS_SITE_ERROR });
       }
     }
     const origin = req.headers.origin;
     if (typeof origin === 'string' && origin.trim()) {
       if (!isAllowedOrigin(origin.trim(), req.headers.host || '', publicHostnames)) {
-        return res.status(403).json({ error: 'Cross-site request blocked.' });
+        return res.status(403).json({ error: CROSS_SITE_ERROR });
       }
     }
     next();
@@ -162,7 +164,7 @@ export function createApp({
   // Every change goes through a JSON POST. Browsers will not send those from
   // other websites without permission, which this app never grants.
   app.use((req, res, next) => {
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && !req.is('application/json')) {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !req.is('application/json')) {
       return res.status(415).json({ error: 'Expected a JSON request.' });
     }
     next();
@@ -452,18 +454,8 @@ export function createApp({
   });
 
   // Optional server-only route groups handed in by the runtime (architecture D12).
-  for (const group of routes) {
-    if (typeof group === 'function') {
-      group(app);
-      if (group.capability && CAPABILITY_NAMES.includes(group.capability)) {
-        capFlags[group.capability] = true;
-      }
-    } else if (group && typeof group.register === 'function') {
-      group.register(app);
-      if (group.name && CAPABILITY_NAMES.includes(group.name)) {
-        capFlags[group.name] = true;
-      }
-    }
+  for (const register of routes) {
+    register(app);
   }
 
   app.use(express.static(path.join(ROOT_DIR, 'public')));

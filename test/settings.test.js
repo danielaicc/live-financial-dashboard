@@ -8,7 +8,7 @@ import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { createWebLogin, requireRecentSignIn } from '../src/webAuth.js';
-import { PlaidApiError } from '../src/plaid/client.js';
+import { PlaidApiError, createPlaidClient } from '../src/plaid/client.js';
 import {
   SETTINGS_FILENAME,
   SettingsFileError,
@@ -18,7 +18,7 @@ import {
 } from '../src/settings/store.js';
 import { resolveConfig } from '../src/settings/resolve.js';
 import { createFakePlaid } from './fake-plaid.js';
-import { CANARIES, assertNoCanaries, captureLogs, exerciseEndpoints } from './canary.js';
+import { CANARIES, assertNoCanaries, captureLogs, runFullCanarySweep } from './canary.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_DIR = path.join(ROOT_DIR, 'src');
@@ -29,11 +29,17 @@ function mkTmpDir(prefix = 'pfd-settings-') {
 
 // --- D1 & D6: Settings store -------------------------------------------------
 
-test('settings store: read returns defaults without creating a file; update writes atomically with 0600', () => {
+test('settings store: read returns defaults without creating a file; update writes atomically with 0600, cleans stale temps, and accepts BOM', () => {
   const dir = mkTmpDir();
   const dataDir = path.join(dir, 'data');
   try {
+    // Plant a stale temp file from a simulated crash; store init clears it.
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const staleTmp = path.join(dataDir, '.settings.json.99999.abcdef123456.tmp');
+    fs.writeFileSync(staleTmp, '{"leaked":true}', { mode: 0o600 });
+
     const store = createSettingsStore(dataDir);
+    assert.equal(fs.existsSync(staleTmp), false, 'stale temp file must be cleaned up');
     assert.equal(fs.existsSync(store.path), false);
     const initial = store.read();
     assert.equal(initial.version, 1);
@@ -50,49 +56,90 @@ test('settings store: read returns defaults without creating a file; update writ
     assert.equal(saved.plaid.clientId, 'client-demo-1234');
     assert.equal(fs.existsSync(store.path), true);
 
+    const firstStat = fs.statSync(store.path);
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(dataDir).mode & 0o777, 0o700);
-      assert.equal(fs.statSync(store.path).mode & 0o777, 0o600);
+      assert.equal(firstStat.mode & 0o777, 0o600);
+    }
+
+    // Second update must atomically replace via rename (new inode on POSIX).
+    store.update((s) => {
+      s.plaid.plan = 'trial';
+    });
+    const secondStat = fs.statSync(store.path);
+    if (process.platform !== 'win32') {
+      assert.notEqual(secondStat.ino, firstStat.ino, 'atomic rename must replace the file with a new inode');
     }
 
     // No temp files left behind.
     assert.deepEqual(fs.readdirSync(dataDir), [SETTINGS_FILENAME]);
 
-    // Round-trip read.
+    // UTF-8 BOM (as written by Windows Notepad) is accepted cleanly.
+    const raw = fs.readFileSync(store.path, 'utf8');
+    fs.writeFileSync(store.path, `\uFEFF${raw}`, { mode: 0o600 });
     const reread = store.read();
     assert.equal(reread.plaid.secrets.sandbox, CANARIES.plaidSandboxSecret);
-    assert.equal(reread.plaid.products.sandbox.transactions, 'ok');
+    assert.equal(reread.plaid.plan, 'trial');
     assert.equal(clientFingerprint('client-demo-1234').length, 12);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('settings store: corrupt settings.json stops startup with a clear message and is left untouched', () => {
+test('settings store: corrupt, wrong-typed, or bad-enum settings stop startup, leave file untouched, and give D1 recovery action', () => {
   const dir = mkTmpDir();
   try {
     const store = createSettingsStore(dir);
-    const corruptText = '{ not valid json !!!';
-    fs.writeFileSync(store.path, corruptText, { mode: 0o600 });
 
-    assert.throws(
-      () => store.read(),
-      (err) => err instanceof SettingsFileError && /damaged/i.test(err.message)
-    );
-    assert.throws(
-      () => loadConfig({}, { loadDotenv: false, dataDir: dir }),
-      (err) => err instanceof SettingsFileError
-    );
-    assert.equal(fs.readFileSync(store.path, 'utf8'), corruptText, 'corrupt file must be left untouched');
+    const badPayloads = [
+      ['invalid JSON', '{ not valid json !!!'],
+      ['non-object JSON', '[]'],
+      ['unsupported version', JSON.stringify({ version: 99 })],
+      ['number secret', JSON.stringify({ version: 1, plaid: { secrets: { sandbox: 12345 } } })],
+      ['password without hash', JSON.stringify({ version: 1, password: { algo: 'scrypt', salt: 'abc' } })],
+      ['password without salt', JSON.stringify({ version: 1, password: { algo: 'scrypt', hash: 'abc' } })],
+      ['string counter', JSON.stringify({ version: 1, counters: { productionConnections: { abcdef123456: '3' } } })],
+      ['negative counter', JSON.stringify({ version: 1, counters: { productionConnections: { abcdef123456: -1 } } })],
+      ['invalid mode', JSON.stringify({ version: 1, mode: 'demo' })],
+      ['invalid linkMode', JSON.stringify({ version: 1, plaid: { linkMode: 'popup' } })],
+    ];
 
-    // Unsupported version is also refused and left untouched.
-    const futureText = JSON.stringify({ version: 99 });
-    fs.writeFileSync(store.path, futureText, { mode: 0o600 });
+    for (const [label, content] of badPayloads) {
+      fs.writeFileSync(store.path, content, { mode: 0o600 });
+      assert.throws(
+        () => store.read(),
+        (err) => {
+          assert.ok(err instanceof SettingsFileError, `${label}: expected SettingsFileError`);
+          assert.doesNotMatch(err.message, /backup/i, `${label}: must not tell user to restore from a backup`);
+          assert.match(err.message, /move/i, `${label}: must tell user to move the file out of the data folder`);
+          return true;
+        }
+      );
+      assert.throws(() => loadConfig({}, { loadDotenv: false, dataDir: dir }), SettingsFileError);
+      assert.equal(fs.readFileSync(store.path, 'utf8'), content, `${label}: file must be left untouched`);
+    }
+
+    // Valid file, then update() with bad enum is refused immediately before writing.
+    fs.rmSync(store.path, { force: true });
+    store.update((s) => {
+      s.mode = 'real';
+    });
     assert.throws(
-      () => store.read(),
-      (err) => err instanceof SettingsFileError && /unsupported version/i.test(err.message)
+      () =>
+        store.update((s) => {
+          s.mode = 'demo';
+        }),
+      SettingsFileError
     );
-    assert.equal(fs.readFileSync(store.path, 'utf8'), futureText);
+    assert.throws(
+      () =>
+        store.update((s) => {
+          s.plaid.linkMode = 'popup';
+        }),
+      SettingsFileError
+    );
+    assert.equal(store.read().mode, 'real');
+    assert.equal(store.read().plaid.linkMode, 'auto');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -180,7 +227,7 @@ test('resolveConfig D2 precedence: Plaid group (env wins when both keys set; PLA
   assert.equal(fromEnv.plaid.connectionLimit, 7);
   assert.equal(fromEnv.mode, 'sandbox');
 
-  // 2. No keys in env -> settings.json wins; PLAID_ENV and PLAID_CONNECTION_LIMIT are BOTH ignored!
+  // 2. No keys in env -> settings.json wins; PLAID_ENV and PLAID_CONNECTION_LIMIT are BOTH ignored.
   const fromAppPaid = resolveConfig(
     {
       PLAID_ENV: 'sandbox',
@@ -203,7 +250,7 @@ test('resolveConfig D2 precedence: Plaid group (env wins when both keys set; PLA
   assert.equal(ignoredInvalid.plaid.env, 'production');
   assert.equal(ignoredInvalid.plaid.connectionLimit, 10);
 
-  // 4. Real mode without liveSince keeps Plaid off even if Sandbox/Production secrets exist (D4).
+  // 4. Real mode without liveSince keeps Plaid off even if Production secret exists (D4).
   const notLiveYet = resolveConfig(
     {},
     {
@@ -223,6 +270,9 @@ test('resolveConfig D2 precedence: Plaid group (env wins when both keys set; PLA
   assert.equal(inSandbox.plaid.enabled, true);
   assert.equal(inSandbox.plaid.secret, CANARIES.plaidSandboxSecret);
   assert.match(inSandbox.databasePath, /finance-sandbox\.db$/);
+
+  // 6. demo mode is not accepted before PR-13.
+  assert.throws(() => resolveConfig({}, { ...appSettings, mode: 'demo' }), /Invalid mode/);
 });
 
 test('resolveConfig D2 precedence: password, publicUrl, redirectUri, and linkMode groups', () => {
@@ -268,8 +318,10 @@ test('resolveConfig D2 precedence: password, publicUrl, redirectUri, and linkMod
   assert.equal(fromEnv.sources.linkMode, 'environment');
   assert.equal(fromEnv.plaid.linkMode, 'embedded');
 
-  // Invalid PLAID_LINK_MODE is rejected.
+  // Invalid values report the right source name (env vs settings.json).
   assert.throws(() => resolveConfig({ PLAID_LINK_MODE: 'popup' }, s), /PLAID_LINK_MODE/);
+  assert.throws(() => resolveConfig({}, { ...s, plaid: { ...s.plaid, linkMode: 'popup' } }), /settings\.json/);
+  assert.throws(() => resolveConfig({}, { ...s, web: { publicUrl: 'http://plain.example.com' } }), /settings\.json/);
 });
 
 test('loadConfig wrapper reads settings.json from explicit dataDir and skips it when loadDotenv is false', () => {
@@ -280,12 +332,15 @@ test('loadConfig wrapper reads settings.json from explicit dataDir and skips it 
       s.plaid.linkMode = 'hosted';
     });
 
+    // Explicit dataDir reads settings.json from that folder.
     const withDir = loadConfig({}, { loadDotenv: false, dataDir: dir });
     assert.equal(withDir.plaid.linkMode, 'hosted');
     assert.equal(withDir.sources.linkMode, 'app');
 
-    const withoutDir = loadConfig({}, { loadDotenv: false });
-    assert.equal(withoutDir.plaid.linkMode, 'auto');
+    // Even when DATABASE_PATH points into the folder containing settings.json,
+    // passing loadDotenv: false without dataDir skips reading settings.json (D3).
+    const skipped = loadConfig({ DATABASE_PATH: path.join(dir, 'finance-production.db') }, { loadDotenv: false });
+    assert.equal(skipped.plaid.linkMode, 'auto');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -293,7 +348,7 @@ test('loadConfig wrapper reads settings.json from explicit dataDir and skips it 
 
 // --- D10: Same-origin check --------------------------------------------------
 
-test('D10 same-origin check refuses cross-origin POSTs and allows same-origin and configured public origins', async () => {
+test('D10 same-origin check refuses cross-origin POSTs, keeps OPTIONS as 415, and allows same-origin and configured public origins', async () => {
   const db = openDatabase(':memory:');
   const app = createApp({
     db,
@@ -321,14 +376,20 @@ test('D10 same-origin check refuses cross-origin POSTs and allows same-origin an
     // Configured non-loopback public origin (e.g. behind a reverse proxy): allowed.
     assert.equal((await post({ 'Sec-Fetch-Site': 'same-origin', Origin: 'https://finance.example.com' })).status, 200);
 
-    // Cross-site Sec-Fetch-Site: refused with 403.
-    assert.equal((await post({ 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+    // Cross-site Sec-Fetch-Site: refused with 403 and actionable hint.
+    const crossSite = await post({ 'Sec-Fetch-Site': 'cross-site' });
+    assert.equal(crossSite.status, 403);
+    assert.match((await crossSite.json()).error, /WEB_PUBLIC_URL|ALLOWED_HOSTS/);
     assert.equal((await post({ 'Sec-Fetch-Site': 'same-site' })).status, 403);
 
     // Mismatched Origin host or port: refused with 403.
     assert.equal((await post({ Origin: 'https://evil.example.com' })).status, 403);
     assert.equal((await post({ Origin: `http://127.0.0.1:${port + 1}` })).status, 403);
     assert.equal((await post({ Origin: 'null' })).status, 403);
+
+    // Existing JSON-only rule for OPTIONS is preserved (415, same as main).
+    const optRes = await fetch(`${base}/api/sync`, { method: 'OPTIONS' });
+    assert.equal(optRes.status, 415);
 
     // GET requests are not blocked by cross-site headers.
     const getRes = await fetch(`${base}/api/status`, { headers: { 'Sec-Fetch-Site': 'cross-site' } });
@@ -340,7 +401,7 @@ test('D10 same-origin check refuses cross-origin POSTs and allows same-origin an
 
 // --- D9: Step-up helper requireRecentSignIn ----------------------------------
 
-test('D9 requireRecentSignIn: remote session older than 15 minutes gets 403 REAUTH_REQUIRED, fresh remote and local pass', async () => {
+test('D9 requireRecentSignIn: exact 15:00 boundary passes, 15:01 gets 403 REAUTH_REQUIRED, local is exempt', async () => {
   const db = openDatabase(':memory:');
   let clockMs = Date.UTC(2026, 11, 4, 12, 0, 0);
   let publicPort;
@@ -381,7 +442,7 @@ test('D9 requireRecentSignIn: remote session older than 15 minutes gets 403 REAU
     assert.equal(localRes.status, 200);
     assert.deepEqual(await localRes.json(), { ok: true });
 
-    // 2. Remote sign-in creates a fresh session -> allowed within 15 minutes.
+    // 2. Remote sign-in creates a fresh session.
     const loginRes = await fetch(`${remoteBase}/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -390,29 +451,29 @@ test('D9 requireRecentSignIn: remote session older than 15 minutes gets 403 REAU
     assert.equal(loginRes.status, 200);
     const cookie = loginRes.headers.get('set-cookie').split(';')[0];
 
-    clockMs += 14 * 60 * 1000;
-    const freshRes = await fetch(`${remoteBase}/api/test-step-up`, {
+    // Exactly 15:00 (900 seconds): still allowed.
+    clockMs += 15 * 60 * 1000;
+    const atBoundary = await fetch(`${remoteBase}/api/test-step-up`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: '{}',
     });
-    assert.equal(freshRes.status, 200);
+    assert.equal(atBoundary.status, 200);
 
-    // 3. Past 15 minutes -> still signed in for normal routes, but 403 REAUTH_REQUIRED on step-up.
-    clockMs += 2 * 60 * 1000; // now 16 minutes since sign-in
+    // 15:01 (901 seconds): normal routes still signed in, step-up returns 403 REAUTH_REQUIRED.
+    clockMs += 1000;
     const statusStillOk = await fetch(`${remoteBase}/api/status`, { headers: { Cookie: cookie } });
     assert.equal(statusStillOk.status, 200);
 
-    const staleRes = await fetch(`${remoteBase}/api/test-step-up`, {
+    const pastBoundary = await fetch(`${remoteBase}/api/test-step-up`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: '{}',
     });
-    assert.equal(staleRes.status, 403);
-    const staleBody = await staleRes.json();
-    assert.equal(staleBody.code, 'REAUTH_REQUIRED');
+    assert.equal(pastBoundary.status, 403);
+    assert.equal((await pastBoundary.json()).code, 'REAUTH_REQUIRED');
 
-    // 4. Signing in again refreshes the session and allows the step-up route.
+    // Signing in again refreshes the session and allows the step-up route.
     const relogin = await fetch(`${remoteBase}/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -433,18 +494,43 @@ test('D9 requireRecentSignIn: remote session older than 15 minutes gets 403 REAU
 
 // --- D6 rule 7, rule 8 & D12 capabilities ------------------------------------
 
-test('D6 rule 8 & rule 7: malformed JSON returns generic 400 without logging body; PlaidApiError carries request_id', async () => {
+test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPlaidClient propagates request_id', async () => {
   const db = openDatabase(':memory:');
-  const plaid = createFakePlaid({ env: 'sandbox' });
-  plaid.errors.createLinkToken = [new PlaidApiError('INVALID_INPUT', 'bad input', 'INVALID_REQUEST', 'req-abc-123')];
+  // Drive request_id through the REAL createPlaidClient's error conversion.
+  const realClient = createPlaidClient({
+    enabled: true,
+    clientId: 'client-test',
+    secret: CANARIES.plaidSandboxSecret,
+    env: 'sandbox',
+    adapter: async (config) => {
+      const err = new Error(`Request failed with status code 400 (secret=${config.headers['PLAID-SECRET']})`);
+      err.config = config;
+      err.response = {
+        status: 400,
+        config,
+        data: {
+          error_code: 'INVALID_INPUT',
+          error_message: 'bad input',
+          error_type: 'INVALID_REQUEST',
+          request_id: 'req-real-456',
+        },
+      };
+      throw err;
+    },
+  });
 
-  const app = createApp({ db, plaid });
+  await assert.rejects(
+    () => realClient.createLinkToken(),
+    (err) => err instanceof PlaidApiError && err.code === 'INVALID_INPUT' && err.request_id === 'req-real-456'
+  );
+
+  const app = createApp({ db, plaid: realClient });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    // Malformed JSON carrying a canary secret must return generic 400 and not log the body.
+    // Malformed JSON carrying a canary secret must return generic 400 and log ONLY "SyntaxError".
     const { result: badRes, logs } = await captureLogs(() =>
       fetch(`${base}/api/sync`, {
         method: 'POST',
@@ -455,11 +541,9 @@ test('D6 rule 8 & rule 7: malformed JSON returns generic 400 without logging bod
     assert.equal(badRes.status, 400);
     const bodyText = await badRes.text();
     assert.deepEqual(JSON.parse(bodyText), { error: 'Invalid JSON request body.' });
-    assertNoCanaries(bodyText, { markers: [CANARIES.plaidProductionSecret], label: 'malformed JSON response' });
-    assertNoCanaries(logs.join('\n'), { markers: [CANARIES.plaidProductionSecret], label: 'malformed JSON logs' });
-    assert.ok(logs.some((l) => l.includes('SyntaxError')), 'logs error type only');
+    assert.deepEqual(logs, ['[error] SyntaxError'], 'must log ONLY the error type, never the message or body');
 
-    // PlaidApiError carries request_id.
+    // PlaidApiError via real client carries request_id and never leaks the secret.
     const errRes = await fetch(`${base}/api/link/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -468,7 +552,8 @@ test('D6 rule 8 & rule 7: malformed JSON returns generic 400 without logging bod
     assert.equal(errRes.status, 502);
     const errBody = await errRes.json();
     assert.equal(errBody.code, 'INVALID_INPUT');
-    assert.equal(errBody.request_id, 'req-abc-123');
+    assert.equal(errBody.request_id, 'req-real-456');
+    assertNoCanaries(errBody, { markers: [CANARIES.plaidSandboxSecret], label: 'PlaidApiError response' });
 
     // /api/status reports capabilities (all false by default).
     const st = await (await fetch(`${base}/api/status`)).json();
@@ -483,18 +568,16 @@ test('D6 rule 8 & rule 7: malformed JSON returns generic 400 without logging bod
     server.close();
   }
 
-  // Optional route groups passed to createApp are mounted and reflected in /api/status capabilities.
+  // Optional route groups (functions) + explicit capabilities option (D12).
   const appWithRoutes = createApp({
     db,
     plaid: createFakePlaid({ env: 'sandbox' }),
     routes: [
-      {
-        name: 'plaidSetup',
-        register(a) {
-          a.get('/api/test-optional', (req, res) => res.json({ mounted: true }));
-        },
+      (a) => {
+        a.get('/api/test-optional', (req, res) => res.json({ mounted: true }));
       },
     ],
+    capabilities: { plaidSetup: true },
   });
   const srv2 = await new Promise((resolve) => {
     const s = appWithRoutes.listen(0, '127.0.0.1', () => resolve(s));
@@ -523,32 +606,35 @@ function listJsFiles(dir) {
 }
 
 const IMPORT_RE =
-  /(?:\b(?:import|export)\s+[^'"]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|\brequire\s*\(\s*['"]([^'"]+)['"]\s*\))/g;
+  /(?:\b(?:import|export)\s+[^'"`]*?\bfrom\s*['"`]([^'"`]+)['"`]|\bimport\s*\(\s*['"`]([^'"`]+)['"`]\s*\)|\brequire\s*\(\s*['"`]([^'"`]+)['"`]\s*\))/g;
 
 /**
  * Scans every JS file under `srcDir` and returns any unauthorized file that
- * imports `settings/store.js` or directly reads `settings.json`.
+ * imports ANY file under `src/settings/` (preventing re-export bypasses,
+ * dynamic imports, or back-quoted paths) or directly references `settings.json`.
  * Allowed files (architecture D6 rule 1): `src/runtime.js`, `src/config.js`,
  * and anything inside `src/settings/`.
  */
-function findSettingsStoreViolations(srcDir) {
-  const storePath = path.resolve(srcDir, 'settings', 'store.js');
+function findSettingsBoundaryViolations(srcDir) {
   const allowed = new Set([
     path.resolve(srcDir, 'runtime.js'),
     path.resolve(srcDir, 'config.js'),
   ]);
-  const settingsDir = path.resolve(srcDir, 'settings') + path.sep;
+  const settingsDir = path.resolve(srcDir, 'settings');
+  const settingsPrefix = settingsDir + path.sep;
   const violations = [];
 
   for (const file of listJsFiles(srcDir)) {
     const abs = path.resolve(file);
-    if (allowed.has(abs) || abs.startsWith(settingsDir)) continue;
+    if (allowed.has(abs) || abs.startsWith(settingsPrefix)) continue;
     const text = fs.readFileSync(abs, 'utf8');
     for (const match of text.matchAll(IMPORT_RE)) {
       const spec = match[1] || match[2] || match[3];
       if (!spec || !spec.startsWith('.')) continue;
-      const target = path.resolve(path.dirname(abs), spec);
-      if (target === storePath || `${target}.js` === storePath) {
+      // Strip template interpolations after the prefix so `../settings/${x}` still resolves inside settings/.
+      const cleaned = spec.replace(/\$\{[^}]*\}/g, 'x');
+      const target = path.resolve(path.dirname(abs), cleaned);
+      if (target === settingsDir || target.startsWith(settingsPrefix)) {
         violations.push({ file: path.relative(srcDir, abs), specifier: spec });
       }
     }
@@ -559,57 +645,137 @@ function findSettingsStoreViolations(srcDir) {
   return violations;
 }
 
-test('D6 import boundary (Invariant I3): only runtime.js, config.js, and src/settings/ may import the settings store', () => {
-  assert.deepEqual(findSettingsStoreViolations(SRC_DIR), []);
+test('D6 import boundary (Invariant I3): no module outside runtime.js, config.js, and src/settings/ may import anything under src/settings/', () => {
+  assert.deepEqual(findSettingsBoundaryViolations(SRC_DIR), []);
 
-  // Prove the check fails if another module imports the store.
+  // Prove the check catches: direct store import, re-export inside src/settings/, and back-quoted import().
   const tmpSrc = mkTmpDir('pfd-boundary-');
   try {
     fs.mkdirSync(path.join(tmpSrc, 'settings'), { recursive: true });
     fs.mkdirSync(path.join(tmpSrc, 'services'), { recursive: true });
     fs.writeFileSync(path.join(tmpSrc, 'settings', 'store.js'), 'export const x = 1;\n');
+    fs.writeFileSync(path.join(tmpSrc, 'settings', 'reexport.js'), "export { x } from './store.js';\n");
     fs.writeFileSync(path.join(tmpSrc, 'config.js'), "import { x } from './settings/store.js';\nexport default x;\n");
-    fs.writeFileSync(path.join(tmpSrc, 'services', 'rogue.js'), "import { x } from '../settings/store.js';\nexport default x;\n");
+    fs.writeFileSync(path.join(tmpSrc, 'services', 'direct.js'), "import { x } from '../settings/store.js';\nexport default x;\n");
+    fs.writeFileSync(path.join(tmpSrc, 'services', 'via-reexport.js'), "import { x } from '../settings/reexport.js';\nexport default x;\n");
+    fs.writeFileSync(path.join(tmpSrc, 'services', 'backtick.js'), 'export const load = () => import(`../settings/store.js`);\n');
 
-    const violations = findSettingsStoreViolations(tmpSrc);
-    assert.equal(violations.length, 1);
-    assert.equal(violations[0].file, path.join('services', 'rogue.js'));
+    const violations = findSettingsBoundaryViolations(tmpSrc);
+    const files = violations.map((v) => v.file).sort();
+    assert.deepEqual(files, [
+      path.join('services', 'backtick.js'),
+      path.join('services', 'direct.js'),
+      path.join('services', 'via-reexport.js'),
+    ]);
   } finally {
     fs.rmSync(tmpSrc, { recursive: true, force: true });
   }
 });
 
-// --- D6 / Invariant I1: Canary test over current endpoints -------------------
+// --- D6 / Invariant I1: Full canary sweep over every registered route --------
 
-test('D6 canary test (Invariant I1): planted secrets never appear in any response, header, or log line', async () => {
-  const db = openDatabase(':memory:');
-  db.prepare(
-    `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
-     VALUES ('plaid', 'sandbox', 'item-canary', ?, 'Canary Bank')`
-  ).run(CANARIES.accessToken);
-
-  const webLogin = createWebLogin({ db, password: CANARIES.appPassword, always: false });
-  const app = createApp({ db, plaid: createFakePlaid({ env: 'sandbox' }), webLogin });
-  const server = await new Promise((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
-  const base = `http://127.0.0.1:${server.address().port}`;
+test('D6 canary test (Invariant I1): every registered route exercised signed out, signed in, and failing with real Plaid client and planted settings.json', async () => {
+  const dir = mkTmpDir('pfd-canary-');
   try {
-    await exerciseEndpoints(
-      base,
-      [
-        { method: 'GET', path: '/api/status' },
-        { method: 'GET', path: '/api/accounts' },
-        { method: 'GET', path: '/api/overview' },
-        { method: 'GET', path: '/api/meta' },
-        { method: 'GET', path: '/api/session' },
-        { method: 'POST', path: '/api/sync', body: {} },
-        { method: 'POST', path: '/api/sync', rawBody: `{"bad":"${CANARIES.plaidSandboxSecret}"` },
-        { method: 'POST', path: '/login', body: { password: CANARIES.appPassword } },
-      ],
-      { markers: Object.values(CANARIES) }
-    );
+    // Plant real settings.json with both Plaid secrets and password hash/salt.
+    const store = createSettingsStore(dir);
+    store.update((s) => {
+      s.mode = 'real';
+      s.plaid.clientId = 'client-canary-9999';
+      s.plaid.secrets.sandbox = CANARIES.plaidSandboxSecret;
+      s.plaid.secrets.production = CANARIES.plaidProductionSecret;
+      s.plaid.verifiedAt.production = '2026-12-04T18:00:00Z';
+      s.plaid.liveSince = '2026-12-04T18:05:00Z';
+      s.password = {
+        algo: 'scrypt',
+        N: 32768,
+        r: 8,
+        p: 1,
+        salt: CANARIES.passwordSalt,
+        hash: CANARIES.passwordHash,
+        changedAt: 1796400000,
+      };
+    });
+
+    // Build config and app the way src/server.js builds it, using APP_PASSWORD for sign-in
+    // while keeping both Plaid secrets from settings.json and planting access tokens in SQLite.
+    const config = loadConfig({ APP_PASSWORD: CANARIES.appPassword }, { loadDotenv: false, dataDir: dir });
+    assert.equal(config.plaid.enabled, true);
+    assert.equal(config.plaid.secret, CANARIES.plaidProductionSecret);
+
+    const db = openDatabase(config.databasePath);
+    const connId = db
+      .prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
+         VALUES ('plaid', 'production', 'item-canary', ?, 'Canary Bank')`
+      )
+      .run(CANARIES.accessToken).lastInsertRowid;
+
+    // Real createPlaidClient with only the network adapter replaced by one that rejects
+    // with a raw axios/SDK-style error carrying PLAID-SECRET in its headers.
+    const plaid = createPlaidClient({
+      ...config.plaid,
+      adapter: async (reqConfig) => {
+        const rawErr = new Error(
+          `Network error while sending secret=${reqConfig.headers['PLAID-SECRET']}`
+        );
+        rawErr.config = reqConfig;
+        rawErr.response = {
+          status: 500,
+          config: reqConfig,
+          data: {
+            error_code: 'INTERNAL_SERVER_ERROR',
+            error_message: 'Plaid failed',
+            error_type: 'API_ERROR',
+            request_id: 'req-canary-1',
+          },
+        };
+        throw rawErr;
+      },
+    });
+
+    const webLogin = createWebLogin({ db, password: config.web.password, always: true });
+    const app = createApp({ db, plaid, webLogin, connectionLimit: config.plaid.connectionLimit, allowedHosts: config.allowedHosts });
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      const loginRes = await fetch(`${base}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: CANARIES.appPassword }),
+      });
+      assert.equal(loginRes.status, 200);
+      const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+      const { routeCount } = await runFullCanarySweep({
+        app,
+        base,
+        cookie,
+        markers: [
+          CANARIES.plaidSandboxSecret,
+          CANARIES.plaidProductionSecret,
+          CANARIES.appPassword,
+          CANARIES.passwordHash,
+          CANARIES.passwordSalt,
+          CANARIES.accessToken,
+        ],
+        routeCases: {
+          'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
+          'POST /api/link/exchange': { body: { publicToken: CANARIES.publicToken } },
+          'POST /api/link/repaired': { body: { connectionId: Number(connId) } },
+          'GET /api/ui-settings/:key': { params: { key: 'overview-layout' } },
+          'POST /api/ui-settings/:key': { params: { key: 'overview-layout' }, body: { value: { a: 1 } } },
+        },
+      });
+      assert.ok(routeCount >= 30, `expected all web routes to be discovered and tested (got ${routeCount})`);
+    } finally {
+      server.close();
+      db.close();
+    }
   } finally {
-    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

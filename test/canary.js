@@ -49,31 +49,141 @@ export function assertNoCanaries(value, { markers = Object.values(CANARIES), lab
 }
 
 /**
- * Exercises a list of HTTP requests against `base` while capturing logs, and
- * asserts no canary marker appears in any response body, header or log line.
+ * Extracts every registered `{ method, path }` from an Express 5 app's router stack
+ * so the canary test automatically covers every route and fails if one is missed (D6).
  */
-export async function exerciseEndpoints(base, requests, { markers = Object.values(CANARIES), headers = {} } = {}) {
-  const responses = [];
+export function listRegisteredRoutes(app) {
+  const stack = app.router?.stack || app._router?.stack || [];
+  const out = [];
+  for (const layer of stack) {
+    if (!layer.route) continue;
+    for (const [method, enabled] of Object.entries(layer.route.methods)) {
+      if (enabled) out.push({ method: method.toUpperCase(), path: layer.route.path });
+    }
+  }
+  return out;
+}
+
+/** Replaces `:param` segments in an Express path pattern with concrete values. */
+export function materializePath(pattern, params = {}) {
+  return pattern.replace(/:([A-Za-z0-9_]+)/g, (_, name) => encodeURIComponent(String(params[name] ?? '999999')));
+}
+
+/**
+ * Exercises every registered route on `app` against `base` in three modes:
+ *   1. signed out (when `cookie` is provided)
+ *   2. signed in
+ *   3. with a failing body / invalid query or param
+ * Fails if any registered route is not covered, or if any canary appears in
+ * any response body, response header, or captured log line.
+ */
+export async function runFullCanarySweep({
+  app,
+  base,
+  cookie,
+  markers = Object.values(CANARIES),
+  routeCases = {},
+  skipSignedOut = new Set(['GET /api/session', 'POST /login', 'POST /logout']),
+}) {
+  const registered = listRegisteredRoutes(app);
+  assert.ok(registered.length > 0, 'expected at least one registered route on app');
+  const called = new Set();
+
+  const send = async (method, urlPath, { headers = {}, body, rawBody, label }) => {
+    const reqHeaders = { ...headers };
+    const init = { method, headers: reqHeaders, redirect: 'manual' };
+    if (rawBody !== undefined) {
+      if (!reqHeaders['Content-Type']) reqHeaders['Content-Type'] = 'application/json';
+      init.body = rawBody;
+    } else if (body !== undefined) {
+      if (!reqHeaders['Content-Type']) reqHeaders['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    const res = await fetch(base + urlPath, init);
+    const bodyText = await res.text();
+    const headerPairs = [...res.headers.entries()].map(([k, v]) => `${k}: ${v}`).join('\n');
+    assertNoCanaries(bodyText, { markers, label: `${label} response body` });
+    assertNoCanaries(headerPairs, { markers, label: `${label} response headers` });
+    return { status: res.status, bodyText, headers: res.headers };
+  };
+
   const { logs } = await captureLogs(async () => {
-    for (const req of requests) {
-      const method = req.method || 'GET';
-      const reqHeaders = { ...headers, ...(req.headers || {}) };
-      const init = { method, headers: reqHeaders };
-      if (req.rawBody !== undefined) {
-        if (!reqHeaders['Content-Type']) reqHeaders['Content-Type'] = 'application/json';
-        init.body = req.rawBody;
-      } else if (req.body !== undefined) {
-        if (!reqHeaders['Content-Type']) reqHeaders['Content-Type'] = 'application/json';
-        init.body = JSON.stringify(req.body);
+    for (const { method, path: pattern } of registered) {
+      const key = `${method} ${pattern}`;
+      const spec = routeCases[key] || {};
+      const okPath = spec.path || materializePath(pattern, spec.params);
+      const failPath = spec.failPath || (method === 'GET' ? `${materializePath(pattern, spec.failParams || { id: 'not-a-number', key: 'Bad Key!' })}?from=not-a-date` : okPath);
+
+      // 1. Signed out (on remote/password-protected port)
+      if (cookie && !skipSignedOut.has(key)) {
+        const res = await send(method, okPath, {
+          body: method === 'POST' ? (spec.body ?? {}) : undefined,
+          label: `signed-out ${key}`,
+        });
+        assert.equal(res.status, 401, `${key} should reject signed-out request with 401`);
       }
-      const res = await fetch(base + req.path, init);
-      const bodyText = await res.text();
-      const headerPairs = [...res.headers.entries()].map(([k, v]) => `${k}: ${v}`).join('\n');
-      assertNoCanaries(bodyText, { markers, label: `${method} ${req.path} response body` });
-      assertNoCanaries(headerPairs, { markers, label: `${method} ${req.path} response headers` });
-      responses.push({ status: res.status, bodyText, headers: res.headers });
+
+      // 2. Signed in (skip /logout until the end so cookie stays valid)
+      if (key !== 'POST /logout') {
+        const authHeaders = cookie ? { Cookie: cookie } : {};
+        const res = await send(method, okPath, {
+          headers: authHeaders,
+          body: method === 'POST' ? (spec.body ?? {}) : undefined,
+          label: `signed-in ${key}`,
+        });
+        assert.ok(res.status >= 200 && res.status < 600, `${key} returned unexpected status ${res.status}`);
+
+        // 3. Failing body / invalid input
+        if (method === 'POST') {
+          const malformed = await send(method, okPath, {
+            headers: authHeaders,
+            rawBody: `{"secret":"${CANARIES.plaidProductionSecret}"`,
+            label: `malformed-json ${key}`,
+          });
+          assert.equal(malformed.status, 400, `${key} should return 400 on malformed JSON`);
+
+          const invalid = await send(method, okPath, {
+            headers: authHeaders,
+            body: spec.failBody ?? { __invalid: true, id: -1, amount: 'not-a-number', publicToken: 123 },
+            label: `failing-body ${key}`,
+          });
+          assert.ok(invalid.status >= 200 && invalid.status < 600);
+        } else {
+          const invalid = await send(method, failPath, {
+            headers: authHeaders,
+            label: `failing-query ${key}`,
+          });
+          assert.ok(invalid.status >= 200 && invalid.status < 600);
+        }
+      }
+
+      called.add(key);
+    }
+
+    // Exercise POST /logout last (both failing body and normal sign-out).
+    if (registered.some((r) => r.method === 'POST' && r.path === '/logout')) {
+      const authHeaders = cookie ? { Cookie: cookie } : {};
+      const badLogout = await send('POST', '/logout', {
+        headers: authHeaders,
+        rawBody: `{"bad":"${CANARIES.appPassword}"`,
+        label: 'malformed-json POST /logout',
+      });
+      assert.equal(badLogout.status, 400);
+      const okLogout = await send('POST', '/logout', {
+        headers: authHeaders,
+        body: {},
+        label: 'signed-in POST /logout',
+      });
+      assert.equal(okLogout.status, 200);
     }
   });
+
+  // Fail if any registered route was not exercised.
+  for (const { method, path: pattern } of registered) {
+    const key = `${method} ${pattern}`;
+    assert.ok(called.has(key), `Canary test missed registered route: ${key}`);
+  }
+
   assertNoCanaries(logs.join('\n'), { markers, label: 'server logs' });
-  return { responses, logs };
+  return { routeCount: registered.length, logs };
 }
