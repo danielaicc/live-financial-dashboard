@@ -1,0 +1,314 @@
+# Issue #6 architecture: settings, secrets and reloading
+
+This is the design the Plaid wizard, Hosted Link, in-app password, backups and
+diagnostics all build on. It is binding for PR-04, PR-05, PR-10, PR-11 and
+PR-12 (see [work-orders.md](work-orders.md)). Changing a decision here needs
+the architect's agreement first; say so in the pull request rather than
+working around it.
+
+## Where things stand today
+
+- Every setting comes from the process environment, loaded from `.env` by
+  `loadConfig` (`src/config.js:14`). Plaid keys and the password exist only
+  there.
+- `src/server.js` builds one database handle, one Plaid client and one
+  Express app at startup. Nothing can change until the process restarts.
+- Which database file is opened depends on the Plaid environment:
+  `data/finance-sandbox.db` or `data/finance-production.db`. Without Plaid
+  keys the app uses the production file, because bank files are real data.
+- Sign-in sessions, display preferences and AI-app approvals live inside
+  whichever database file is open.
+
+Issue #6 asks for keys and a password entered in the app, saved without a
+restart, and never shown again. None of that is possible with the above.
+
+## Decisions
+
+### D1. App-managed settings live in one file beside the database
+
+`<data folder>/settings.json`, where the data folder is the folder that
+holds the database (`data/` locally, `/app/data` in Docker and on cloud
+hosts, so it is already on the saved volume or disk).
+
+- Created with mode `0600` in a `0700` folder. Written atomically: write a
+  temporary file in the same folder, `fsync`, rename over the old one.
+- It is **not** `.env`: a container cannot write its own `.env`, cloud hosts
+  have none, and rewriting a file people edit by hand is fragile.
+- It is **not** the database, for three reasons:
+  1. The file decides which database to open, so it cannot live inside one.
+  2. Database copies leave the machine (backups, and soon downloads). Today
+     a leaked copy holds bank access tokens that are useless without the
+     Plaid secret. Keeping the secret out of the database keeps it that way.
+  3. Restoring an old backup must not roll back keys or the password.
+- `data/backups/` holds database copies only. `settings.json` is never
+  copied into a backup, a support bundle or a diagnostics page.
+
+Shape, version 1:
+
+```json
+{
+  "version": 1,
+  "mode": "real",
+  "plaid": {
+    "clientId": "…",
+    "secrets": { "sandbox": "…", "production": "…" },
+    "verifiedAt": { "sandbox": "2026-12-04T18:00:00Z", "production": null },
+    "products": { "transactions": "ok", "liabilities": "unknown" },
+    "plan": "trial",
+    "connectionLimit": 10,
+    "liveSince": null,
+    "itemsCreated": { "3f9a1c0b77de": 0 },
+    "linkMode": "auto",
+    "redirectUri": null
+  },
+  "password": { "algo": "scrypt", "N": 32768, "r": 8, "p": 1, "salt": "…", "hash": "…", "changedAt": "…" },
+  "web": { "publicUrl": null },
+  "onboarding": { "completedAt": null }
+}
+```
+
+`itemsCreated` is keyed by the first 12 hex characters of
+SHA-256(client_id). It only ever goes up. See D7.
+
+An unreadable or corrupt file must stop startup with one plain sentence and
+one recovery action. It must never be silently replaced with an empty one:
+that would throw away saved keys.
+
+### D2. The environment wins, and what it sets is read-only in the app
+
+Each group of settings has exactly one source.
+
+| Group | Comes from the environment when | Otherwise |
+| --- | --- | --- |
+| Plaid keys and Plaid environment | `PLAID_CLIENT_ID` **and** `PLAID_SECRET` are set. `PLAID_ENV` then applies exactly as today. | `settings.json`. `PLAID_ENV` is ignored. |
+| Connection limit | `PLAID_CONNECTION_LIMIT` is set and not empty | `settings.json` (`plan` decides: Trial is 10, paid is 0) |
+| Password | `APP_PASSWORD` is set | scrypt hash in `settings.json` |
+| Public address | `WEB_PUBLIC_URL` is set | `settings.json` (`web.publicUrl`) |
+| Redirect address | `PLAID_REDIRECT_URI` is set | `settings.json` (`plaid.redirectUri`) |
+
+When a group comes from the environment, the app shows its state and says
+where it is managed ("set in your `.env` file", "set in Render's
+Environment"), and every write to that group is refused with a clear reason.
+No group is ever merged from two sources.
+
+Why this way round: people who run it as a service keep full control, nobody
+is silently overridden, and every existing install behaves exactly as before
+(all current tests keep passing unchanged). New installs made with the
+starters have nothing in the environment, so the app manages everything.
+
+`.env.example` changes to match in PR-07: `PLAID_ENV` and
+`PLAID_CONNECTION_LIMIT` become commented-out, and the file says the app
+manages them unless you set them here.
+
+### D3. One resolver produces the effective configuration
+
+`resolveConfig(env, settings)` is a pure function that returns the same
+shape `loadConfig` returns today, plus `sources` (which source each group
+came from) and `mode`. `loadConfig` stays as a thin wrapper so the command
+line tools (`npm run sync`, `status`, `mcp:setup`) and existing tests keep
+working, and so the tools see app-managed keys too.
+
+### D4. The dashboard shows one "mode" at a time
+
+| Mode | Database | Plaid client |
+| --- | --- | --- |
+| `real` | `finance-production.db` | Production, once a verified Production secret is saved **and** the user has completed "turn on real banks" (`liveSince`). Otherwise off: bank files only. |
+| `sandbox` | `finance-sandbox.db` | Sandbox |
+| `demo` (PR-13) | In memory, made-up data | A stand-in that links nothing |
+
+- `real` is the default. Bank-files-only users are already here today.
+- **Saving Sandbox keys does not change the mode.** Sandbox is proven by an
+  automatic self-test that stores nothing (see
+  [plaid-wizard.md](plaid-wizard.md)). This is deliberate: today, adding
+  Sandbox keys switches to the Sandbox database, so a user who imported bank
+  files first would watch their data vanish.
+- With environment-managed keys the mode follows `PLAID_ENV` as today, and
+  real banks count as turned on. `demo` is still available.
+- With `DATABASE_PATH` set there is one database file, so in-app `sandbox`
+  mode is not offered.
+
+### D5. Settings take effect without a restart
+
+A new `src/runtime.js` owns everything that today is built once in
+`src/server.js`: the resolved configuration, the open database, the Plaid
+client, the Express app, the AI (MCP) app, the sync schedule and the
+listening ports. The HTTP servers are created once and hand each request to
+the *current* app.
+
+`runtime.reload()`:
+
+1. Runs one at a time; later calls wait.
+2. Resolves the next configuration. If nothing that matters changed, it
+   does nothing.
+3. Refuses with `LINK_IN_PROGRESS` while a new real-bank link the user has
+   opened is still waiting to finish (see [hosted-link.md](hosted-link.md)),
+   so a link can never be orphaned.
+4. Waits for a sync in progress to finish and pauses the schedule.
+5. Builds the whole next generation first: opens the database (running
+   migrations), creates the Plaid client, creates the app. If any step
+   fails, the current generation stays untouched and the caller gets the
+   error. Swapping is all or nothing.
+6. Swaps. Requests already in flight finish on the old generation; its
+   database closes when they are done (or after 30 seconds).
+7. Opens or closes the public port (`WEB_PUBLIC_PORT`) and the AI port to
+   match, and restarts the sync schedule.
+
+When the database file changes, two things are carried across so the user is
+not thrown out mid-wizard:
+
+- the caller's sign-in session row (the cookie stays valid);
+- display preferences (`ui_settings`), copied only if the target has none.
+
+AI-app approvals are per database and are not copied; switching between
+`real` and `sandbox` means approving AI apps again in the other one. The
+sign-in rate limiter lives in the runtime, not in an app generation, so a
+reload never resets wrong-password counts.
+
+Rejected alternative: exit and let a supervisor restart the app. Plain
+`npm start` has no supervisor, and restart behaviour cannot be tested
+in-process.
+
+### D6. Secrets are write-only by construction
+
+1. Only `src/runtime.js` and files under `src/settings/` may import the
+   settings store. A test reads every file in `src/` and fails if anything
+   else does.
+2. Route handlers never receive the store, the resolved configuration or a
+   secret. They receive narrow services (`plaidSetup`, `passwords`) whose
+   every return value is safe to send to a browser.
+3. The only secret-free view is `store.publicView()`, built from an
+   **allow-list** of fields. Diagnostics and the support bundle are built
+   the same way. Never a deny-list ("everything except…").
+4. What the browser may learn about saved keys: whether each one is saved,
+   when it was last verified, and the last four characters of the
+   client_id. Never any part of a secret.
+5. Secrets travel only in JSON POST bodies. Never in a URL, a header we
+   set, a cookie, `localStorage` or `sessionStorage`. Responses from setup
+   endpoints carry `Cache-Control: no-store`.
+6. Inputs for secrets are `type="password"` with `autocomplete="off"`, and
+   are cleared as soon as the request is sent.
+7. Nothing logs a request body. Raw Plaid SDK errors are never logged or
+   returned (they carry request headers, including the secret); only
+   `PlaidApiError` is, as `src/plaid/client.js` already does. Add Plaid's
+   `request_id` to `PlaidApiError`; it is safe and useful for support.
+8. A malformed JSON body gets a generic `400`. Only the error *type* is
+   logged, because newer Node versions quote part of the input in the
+   message.
+9. Link tokens and hosted Link addresses are short-lived keys to a Plaid
+   session. They are not logged and not included in diagnostics.
+
+A "canary" test proves it: every secret is set to a unique marker string,
+every endpoint is exercised including failures, and the test fails if a
+marker appears in any response body or header, any log line, the
+diagnostics output or the support bundle.
+
+### D7. No Production access token is ever dropped silently
+
+Each Production access token stands for one of a Trial plan's ten lifetime
+connections. Losing a token burns a slot for good. So:
+
+- A new connection is written to the database immediately after the token
+  exchange, before any other network call (PR-00 fixes a case today where
+  it is not).
+- The app keeps its own high-water count of Production connections it has
+  created (`plaid.itemsCreated`), outside the database. "Used" is the larger
+  of that and the rows in the database, so restoring an old backup or losing
+  the database cannot make the count go down.
+- Restoring a backup keeps any connection that exists now but not in the
+  backup (PR-12).
+- Saving keys with a different client_id while Production connections exist
+  is refused unless the user confirms in words, because those connections
+  only work with the keys they were made with.
+- Removing keys, switching mode and resetting data never delete connection
+  rows.
+
+### D8. The password is stored as a hash, and local access can reset it
+
+- Stored with `crypto.scrypt` (N=32768, r=8, p=1, 16-byte random salt,
+  32-byte result). No new dependency. Minimum length stays 12.
+- `webAuth` and the AI-app approval page stop comparing against a plain
+  password and instead call `verifyPassword(candidate)`, which handles both
+  sources (plain `APP_PASSWORD` from the environment, or the stored hash).
+- Who may set a password:
+  - **Create** (none exists): only a request on this-computer-only access
+    (not `isRemote`). A remote first visitor can never claim the app.
+  - **Change from another device**: must supply the current password.
+  - **Change on the computer itself**: no current password needed. That is
+    the lost-password reset, with no terminal: sit at the computer, open the
+    dashboard, set a new one. Someone at that computer can already read
+    every file.
+- Changing the password signs out every other browser.
+- With `APP_PASSWORD` in the environment (always the case in Docker and on
+  cloud hosts), the app says where to change it and offers no form.
+- When a password first exists, sign-in can start to be required without a
+  restart (D5).
+
+### D9. Step-up for the riskiest actions from other devices
+
+A session lasts 30 days. For these actions a remote session must have
+signed in within the last 15 minutes, otherwise the endpoint answers `401`
+with code `REAUTH_REQUIRED` and the page asks for the password again:
+
+- changing the password;
+- replacing or removing saved Plaid keys (the first save does not need it);
+- downloading or restoring a backup.
+
+Requests on this-computer-only access are exempt (there may be no password).
+
+### D10. Cross-site requests are refused twice over
+
+Today, changes must be JSON POSTs and the `Host` header must be an expected
+name. Add one more check for every request that is not `GET`, `HEAD` or
+`OPTIONS`, on the web app (not the AI port, which has its own rules):
+
+- if `Sec-Fetch-Site` is present and is neither `same-origin` nor `none`:
+  refuse with `403`;
+- if `Origin` is present: accept only when its host and port equal the
+  `Host` header, or its hostname is one of the configured public names
+  (`WEB_PUBLIC_URL`, the cloud host's name, `ALLOWED_HOSTS` entries that are
+  not loopback). Otherwise `403`.
+
+Requests with neither header (the command line, tests) pass as before.
+
+### D11. Encryption at rest: not in version 1, and why
+
+`settings.json` is a private file, exactly as protected as `.env` is today.
+The Plaid secret is not encrypted because the bank access tokens sit in
+plain text in the database next to it; encrypting one and not the other buys
+nothing against someone who can read the folder. What matters is that the
+two never leave the machine together, which D1 guarantees.
+
+What is encrypted: **downloaded backups** (PR-12), with a passphrase the
+user chooses (scrypt, AES-256-GCM, Node's built-in crypto). Download folders
+are often synced to a cloud drive, and a backup holds access tokens.
+
+Operating-system keychains (macOS Keychain, Windows Credential Manager) are
+evaluated in spike SP-2. The store's interface (`read`, `update`,
+`publicView`) is small enough to put a keychain behind later.
+
+Windows note: file modes do not apply there. The file inherits the
+permissions of the folder it is in, which is private to the user when the
+app lives inside their user folder. The Windows starter (PR-03) must warn if
+the app folder is somewhere shared, such as `C:\` or a public folder.
+
+## Threats considered
+
+| Threat | Answer |
+| --- | --- |
+| A website the user visits tries to change settings on `localhost` | JSON-only changes, `Host` allow-list, plus D10 |
+| Someone with a stolen session cookie | Cannot read secrets (D6). Cannot change the password, swap keys or take a backup without the password (D9). |
+| A stranger reaches a fresh cloud install before the owner | A password can only be created from the computer itself (D8); cloud installs take theirs from the host, and the app refuses to start without one |
+| A backup or support bundle is shared or leaks | Neither contains the Plaid secret or password hash (D1). Downloaded backups are encrypted (D11). Bundles are allow-listed (D6). |
+| Secrets in logs | D6 rules 7 to 9, proven by the canary test |
+| The secret is sent somewhere other than Plaid | The Plaid address is fixed by environment name in the SDK. Checking a secret against both of Plaid's own environments is allowed (see the wizard spec); nothing else ever receives it. |
+| A crash or closed tab during linking burns a Trial slot | D7, and the server-side session poller in [hosted-link.md](hosted-link.md) |
+| Someone at the keyboard resets the password | Accepted. They can already read the database file. |
+
+## What is deliberately out of scope
+
+- A shared Plaid account, or any server of ours in the path. Keys stay
+  bring-your-own.
+- Encrypting the database itself.
+- Plaid webhooks. A computer at home cannot receive them; scheduled sync and
+  polling cover what the app needs.
+- More than one user or more than one password.
