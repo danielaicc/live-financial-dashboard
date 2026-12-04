@@ -179,21 +179,32 @@ export async function createCdpClient(chromePath, { prefix = 'pfd-chrome-' } = {
   };
 
   const pressKey = async (key, code = key, keyCode = 0) => {
-    await send(
-      'Input.dispatchKeyEvent',
-      { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode },
-      sessionId
-    );
-    if (key === 'Enter') {
+    const text = key === 'Enter' ? '\r' : key === ' ' ? ' ' : '';
+    if (text) {
+      // Use 'keyDown' with text (matching Puppeteer/Playwright) and omit
+      // nativeVirtualKeyCode (Windows VK 13 is kVK_ANSI_W on macOS, not Return).
       await send(
         'Input.dispatchKeyEvent',
-        { type: 'char', key, code, text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: keyCode },
+        {
+          type: 'keyDown',
+          key,
+          code,
+          text,
+          unmodifiedText: text,
+          windowsVirtualKeyCode: keyCode,
+        },
+        sessionId
+      );
+    } else {
+      await send(
+        'Input.dispatchKeyEvent',
+        { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: keyCode },
         sessionId
       );
     }
     await send(
       'Input.dispatchKeyEvent',
-      { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode },
+      { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode },
       sessionId
     );
   };

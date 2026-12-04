@@ -131,6 +131,7 @@
         col.addEventListener('blur', hideTip);
         col.addEventListener('click', () => { hideTip(); onClick(i); });
         col.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') { hideTip(); return; }
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); hideTip(); onClick(i); }
           if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
             e.preventDefault();

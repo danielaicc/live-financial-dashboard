@@ -1027,13 +1027,10 @@ async function renderReports(params) {
       const openAccount = () => go('reports', { ...s, scope: `acct:${a.account_id}` });
       return h('tr', {
         class: 'clickable',
-        tabindex: '0',
-        role: 'button',
         title: 'Show only this account',
-        onclick: openAccount,
-        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openAccount(); } },
+        onclick: (e) => { if (!e.target.closest('button, a')) openAccount(); },
       },
-      cell(a.display_name),
+      h('td', {}, h('button', { type: 'button', class: 'row-link', text: a.display_name, onclick: openAccount })),
       cell(money(a.spending_cents), 'num'),
       cell(money(a.income_cents), 'num'),
       cell(money(a.interest_cents), a.interest_cents > 0 ? 'num neg' : 'num'),
@@ -1110,13 +1107,10 @@ async function renderInterest(params) {
       const openCharges = () => go('reports', { range: 'custom', from: r.from, to: r.to, scope: `acct:${c.account_id}`, type: 'interest_fees' });
       return h('tr', {
         class: 'clickable',
-        tabindex: '0',
-        role: 'button',
         title: 'See these charges',
-        onclick: openCharges,
-        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCharges(); } },
+        onclick: (e) => { if (!e.target.closest('button, a')) openCharges(); },
       },
-      cell(c.display_name),
+      h('td', {}, h('button', { type: 'button', class: 'row-link', text: c.display_name, onclick: openCharges })),
       cell(c.purchase_apr != null ? `${c.purchase_apr.toFixed(2)}%` : 'not shared yet', 'num'),
       cell(money(c.balance_cents), 'num'),
       cell(money(c.interest_cents), c.interest_cents > 0 ? 'num neg' : 'num'),
@@ -1188,8 +1182,8 @@ async function renderCards() {
           try {
             await api(`/api/groups/${g.id}/delete`, {});
             showMessage('Group deleted.');
-            await loadMeta();
-            renderCards();
+            await renderCards();
+            ($('cd-groups').querySelector('input.group-name') || $('cd-new-wrap')?.querySelector('summary'))?.focus();
           } catch (err) { showMessage(err.message, true); }
         } })));
   }) : [h('p', { class: 'muted', text: 'No groups yet. Make one below, like "Business cards".' })]));
@@ -1203,8 +1197,7 @@ async function renderCards() {
       showMessage(`Created group "${form.elements.name.value.trim()}".`);
       form.reset();
       $('cd-new-wrap').open = false;
-      await loadMeta();
-      renderCards();
+      await renderCards();
       $('cd-new-wrap').querySelector('summary')?.focus();
     } catch (err) {
       showMessage(err.message, true);
@@ -1402,7 +1395,8 @@ async function renderImport() {
         try {
           const r = await api(`/api/imports/${b.id}/undo`, {});
           showMessage(`Removed ${r.removed} transactions.`);
-          renderImport();
+          await renderImport();
+          ($('im-history').querySelector('button') || $('im-file'))?.focus();
         } catch (err) { showMessage(err.message, true); }
       } }, icon('undo'), 'Undo')))));
   }
@@ -1428,6 +1422,10 @@ async function previewFile(file) {
     return;
   }
   const content = await file.text();
+  const removeBox = () => {
+    box.remove();
+    ($('im-previews').querySelector('button:not(:disabled)') || $('im-file'))?.focus();
+  };
   const show = async (accountId) => {
     try {
       const p = await api('/api/import/preview', { filename: file.name, content, accountId });
@@ -1458,7 +1456,8 @@ async function previewFile(file) {
             const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value });
             box.replaceChildren(h('strong', { text: file.name }),
               h('p', { class: 'paid-off' }, icon('check'), `Added ${r.added} transactions to ${accountName(r.account_id)}.`));
-            renderImport();
+            await renderImport();
+            ($('im-previews').querySelector('button:not(:disabled)') || $('im-history').querySelector('button') || $('im-file'))?.focus();
           } catch (err) {
             showMessage(err.message, true);
           }
@@ -1466,10 +1465,10 @@ async function previewFile(file) {
       box.replaceChildren(...[h('strong', { text: file.name }), ...lines.map((t) => h('p', { class: 'muted', text: t })),
         h('label', { class: 'picker' }, 'Account ', select), counts, sample,
         p.skipped_lines?.length ? h('p', { class: 'muted', text: `Skipped unreadable lines: ${p.skipped_lines.join(', ')}` }) : null,
-        h('div', { class: 'actions' }, goBtn, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: () => box.remove() }))].filter(Boolean));
+        h('div', { class: 'actions' }, goBtn, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: removeBox }))].filter(Boolean));
     } catch (err) {
       box.replaceChildren(h('strong', { text: file.name }), h('p', { class: 'error', text: err.message }),
-        h('div', {}, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: () => box.remove() })));
+        h('div', {}, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: removeBox })));
     }
   };
   show(null);

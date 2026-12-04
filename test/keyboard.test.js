@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import express from 'express';
 import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { addFileAccount } from '../src/services/accounts.js';
@@ -37,7 +38,14 @@ function seedKeyboardDb() {
   const parsedCard = readFile({ filename: 'card.csv', content: cardCsv }, { isCard: true });
   commitImport(db, { filename: 'card.csv', content: cardCsv, parsed: parsedCard, plan: planImport(db, { accountId: cardId, parsed: parsedCard }) });
 
-  addManualEntry(db, {
+  const keepLoan = addManualEntry(db, {
+    type: 'loan',
+    counterparty: 'Sam',
+    description: 'Keep me loan',
+    amount: 500,
+    date: ym(-2),
+  });
+  const repayLoan = addManualEntry(db, {
     type: 'loan',
     counterparty: 'Alex',
     description: 'Car repair loan',
@@ -45,62 +53,135 @@ function seedKeyboardDb() {
     date: ym(-1),
   });
 
-  return db;
+  return { db, keepLoan, repayLoan, ym };
 }
 
-test('Issue #33 static: dialog Cancel is type=button (OK is sole submit) and .drop input is not display:none', () => {
+async function tabUntil(cdp, matchExpr, { maxTabs = 20, label = matchExpr } = {}) {
+  for (let i = 0; i < maxTabs; i++) {
+    await cdp.pressKey('Tab', 'Tab', 9);
+    if (await cdp.evalJs(matchExpr)) return i + 1;
+  }
+  const active = await cdp.evalJs(`document.activeElement?.tagName + '#' + (document.activeElement?.id || '') + '.' + (document.activeElement?.className || '')`);
+  assert.fail(`Could not reach ${label} within ${maxTabs} real Tab presses (stopped at ${active})`);
+}
+
+test('Issue #33 static: dialog Cancel is type=button (OK is sole submit), .drop input is not display:none, and chart focus stroke renders at full opacity', () => {
   const html = fs.readFileSync('public/index.html', 'utf8');
   const css = fs.readFileSync('public/styles.css', 'utf8');
   assert.match(html, /<button type="button" id="ask-cancel"[^>]*>Cancel<\/button>/);
   assert.match(html, /<button type="submit" value="ok"[^>]*id="ask-ok"/);
   assert.doesNotMatch(css, /\.drop input\s*\{\s*display:\s*none;/);
+  assert.match(css, /\.chart \.col:focus-visible \.col-bg\s*\{[^}]*stroke-opacity:\s*1/);
 });
 
-test('Issue #33 browser: Enter saves dialogs, skip link stays on page, file chooser is focusable, focus restores, clickable rows and chart tooltips work by keyboard', { timeout: 40_000 }, async (t) => {
+test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, table row buttons, focus restoration, and high-contrast chart keyboard nav', { timeout: 60_000 }, async (t) => {
   const chromePath = requireChrome(t);
   if (!chromePath) return;
 
-  const db = seedKeyboardDb();
-  const app = createApp({ db, plaid: createFakePlaid({ env: 'production', enabled: false }) });
+  const { db, keepLoan, repayLoan, ym } = seedKeyboardDb();
+  const innerApp = createApp({ db, plaid: createFakePlaid({ env: 'production', enabled: false }) });
+
+  const postLog = [];
+  const wrapper = express();
+  wrapper.use((req, res, next) => {
+    if (req.method === 'POST') postLog.push(req.path);
+    innerApp(req, res, next);
+  });
+
   const server = await new Promise((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    const s = wrapper.listen(0, '127.0.0.1', () => resolve(s));
   });
   const base = `http://127.0.0.1:${server.address().port}`;
   let cdp = null;
 
   try {
     cdp = await createCdpClient(chromePath, { prefix: 'pfd-kbd-chrome-' });
-    // --- 1. Dialog Enter saves (Loans repayment) + focus returns to opener ---
-    await cdp.send('Page.navigate', { url: `${base}/#/loans` });
-    await cdp.waitFor(`document.querySelector('#manual-entries button[data-focus-key^="repay-"]') != null`);
 
-    // Cancel returns focus to the button that opened the dialog.
+    // --- 1. Dialog stale-close race fix + modal focus trap + Enter saves ---
+    await cdp.send('Page.navigate', { url: `${base}/#/loans` });
+    await cdp.waitFor(`document.querySelector('#manual-entries button[data-focus-key="repay-${repayLoan.id}"]') != null`);
+
+    // Verify modal dialog (showModal, not show): :modal matches and Tab cannot escape behind the dialog.
     await cdp.evalJs(`(() => {
-      const btn = document.querySelector('#manual-entries button[data-focus-key^="repay-"]');
+      const btn = document.querySelector('#manual-entries button[data-focus-key="repay-${repayLoan.id}"]');
       btn.focus();
       btn.click();
     })()`);
     await cdp.waitFor(`document.getElementById('ask')?.open === true`);
+    const isModal = await cdp.evalJs(`document.getElementById('ask').matches(':modal')`);
+    assert.equal(isModal, true, 'ask dialog must open with showModal()');
+    for (let i = 0; i < 6; i++) {
+      await cdp.pressKey('Tab', 'Tab', 9);
+      const inside = await cdp.evalJs(`document.getElementById('ask').contains(document.activeElement)`);
+      assert.equal(inside, true, 'Tab inside modal dialog must never reach the page behind');
+    }
     await cdp.evalJs(`document.getElementById('ask-cancel').click()`);
     await cdp.waitFor(`document.getElementById('ask')?.open === false`);
-    const focusedAfterCancel = await cdp.evalJs(`document.activeElement?.getAttribute('data-focus-key')`);
-    assert.match(String(focusedAfterCancel), /^repay-/, 'cancelling dialog must return focus to opener button');
+    assert.equal(
+      await cdp.evalJs(`document.activeElement?.getAttribute('data-focus-key')`),
+      `repay-${repayLoan.id}`,
+      'cancelling dialog must return focus to opener button'
+    );
 
-    // Re-open, type 200, press Enter -> saves repayment and restores focus to the button!
-    await cdp.evalJs(`document.activeElement.click()`);
-    await cdp.waitFor(`document.getElementById('ask')?.open === true`);
+    // Same-script race: cancel Delete on keepLoan and IMMEDIATELY open Record repayment on repayLoan,
+    // then submit with Enter. Without activeAskCleanup + if (dlg.open) return, keepLoan gets deleted!
+    postLog.length = 0;
     await cdp.evalJs(`(() => {
+      const rows = [...document.querySelectorAll('#manual-entries tr')];
+      const keepRow = rows.find((r) => r.textContent.includes('Keep me loan'));
+      const delBtn = [...keepRow.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete');
+      const repayBtn = document.querySelector('#manual-entries button[data-focus-key="repay-${repayLoan.id}"]');
+      delBtn.click();
+      document.getElementById('ask-cancel').click();
+      repayBtn.focus();
+      repayBtn.click();
       const inp = document.querySelector('#ask-fields input[name="amount"]');
       inp.focus();
       inp.value = '200';
       inp.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
+    await cdp.waitFor(`document.getElementById('ask')?.open === true`);
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`document.getElementById('ask')?.open === false && document.getElementById('manual-entries')?.textContent?.includes('800')`);
-    const focusedAfterSave = await cdp.evalJs(`document.activeElement?.getAttribute('data-focus-key')`);
-    assert.match(String(focusedAfterSave), /^repay-/, 'saving dialog must return focus to opener button instead of top of page');
+    assert.deepEqual(
+      postLog,
+      [`/api/manual-entries/${repayLoan.id}/repayments`],
+      'only the repayment POST must fire — cancelled Delete must never execute'
+    );
+    const keepStillThere = await cdp.evalJs(`document.getElementById('manual-entries').textContent.includes('Keep me loan')`);
+    assert.equal(keepStillThere, true, 'cancelled Delete entry must remain untouched');
+    assert.equal(
+      await cdp.evalJs(`document.activeElement?.getAttribute('data-focus-key')`),
+      `repay-${repayLoan.id}`,
+      'saving dialog with Enter must return focus to opener button'
+    );
 
-    // --- 2. Skip to content stays on Reports with filters intact ---
+    // --- 2. Focus return after Add a loan and Delete entry ---
+    await cdp.evalJs(`(() => {
+      const wrap = document.getElementById('me-form-wrap');
+      wrap.open = true;
+      const f = document.getElementById('me-form');
+      f.elements.counterparty.value = 'Morgan';
+      f.elements.description.value = 'Temp loan to delete';
+      f.elements.amount.value = '75';
+      f.elements.date.value = '${ym(0)}';
+      f.requestSubmit();
+    })()`);
+    await cdp.waitFor(`document.getElementById('manual-entries').textContent.includes('Temp loan to delete')`);
+    const afterAddLoanFocus = await cdp.evalJs(`document.activeElement?.tagName + ':' + document.activeElement?.closest('details')?.id`);
+    assert.equal(afterAddLoanFocus, 'SUMMARY:me-form-wrap', 'Add a loan must return focus to the disclosure summary');
+
+    await cdp.evalJs(`(() => {
+      const row = [...document.querySelectorAll('#manual-entries tr')].find((r) => r.textContent.includes('Temp loan to delete'));
+      [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete').click();
+    })()`);
+    await cdp.waitFor(`document.getElementById('ask')?.open === true`);
+    await cdp.pressKey('Enter', 'Enter', 13);
+    await cdp.waitFor(`document.getElementById('ask')?.open === false && !document.getElementById('manual-entries').textContent.includes('Temp loan to delete')`);
+    const afterDelLoanFocus = await cdp.evalJs(`document.activeElement?.tagName`);
+    assert.notEqual(afterDelLoanFocus, 'BODY', 'Delete entry must move focus to a real control, not body');
+
+    // --- 3. Skip to content stays on Reports with filters intact ---
     await cdp.send('Page.navigate', { url: `${base}/#/reports?range=all&text=coffee` });
     await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('2')`);
     await cdp.evalJs(`document.querySelector('.skip').focus()`);
@@ -115,36 +196,113 @@ test('Issue #33 browser: Enter saves dialogs, skip link stays on page, file choo
     assert.equal(afterSkip.reportsVisible, true, 'Skip to content must stay on Reports');
     assert.match(afterSkip.hash, /text=coffee/, 'Skip to content must preserve Reports filters in hash');
 
-    // --- 3. Clickable "By card or account" row on Reports is focusable and Enter activates it ---
-    await cdp.waitFor(`document.querySelector('#rp-accounts tr.clickable[tabindex="0"]') != null`);
-    await cdp.evalJs(`document.querySelector('#rp-accounts tr.clickable').focus()`);
-    await cdp.pressKey('Enter', 'Enter', 13);
+    // --- 4. Table rows keep table semantics; reached by real Tab; Space & Enter activate ---
+    await cdp.waitFor(`document.querySelector('#rp-accounts button.row-link') != null`);
+    const rpRowSemantics = await cdp.evalJs(`(() => {
+      const tr = document.querySelector('#rp-accounts tr.clickable');
+      const btn = tr.querySelector('td:first-child button.row-link');
+      return {
+        rowRole: tr.getAttribute('role'),
+        rowTabIndex: tr.getAttribute('tabindex'),
+        hasButtonInFirstCell: Boolean(btn),
+      };
+    })()`);
+    assert.equal(rpRowSemantics.rowRole, null, 'Reports table row must NOT override table semantics with role="button"');
+    assert.equal(rpRowSemantics.rowTabIndex, null, 'Reports table row itself should not be a tab stop');
+    assert.equal(rpRowSemantics.hasButtonInFirstCell, true, 'First cell must contain a real button.row-link');
+
+    // Reach the Reports account row button by real Tab presses and activate with Space!
+    await cdp.evalJs(`document.getElementById('rp-detailed').focus()`);
+    await tabUntil(cdp, `document.activeElement?.matches('#rp-accounts button.row-link')`, {
+      maxTabs: 12,
+      label: '#rp-accounts button.row-link',
+    });
+    await cdp.pressKey(' ', 'Space', 32);
     await cdp.waitFor(`location.hash.includes('scope=acct')`);
 
-    // --- 4. Clickable "Interest by card" row on Interest is focusable and Enter activates it ---
+    // Interest by card: keep table semantics, reach by real Tab, activate with Enter!
     await cdp.send('Page.navigate', { url: `${base}/#/interest?range=last_12m` });
-    await cdp.waitFor(`document.querySelector('#in-cards tr.clickable[tabindex="0"]') != null`);
-    await cdp.evalJs(`document.querySelector('#in-cards tr.clickable').focus()`);
+    await cdp.waitFor(`document.querySelector('#in-cards button.row-link') != null`);
+    const inRowRole = await cdp.evalJs(`document.querySelector('#in-cards tr.clickable').getAttribute('role')`);
+    assert.equal(inRowRole, null, 'Interest table row must NOT have role="button"');
+    await cdp.evalJs(`document.getElementById('in-range').focus()`);
+    await tabUntil(cdp, `document.activeElement?.matches('#in-cards button.row-link')`, {
+      maxTabs: 12,
+      label: '#in-cards button.row-link',
+    });
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`location.hash.includes('type=interest_fees') && location.hash.includes('scope=acct')`);
 
-    // --- 5. Import file chooser is keyboard-reachable and Set balance dialog saves on Enter ---
+    // --- 5. Import: file chooser reached by real Tab + focus return for Import, Undo, Add/Balance/Delete account ---
     await cdp.send('Page.navigate', { url: `${base}/#/import` });
     await cdp.waitFor(`document.getElementById('im-file') != null`);
-    const fileFocusable = await cdp.evalJs(`(() => {
-      const inp = document.getElementById('im-file');
-      const style = getComputedStyle(inp);
-      inp.focus();
-      return {
-        display: style.display,
-        isFocused: document.activeElement === inp,
-        dropFocusWithin: document.getElementById('im-drop').matches(':focus-within'),
-      };
-    })()`);
-    assert.notEqual(fileFocusable.display, 'none', 'Import file input must not be display:none');
-    assert.equal(fileFocusable.isFocused, true, 'Import file input must accept keyboard focus');
-    assert.equal(fileFocusable.dropFocusWithin, true, 'Drop zone must highlight on :focus-within');
+    await cdp.evalJs(`document.getElementById('main').focus()`);
+    await tabUntil(cdp, `document.activeElement?.id === 'im-file'`, {
+      maxTabs: 10,
+      label: '#im-file file chooser',
+    });
+    const fileVisual = await cdp.evalJs(`({
+      display: getComputedStyle(document.getElementById('im-file')).display,
+      dropHighlight: document.getElementById('im-drop').matches(':has(input:focus-visible)'),
+    })`);
+    assert.notEqual(fileVisual.display, 'none', 'Import file input must not be display:none');
+    assert.equal(fileVisual.dropHighlight, true, 'Drop zone must highlight when file input receives keyboard focus');
 
+    // Import a made-up CSV file -> commit -> focus must move to a real control (not body).
+    await cdp.evalJs(`(() => {
+      const dt = new DataTransfer();
+      const csv = 'Date,Description,Amount\\n${ym(0)},Keyboard Test Bakery,-7.25\\n';
+      dt.items.add(new File([csv], 'kbd-test.csv', { type: 'text/csv' }));
+      const inp = document.getElementById('im-file');
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await cdp.waitFor(`document.querySelector('#im-previews select') != null`);
+    await cdp.evalJs(`(() => {
+      const sel = document.querySelector('#im-previews select');
+      if (!sel.value && sel.options.length > 1) {
+        sel.value = sel.options[1].value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    })()`);
+    await cdp.waitFor(`document.querySelector('#im-previews button.primary:not(:disabled)') != null`);
+    await cdp.evalJs(`document.querySelector('#im-previews button.primary').focus()`);
+    await cdp.pressKey('Enter', 'Enter', 13);
+    await cdp.waitFor(`document.getElementById('im-history').textContent.includes('kbd-test.csv')`);
+    const afterImportFocus = await cdp.evalJs(`({ tag: document.activeElement?.tagName, id: document.activeElement?.id })`);
+    assert.notEqual(afterImportFocus.tag, 'BODY', 'Importing transactions must move focus to a neighbour control, not body');
+
+    // Undo import -> focus must move to a real control (not body).
+    await cdp.evalJs(`(() => {
+      const row = [...document.querySelectorAll('#im-history tr')].find((r) => r.textContent.includes('kbd-test.csv'));
+      row.querySelector('button').click();
+    })()`);
+    await cdp.waitFor(`document.getElementById('ask')?.open === true`);
+    await cdp.pressKey('Enter', 'Enter', 13);
+    await cdp.waitFor(`document.getElementById('ask')?.open === false && !document.getElementById('im-history').textContent.includes('kbd-test.csv')`);
+    assert.notEqual(
+      await cdp.evalJs(`document.activeElement?.tagName`),
+      'BODY',
+      'Undo import must move focus to a neighbour control, not body'
+    );
+
+    // Add an account -> focus returns to #im-account-wrap summary.
+    await cdp.evalJs(`(() => {
+      const wrap = document.getElementById('im-account-wrap');
+      wrap.open = true;
+      const f = document.getElementById('im-account-form');
+      f.elements.institution.value = 'Temp Bank';
+      f.elements.name.value = 'Temp Savings';
+      f.requestSubmit();
+    })()`);
+    await cdp.waitFor(`document.getElementById('im-accounts').textContent.includes('Temp Savings')`);
+    assert.equal(
+      await cdp.evalJs(`document.activeElement?.tagName + ':' + document.activeElement?.closest('details')?.id`),
+      'SUMMARY:im-account-wrap',
+      'Add an account must return focus to the disclosure summary'
+    );
+
+    // Set balance with Enter -> focus returns to balance button.
     await cdp.evalJs(`(() => {
       const btn = document.querySelector('#im-accounts button[data-focus-key^="balance-"]');
       btn.focus();
@@ -159,39 +317,124 @@ test('Issue #33 browser: Enter saves dialogs, skip link stays on page, file choo
     })()`);
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`document.getElementById('ask')?.open === false && document.getElementById('im-accounts').textContent.includes('$500')`);
-    const balFocus = await cdp.evalJs(`document.activeElement?.getAttribute('data-focus-key')`);
-    assert.match(String(balFocus), /^balance-/, 'saving Set balance must return focus to the button');
+    assert.match(
+      String(await cdp.evalJs(`document.activeElement?.getAttribute('data-focus-key')`)),
+      /^balance-/,
+      'saving Set balance must return focus to the button'
+    );
 
-    // --- 6. Trend chart has 1 roving tab stop and shows tooltip on focus / ArrowLeft ---
+    // Delete account -> focus returns to #im-account-wrap summary.
+    await cdp.evalJs(`(() => {
+      const row = [...document.querySelectorAll('#im-accounts tr')].find((r) => r.textContent.includes('Temp Savings'));
+      [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete').click();
+    })()`);
+    await cdp.waitFor(`document.getElementById('ask')?.open === true`);
+    await cdp.pressKey('Enter', 'Enter', 13);
+    await cdp.waitFor(`document.getElementById('ask')?.open === false && !document.getElementById('im-accounts').textContent.includes('Temp Savings')`);
+    assert.equal(
+      await cdp.evalJs(`document.activeElement?.tagName + ':' + document.activeElement?.closest('details')?.id`),
+      'SUMMARY:im-account-wrap',
+      'Delete account must return focus to the disclosure summary'
+    );
+
+    // --- 6. Cards: New group + Delete group focus return ---
+    await cdp.send('Page.navigate', { url: `${base}/#/cards` });
+    await cdp.waitFor(`document.getElementById('cd-new-wrap') != null`);
+    await cdp.evalJs(`(() => {
+      const wrap = document.getElementById('cd-new-wrap');
+      wrap.open = true;
+      const f = document.getElementById('cd-new');
+      f.elements.name.value = 'Temp Group';
+      f.querySelector('input[type="checkbox"]').checked = true;
+      f.requestSubmit();
+    })()`);
+    await cdp.waitFor(`[...document.querySelectorAll('#cd-groups input.group-name')].some((i) => i.value === 'Temp Group')`);
+    assert.equal(
+      await cdp.evalJs(`document.activeElement?.tagName + ':' + document.activeElement?.closest('details')?.id`),
+      'SUMMARY:cd-new-wrap',
+      'New group must return focus to the disclosure summary'
+    );
+
+    await cdp.evalJs(`(() => {
+      const card = [...document.querySelectorAll('#cd-groups .group-card')].find((c) => c.querySelector('input.group-name')?.value === 'Temp Group');
+      [...card.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete').click();
+    })()`);
+    await cdp.waitFor(`document.getElementById('ask')?.open === true`);
+    await cdp.pressKey('Enter', 'Enter', 13);
+    await cdp.waitFor(`document.getElementById('ask')?.open === false && ![...document.querySelectorAll('#cd-groups input.group-name')].some((i) => i.value === 'Temp Group')`);
+    assert.notEqual(
+      await cdp.evalJs(`document.activeElement?.tagName`),
+      'BODY',
+      'Delete group must move focus to a neighbour control, not body'
+    );
+
+    // --- 7. Trend chart: 1 roving tab stop, high-contrast focus stroke in both themes, ArrowLeft, Escape, blur ---
     await cdp.send('Page.navigate', { url: `${base}/#/overview` });
     await cdp.waitFor(`document.querySelectorAll('#ov-trend .col').length >= 2`);
+
+    // Reach trend chart by keyboard focus and inspect focus-visible stroke in both light and dark themes.
+    await cdp.evalJs(`document.querySelector('#ov-trend').previousElementSibling?.focus?.();`);
+    await cdp.evalJs(`document.getElementById('ov-trend').querySelector('.col[tabindex="0"]').focus()`);
+    // Send ArrowLeft so Chrome applies :focus-visible via keyboard interaction.
+    await cdp.pressKey('ArrowLeft', 'ArrowLeft', 37);
+
     const chartCheck = await cdp.evalJs(`(() => {
       const cols = [...document.querySelectorAll('#ov-trend .col')];
       const tabbable = cols.filter((c) => c.getAttribute('tabindex') === '0');
-      tabbable[0].focus();
+      const active = document.activeElement;
+      const bg = active.querySelector('.col-bg');
+      const readStyles = () => {
+        const s = getComputedStyle(bg);
+        return { opacity: s.opacity, strokeOpacity: s.strokeOpacity, stroke: s.stroke, strokeWidth: s.strokeWidth };
+      };
+      document.documentElement.dataset.theme = 'light';
+      const light = readStyles();
+      document.documentElement.dataset.theme = 'dark';
+      const dark = readStyles();
+      delete document.documentElement.dataset.theme;
       const tip = document.getElementById('chart-tip');
       return {
-        totalCols: cols.length,
         tabbableCount: tabbable.length,
         tipHidden: tip.hidden,
         tipText: tip.textContent,
+        light,
+        dark,
       };
     })()`);
-    assert.equal(chartCheck.tabbableCount, 1, 'trend chart must expose 1 roving tab stop, not one per month');
+    assert.equal(chartCheck.tabbableCount, 1, 'trend chart must expose 1 roving tab stop');
     assert.equal(chartCheck.tipHidden, false, 'focusing a trend chart bar must show the tooltip');
     assert.ok(chartCheck.tipText.length > 0, 'tooltip must show month values on focus');
+    for (const [themeName, st] of [['light', chartCheck.light], ['dark', chartCheck.dark]]) {
+      assert.equal(st.opacity, '1', `${themeName} theme: .col-bg opacity must be 1 so focus stroke is not dimmed`);
+      assert.equal(st.strokeOpacity, '1', `${themeName} theme: focus stroke must render at full opacity`);
+      assert.notEqual(st.stroke, 'none', `${themeName} theme: focus stroke must be visible`);
+      assert.ok(parseFloat(st.strokeWidth) >= 1.5, `${themeName} theme: focus stroke width must be clearly visible`);
+    }
 
+    // ArrowLeft updates tooltip to another month.
+    const prevTip = chartCheck.tipText;
     await cdp.pressKey('ArrowLeft', 'ArrowLeft', 37);
     const afterArrow = await cdp.evalJs(`({
       tipHidden: document.getElementById('chart-tip').hidden,
       tipText: document.getElementById('chart-tip').textContent,
     })`);
     assert.equal(afterArrow.tipHidden, false);
-    assert.notEqual(afterArrow.tipText, chartCheck.tipText, 'ArrowLeft must move focus and update tooltip');
+    assert.notEqual(afterArrow.tipText, prevTip, 'ArrowLeft must move focus and update tooltip');
 
+    // Escape hides tooltip while the column stays focused.
+    await cdp.pressKey('Escape', 'Escape', 27);
+    const afterEsc = await cdp.evalJs(`({
+      tipHidden: document.getElementById('chart-tip').hidden,
+      stillFocused: document.activeElement?.classList?.contains('col'),
+    })`);
+    assert.equal(afterEsc.tipHidden, true, 'Escape must hide chart tooltip');
+    assert.equal(afterEsc.stillFocused, true, 'Escape should keep focus on the column');
+
+    // Blur hides tooltip.
+    await cdp.pressKey('ArrowRight', 'ArrowRight', 39);
+    assert.equal(await cdp.evalJs(`document.getElementById('chart-tip').hidden`), false);
     await cdp.evalJs(`document.activeElement.blur()`);
-    const afterBlur = await cdp.evalJs(`document.getElementById('chart-tip').hidden`);
-    assert.equal(afterBlur, true, 'blurring the chart must hide the tooltip');
+    assert.equal(await cdp.evalJs(`document.getElementById('chart-tip').hidden`), true, 'blurring the chart must hide the tooltip');
   } finally {
     await cdp?.close();
     server.close();
