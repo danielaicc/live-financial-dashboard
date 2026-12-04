@@ -157,10 +157,21 @@ be split into two pull requests if each half passes on its own.
       stops nothing and says so, with one thing to do.
   - **One start at a time.** A lock in the data folder covers installing
     and starting. A second start waits for the first, then opens the
-    browser. Taking over a lock left by a crash is one step that only one
-    starter can win (rename the old lock away, then create the new one),
-    never "delete, then try again": two starters that both see the old
-    lock must not both get through.
+    browser.
+    - A lock can never block starting for good. A lock left by a crash is
+      taken over, and a lock that cannot be read (an empty file after a
+      full disk or a power cut) counts as left over once the file itself
+      is a few seconds old.
+    - Taking over is not "delete, then try again", and renaming the old
+      lock away is not enough by itself: measured on PR-02, a second
+      starter's rename took the first starter's new lock in one of three
+      same-instant tries. After taking a lock away, check that it is the
+      one that was judged left over, and put it back if it is not.
+    - Two starts within the same millisecond after a crash may still both
+      get through. That is accepted as long as the result is "already
+      running" or one clear message, never a half-installed app or two
+      dashboards. A starter whose own server exits while `/healthz`
+      answers as this app reports "already running".
   - **The launcher reads `.env` the way the app does:** a note after a
     value (`PORT=3001  # note`) is not part of the value, and a `PORT`
     that is not a number is one clear problem.
@@ -222,6 +233,9 @@ be split into two pull requests if each half passes on its own.
     SQLite is built to survive that. Prove it: a test stops the server in
     the middle of an import, then opens the database and runs its
     integrity check.
+  - PR-02's command-line check still accepts any program that has this
+    folder's server file as an argument (`tail -f` or an editor opened on
+    it). The id closes that as well.
   - This may replace PR-02's command-line check on macOS and Linux, or sit
     beside it. Either way there is one rule in one place, and a test for
     each of: a record whose process is gone; a record whose number now
