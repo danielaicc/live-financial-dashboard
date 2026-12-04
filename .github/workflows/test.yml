@@ -10,20 +10,17 @@ permissions:
 
 jobs:
   test:
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            node: 22
-          - os: ubuntu-latest
-            node: 24
-          - os: macos-latest
-            node: 22
-          - os: windows-latest
-            node: 22
+          - { os: ubuntu-latest, node: 22, name: "test (22)" }
+          - { os: ubuntu-latest, node: 24, name: "test (24)" }
+          - { os: macos-latest, node: 22, name: "test (macos, 22)" }
+          - { os: windows-latest, node: 22, name: "test (windows, 22)" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
