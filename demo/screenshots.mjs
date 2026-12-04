@@ -64,6 +64,12 @@ const desktop = await (await browser.newContext({ viewport: { width: 1280, heigh
 for (const [name, hash] of SCREENS) await shoot(desktop, hash, `${name}.png`);
 const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true })).newPage();
 await shoot(phone, '#/overview', 'phone.png');
+
+// The picture shown when the demo's address is shared (demo/share.png).
+const card = await (await browser.newContext({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 })).newPage();
+const shot = fs.readFileSync(path.join(outDir, 'overview.png')).toString('base64');
+await card.setContent(fs.readFileSync(path.join(here, 'share-card.html'), 'utf8').replace('{{SCREENSHOT}}', `data:image/png;base64,${shot}`));
+await card.screenshot({ path: path.join(here, 'share.png') });
 await browser.close();
 server.close();
 
