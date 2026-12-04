@@ -700,19 +700,79 @@ function listJsFiles(dir) {
   return out;
 }
 
-const IMPORT_RE =
-  /(?:\b(?:import|export)\s+[^;]*?\bfrom\s*['"`]([^'"`]+)['"`]|\bimport\s*\(\s*['"`]([^'"`]+)['"`]\s*\)|\brequire\s*\(\s*['"`]([^'"`]+)['"`]\s*\))/g;
-
-// Matches dynamic import(...) or require(...) with any expression argument,
-// including built-up string concatenations, template literals, or path.join calls.
-const DYNAMIC_CALL_RE = /\b(?:import|require)\s*\(([^)]+)\)/g;
-const STRING_LITERAL_RE = /['"`]([^'"`]+)['"`]/g;
+/**
+ * Linear-time JS token scanner for import-boundary checks.
+ * Skips line (`//`) and block (`/* ... *\/`) comments completely so comments
+ * containing semicolons, quotes, or apostrophes cannot confuse import parsing.
+ */
+function scanJsTokens(text) {
+  const tokens = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && text[i - 1] !== '\\') {
+      if (text[i + 1] === '/') {
+        i += 2;
+        while (i < n && text[i] !== '\n') i += 1;
+        continue;
+      }
+      if (text[i + 1] === '*') {
+        i += 2;
+        while (i < n && !(text[i] === '*' && text[i + 1] === '/')) i += 1;
+        i += 2;
+        continue;
+      }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      let val = '';
+      while (j < n && text[j] !== quote) {
+        if (text[j] === '\\' && j + 1 < n) {
+          val += text[j + 1];
+          j += 2;
+          continue;
+        }
+        val += text[j];
+        j += 1;
+      }
+      tokens.push({ type: 'string', value: val });
+      i = j + 1;
+      continue;
+    }
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$') {
+      let j = i + 1;
+      while (
+        j < n &&
+        ((text[j] >= 'a' && text[j] <= 'z') ||
+          (text[j] >= 'A' && text[j] <= 'Z') ||
+          (text[j] >= '0' && text[j] <= '9') ||
+          text[j] === '_' ||
+          text[j] === '$')
+      ) {
+        j += 1;
+      }
+      tokens.push({ type: 'ident', value: text.slice(i, j) });
+      i = j;
+      continue;
+    }
+    tokens.push({ type: 'punct', value: ch });
+    i += 1;
+  }
+  return tokens;
+}
 
 /**
  * Scans every JS file under `srcDir` and returns any unauthorized file that
  * imports ANY file under `src/settings/` (preventing re-export bypasses,
- * multi-line imports, dynamic imports with built-up paths, or back-quoted paths)
- * or directly references `settings.json`.
+ * multi-line imports, comments containing semicolons/quotes, side-effect imports,
+ * dynamic imports with built-up paths, or back-quoted paths) or directly
+ * references `settings.json`.
  * Allowed files (architecture D6 rule 1): `src/runtime.js`, `src/config.js`,
  * and anything inside `src/settings/`.
  */
@@ -738,23 +798,28 @@ function findSettingsBoundaryViolations(srcDir) {
     if (allowed.has(abs) || abs.startsWith(settingsPrefix)) continue;
     const text = fs.readFileSync(abs, 'utf8');
     const rel = path.relative(srcDir, abs);
+    const tokens = scanJsTokens(text);
     let flagged = false;
+    let hasDynamicImport = false;
 
-    for (const match of text.matchAll(IMPORT_RE)) {
-      const spec = match[1] || match[2] || match[3];
-      if (pointsIntoSettings(abs, spec)) {
-        violations.push({ file: rel, specifier: spec });
-        flagged = true;
-      }
-    }
+    for (let i = 0; i < tokens.length && !flagged; i += 1) {
+      const tok = tokens[i];
+      if (tok.type !== 'ident') continue;
 
-    if (!flagged) {
-      // Catch dynamic import(...) / require(...) with built-up expressions like
-      // `import('../settings/' + name)` or `import(path.join('..', 'settings', 'store.js'))`,
-      // as well as multi-line string-concatenated specifiers.
-      for (const match of text.matchAll(DYNAMIC_CALL_RE)) {
-        const expr = match[1];
-        const parts = [...expr.matchAll(STRING_LITERAL_RE)].map((m) => m[1]);
+      // Dynamic import(...) or require(...)
+      if ((tok.value === 'import' || tok.value === 'require') && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
+        hasDynamicImport = true;
+        let depth = 0;
+        const parts = [];
+        for (let j = i + 1; j < tokens.length; j += 1) {
+          if (tokens[j].type === 'punct' && tokens[j].value === '(') depth += 1;
+          else if (tokens[j].type === 'punct' && tokens[j].value === ')') {
+            depth -= 1;
+            if (depth === 0) break;
+          } else if (tokens[j].type === 'string') {
+            parts.push(tokens[j].value);
+          }
+        }
         const joined = parts.join('');
         const pathJoined = parts.length ? path.join(...parts) : '';
         if (
@@ -762,29 +827,50 @@ function findSettingsBoundaryViolations(srcDir) {
           pointsIntoSettings(abs, joined) ||
           (pathJoined.startsWith('.') && pointsIntoSettings(abs, pathJoined))
         ) {
-          violations.push({ file: rel, specifier: expr.trim() });
+          violations.push({ file: rel, specifier: parts.join(' + ') });
           flagged = true;
-          break;
         }
+        continue;
       }
-    }
 
-    if (!flagged) {
-      // Also catch a built-up path stored in a variable before dynamic import(var),
-      // e.g. `const mod = '../settings/' + 'store.js'; import(mod);`.
-      const hasDynamicImport = /\b(?:import|require)\s*\(/.test(text);
-      if (hasDynamicImport) {
-        for (const m of text.matchAll(STRING_LITERAL_RE)) {
-          if (pointsIntoSettings(abs, m[1])) {
-            violations.push({ file: rel, specifier: m[1] });
-            flagged = true;
+      // Side-effect import: `import '../settings/store.js';`
+      if (tok.value === 'import' && tokens[i + 1]?.type === 'string') {
+        if (pointsIntoSettings(abs, tokens[i + 1].value)) {
+          violations.push({ file: rel, specifier: tokens[i + 1].value });
+          flagged = true;
+        }
+        continue;
+      }
+
+      // Static import / re-export: `import ... from '...'` or `export ... from '...'`
+      if (tok.value === 'import' || tok.value === 'export') {
+        for (let j = i + 1; j < tokens.length; j += 1) {
+          const cur = tokens[j];
+          if (cur.type === 'punct' && (cur.value === ';' || cur.value === '=' || cur.value === '(')) break;
+          if (cur.type === 'ident' && cur.value === 'from' && tokens[j + 1]?.type === 'string') {
+            if (pointsIntoSettings(abs, tokens[j + 1].value)) {
+              violations.push({ file: rel, specifier: tokens[j + 1].value });
+              flagged = true;
+            }
             break;
           }
         }
       }
     }
 
-    if (/['"`][^'"`]*settings\.json['"`]/.test(text)) {
+    if (!flagged && hasDynamicImport) {
+      // Catch a built-up path stored in a variable before dynamic import(var),
+      // e.g. `const base = '../settings/'; import(base + 'store.js');`.
+      for (const tok of tokens) {
+        if (tok.type === 'string' && pointsIntoSettings(abs, tok.value)) {
+          violations.push({ file: rel, specifier: tok.value });
+          flagged = true;
+          break;
+        }
+      }
+    }
+
+    if (tokens.some((tok) => tok.type === 'string' && tok.value.includes('settings.json'))) {
       violations.push({ file: rel, specifier: 'settings.json' });
     }
   }
@@ -812,6 +898,14 @@ test('D6 import boundary (Invariant I3): no module outside runtime.js, config.js
       "import {\n  x,\n} from\n  '../settings/store.js';\nexport default x;\n"
     );
     fs.writeFileSync(
+      path.join(tmpSrc, 'plaid', 'multiline-semicolon-comment.js'),
+      "import {\n  x, // the store; don't bypass D6\n} from '../settings/store.js';\nexport default x;\n"
+    );
+    fs.writeFileSync(
+      path.join(tmpSrc, 'plaid', 'side-effect.js'),
+      "import '../settings/store.js';\n"
+    );
+    fs.writeFileSync(
       path.join(tmpSrc, 'plaid', 'built-concat.js'),
       "export const load = (f) => import('../settings/' + f);\n"
     );
@@ -830,7 +924,9 @@ test('D6 import boundary (Invariant I3): no module outside runtime.js, config.js
       path.join('plaid', 'built-concat.js'),
       path.join('plaid', 'built-join.js'),
       path.join('plaid', 'built-var.js'),
+      path.join('plaid', 'multiline-semicolon-comment.js'),
       path.join('plaid', 'multiline.js'),
+      path.join('plaid', 'side-effect.js'),
       path.join('services', 'backtick.js'),
       path.join('services', 'direct.js'),
       path.join('services', 'via-reexport.js'),

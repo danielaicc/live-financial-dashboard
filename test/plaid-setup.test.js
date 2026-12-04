@@ -2959,25 +2959,32 @@ test('PR-06 (#57): 10-minute key-check window, 30s default limits, abort signal/
     await clientDefault.createLinkToken();
     assert.equal(seenTimeout, 30_000, 'createPlaidClient default timeout must be 30 seconds');
 
+    const ac = new AbortController();
+    let seenSignal = null;
+    let seenCallTimeout = null;
     const clientTimeout = createPlaidClient({
       enabled: true,
       clientId: 'client-timeout-msg',
       secret: 'secret-timeout-msg',
       env: 'sandbox',
-      adapter: async () => {
+      adapter: async (reqConfig) => {
+        seenSignal = reqConfig.signal;
+        seenCallTimeout = reqConfig.timeout;
         const err = new Error('timeout of 50ms exceeded');
         err.code = 'ECONNABORTED';
         throw err;
       },
     });
     await assert.rejects(
-      () => clientTimeout.createLinkToken({ timeoutMs: 50 }),
+      () => clientTimeout.createLinkToken({ signal: ac.signal, timeoutMs: 50 }),
       (err) =>
         err instanceof PlaidApiError &&
         err.code === 'PLAID_UNREACHABLE' &&
         err.type === 'TIMEOUT' &&
         err.message === 'The request to Plaid timed out.'
     );
+    assert.equal(seenSignal, ac.signal, 'createPlaidClient must forward the caller AbortSignal to reqConfig.signal');
+    assert.equal(seenCallTimeout, 50, 'createPlaidClient must forward per-call timeoutMs to reqConfig.timeout');
   }
 
   // (c) Default createPlaidSetupService (no selfTestTimeoutMs passed) uses 30s and passes signal + remaining timeoutMs to every call.
