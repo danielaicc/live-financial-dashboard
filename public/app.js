@@ -1710,9 +1710,10 @@ fetch('/api/version').then((r) => r.json()).then((v) => {
   const note = $('update-note');
   note.replaceChildren(
     h('strong', { text: `Version ${v.latest} is available. ` }),
-    'To update, open a terminal in the app\'s folder and run ',
-    h('code', { text: './update.sh' }),
-    '. Your data and settings are kept, and a backup is saved first. ',
+    ...(v.cloudHost
+      ? [`To update, redeploy the app from your ${v.cloudHost} dashboard (see docs/CLOUD.md). `]
+      : ['To update, open a terminal in the app\'s folder and run ', h('code', { text: './update.sh' }), '. ']),
+    'Your data and settings are kept, and a backup is saved first. ',
     h('a', { href: v.url, target: '_blank', rel: 'noopener', text: 'See what\'s new' }),
   );
   note.hidden = false;

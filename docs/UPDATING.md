@@ -37,6 +37,12 @@ Other options:
 ./update.sh --latest    # the very latest code, even if not released yet
 ```
 
+## On a cloud host
+
+`./update.sh` is for copies on your own computer or server. On Render,
+Railway or Fly.io you update from the host instead; each one's steps are in
+[CLOUD.md](CLOUD.md). The update note in the dashboard tells you the same.
+
 ## Your data is backed up first
 
 When a new version needs to change the database, the app saves a full copy

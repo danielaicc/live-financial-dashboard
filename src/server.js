@@ -33,7 +33,7 @@ const webLogin = config.web.enabled || config.web.loginOnMainPort
   : undefined;
 
 const pkg = readPackageInfo();
-const updates = createUpdateChecker({ currentVersion: pkg.version, repo: pkg.repo, enabled: config.updateCheck });
+const updates = createUpdateChecker({ currentVersion: pkg.version, repo: pkg.repo, enabled: config.updateCheck, cloudHost: config.cloudHost });
 
 const app = createApp({
   db,

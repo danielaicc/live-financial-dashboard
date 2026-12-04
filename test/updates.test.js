@@ -37,6 +37,8 @@ test('update checker reports a newer release and asks at most once a day', async
   const s = checker.status();
   assert.deepEqual([s.updateAvailable, s.latest, s.current], [true, '1.3.0', '1.2.0']);
   assert.equal(s.url, 'https://github.com/someone/app/releases/tag/v1.3.0');
+  assert.equal(s.cloudHost, null);
+  assert.equal(createUpdateChecker({ currentVersion: '1.0.0', repo: 'someone/app', cloudHost: 'Render', fetchImpl: release('v1.0.0') }).status().cloudHost, 'Render');
   checker.status();
   assert.equal(calls, 1);
   time += 25 * 60 * 60 * 1000;

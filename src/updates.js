@@ -29,7 +29,7 @@ export function compareVersions(a, b) {
  * that sends nothing about you or your data. It never downloads or installs
  * anything. Turn it off with UPDATE_CHECK=false in .env.
  */
-export function createUpdateChecker({ currentVersion, repo, enabled = true, fetchImpl = globalThis.fetch, now = () => Date.now() }) {
+export function createUpdateChecker({ currentVersion, repo, enabled = true, cloudHost = null, fetchImpl = globalThis.fetch, now = () => Date.now() }) {
   let latest = null;
   let checkedAt = 0;
   let inFlight = null;
@@ -71,6 +71,8 @@ export function createUpdateChecker({ currentVersion, repo, enabled = true, fetc
         latest: latest?.version ?? null,
         updateAvailable,
         url: updateAvailable ? latest.url : null,
+        // On a cloud host you update from its dashboard, not with ./update.sh.
+        cloudHost,
       };
     },
   };

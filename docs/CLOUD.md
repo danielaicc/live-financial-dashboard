@@ -1,0 +1,121 @@
+# Hosting it in the cloud
+
+You do not have to run the dashboard on your own computer. A cloud host can
+run it for you, always on, with an https address you open from any device.
+
+**Before you choose this, know the trade:** your financial data and bank
+access tokens will be stored on that company's servers instead of at home.
+The app protects itself with your password on every page, https, and a limit
+on wrong password tries, and nobody else gets an account. If you want the
+data to stay in your house, use [HOSTING.md](HOSTING.md) instead.
+
+## What any host needs
+
+The app is one small always-running program that saves to one file. So a
+host must offer three things, and that decides which ones fit:
+
+| Needed | Why |
+| --- | --- |
+| Runs a `Dockerfile` (a "container") all the time | It is a normal server, and it syncs your banks on a schedule |
+| A saved disk at `/app/data` | Your database lives there; without one, everything is lost at each restart |
+| Secret settings ("environment variables") | Your password and optional Plaid keys |
+
+| Host | Fits? | Setup | Rough cost |
+| --- | --- | --- | --- |
+| [Render](#render-one-click) | Yes | One click | Its smallest paid plan plus a small disk fee |
+| [Railway](#railway) | Yes | A few clicks | Paid by usage; its entry plan usually covers an app this small |
+| [Fly.io](#flyio) | Yes | Three commands | Paid by usage; among the cheapest for one small always-on app |
+| Any server with Docker (VPS) | Yes | [HOSTING.md, part E](HOSTING.md#e-a-cloud-server-vps) | The server's price |
+| Vercel, Netlify, Cloudflare Pages, GitHub Pages | **No** | | They run short-lived functions or plain files and have no saved disk, so the database cannot live there |
+
+Prices change, and free plans generally do not include a saved disk. Check
+the host's pricing page before you start. Expect a few dollars a month.
+
+Every option below turns the password on automatically, because the app is
+reachable from the internet.
+
+## Render (one click)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/danielaicc/live-financial-dashboard)
+
+1. Click the button and sign in to Render (or create an account).
+2. It asks for `PLAID_CLIENT_ID` and `PLAID_SECRET`. Leave both empty to
+   use bank files only, or paste your own keys ([PLAID.md](PLAID.md)).
+3. Click **Apply**. The first build takes a few minutes.
+4. Open the service, then **Environment**, and copy the value of
+   `APP_PASSWORD`. Render made a long random one for you. Save it in your
+   password manager. You may replace it with your own (12 or more
+   characters).
+5. Open the `onrender.com` address at the top of the page and sign in.
+
+The settings come from [`render.yaml`](../render.yaml): the smallest paid
+plan (a saved disk is not available on the free plan) and a 1 GB disk.
+
+- **Real banks:** after testing with Plaid's Sandbox, add `PLAID_ENV` with the
+  value `production` under Environment.
+- **Updating:** new versions are not installed by themselves. When you want
+  one, click **Manual Deploy**, then **Deploy latest commit**.
+
+## Railway
+
+1. Fork this repository on GitHub (the **Fork** button). In
+   [Railway](https://railway.com), choose **New Project**, then
+   **Deploy from GitHub repo**, and pick your fork.
+2. Open the service's **Variables** and add `APP_PASSWORD` with a password of
+   your own (12 or more characters; a password manager can make one). Add
+   `PLAID_CLIENT_ID` and `PLAID_SECRET` too if you link banks.
+3. Add a volume: right-click the project canvas (or press Command K) and
+   choose **Volume**, connect it to the service, and set the mount path to
+   `/app/data`. Without this step your data is lost at every restart.
+4. Under **Settings**, **Networking**, click **Generate Domain** and choose
+   port `3000`.
+5. Open the address and sign in.
+
+Railway builds from the `Dockerfile` using [`railway.json`](../railway.json).
+To update later, click **Sync fork** on your fork's GitHub page; Railway
+then rebuilds by itself.
+
+## Fly.io
+
+Install the [`fly` command](https://fly.io/docs/flyctl/install/), then in a
+terminal, in a copy of this repository:
+
+```sh
+fly launch --copy-config --no-deploy     # pick a name and region; keeps fly.toml's settings
+fly secrets set APP_PASSWORD='your-own-long-password'
+fly deploy
+```
+
+It prints an address like `https://your-name.fly.dev`. Open it and sign in.
+To link banks, also run
+`fly secrets set PLAID_CLIENT_ID=... PLAID_SECRET=...`. To update later:
+`git pull`, then `fly deploy`.
+
+[`fly.toml`](../fly.toml) asks for the smallest machine, kept running so
+your banks keep syncing, and a 1 GB saved disk.
+
+## Another host
+
+Anything that runs a Dockerfile with a saved disk works. Give it:
+
+- the disk mounted at `/app/data`
+- `APP_PASSWORD` (12 or more characters)
+- the port the app listens on: `3000`, or set `PORT` to what the host expects
+- if the page says "Host not allowed": `ALLOWED_HOSTS` set to the address the
+  host gave you, without `https://` (Render, Railway and Fly are recognized
+  automatically)
+
+## Good to know
+
+- **Use a strong password.** The sign-in page is on the public internet.
+  Wrong password tries are limited.
+- **Updates:** the dashboard shows a note when a new version is out
+  ([UPDATING.md](UPDATING.md)); install it with the host's steps above. A
+  backup of the database is saved on the disk first.
+- **Backups are yours to arrange.** Render, Railway and Fly can take
+  snapshots of the disk; turn that on in their dashboard.
+- **AI apps (MCP):** the AI link uses a second port, which one-address hosts
+  like these do not open. Use a server from [HOSTING.md](HOSTING.md) for it.
+- **Plaid on a phone:** banks that send you to their own site to sign in
+  need your cloud address added as a redirect address in the Plaid dashboard
+  ([PLAID.md](PLAID.md)).

@@ -192,7 +192,7 @@ export function createApp({ db, plaid, allowedHosts = [], afterLink = () => {}, 
 
   // Which version is installed, and whether a newer release is out.
   app.get('/api/version', (req, res) => {
-    res.json(updates ? updates.status() : { current: null, checking: false, latest: null, updateAvailable: false, url: null });
+    res.json(updates ? updates.status() : { current: null, checking: false, latest: null, updateAvailable: false, url: null, cloudHost: null });
   });
 
   app.post('/api/sync', async (req, res, next) => {
