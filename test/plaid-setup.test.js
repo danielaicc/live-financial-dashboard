@@ -6,9 +6,10 @@ import path from 'node:path';
 import { backupDatabase, openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { createRuntime } from '../src/runtime.js';
-import { PlaidApiError, REAUTH_ERROR_CODES } from '../src/plaid/client.js';
-import { PLAID_LINKS, explainPlaidError } from '../src/plaid/errors.js';
+import { PlaidApiError, REAUTH_ERROR_CODES, createPlaidClient } from '../src/plaid/client.js';
+import { PLAID_LINKS, explainPlaidError, isPlaidRateLimit, parseInvalidProducts } from '../src/plaid/errors.js';
 import { createPlaidSetupService } from '../src/plaid/setup.js';
+import { otherAccountProductionConnections, productionConnectionsUsed } from '../src/services/connections.js';
 import { dataStatus } from '../src/services/dashboard.js';
 import { clientFingerprint } from '../src/settings/store.js';
 import { syncConnection } from '../src/services/sync.js';
@@ -1426,11 +1427,12 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
     }
   }
 
-  // (c) Unwritable settings during rollback (works even as root and on Windows by replacing settings.json with a directory!) -> error does NOT claim previous settings were restored.
+  // (c) Unwritable settings during rollback (works even as root and on Windows by replacing settings.json with a directory!) -> error does NOT claim previous settings were restored, and logs ONLY the error type (never message/path).
   {
     const dir = mkTmpDir('pfd-item1c-');
     const fakeAcct = createFakePlaidAccount();
     let failAndBreakStore = false;
+    const errorLogs = [];
 
     const runtime = createRuntime({
       env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
@@ -1451,7 +1453,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       },
       log: () => {},
       warn: () => {},
-      error: () => {},
+      error: (...args) => errorLogs.push(args.join(' ')),
     });
     t.after(async () => {
       await runtime.stop();
@@ -1476,6 +1478,15 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       assert.equal(failed.status, 500);
       assert.doesNotMatch(failed.json.error, /Previous settings were restored/i);
       assert.match(failed.json.error, /Restoring the previous settings also failed/i);
+      assert.ok(
+        errorLogs.some((l) => l === '[reload] rollback failed: SettingsFileError'),
+        `rollback failure must log only the error type (got: ${JSON.stringify(errorLogs)})`
+      );
+      assert.equal(
+        errorLogs.some((l) => /EISDIR|illegal operation|Could not read/i.test(l) || l.includes(runtime.store.path)),
+        false,
+        'rollback failure log must never include the error message or file path'
+      );
     } finally {
       await runtime.stop();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -2692,6 +2703,979 @@ test('PR-06 (Item 17): input guards, self-test verifiedAt rules, counter semanti
   } finally {
     await rtFixed.stop();
     fs.rmSync(dirFixed, { recursive: true, force: true });
+  }
+});
+
+// --- 29. Issue #57: Limits and the connection count ---
+
+test('PR-06 (#57): connection count holds NULL-fingerprint rows, exchange TRIAL_CONNECTION_LIMIT, other-account NULL check, damaged-settings memory fallback, and practice cache hit/invalidation', { timeout: 20_000 }, async (t) => {
+  // (a) Rows with no fingerprint (NULL plaid_client) are counted by productionConnectionsUsed AND caught by otherAccountProductionConnections.
+  {
+    const db = openDatabase(':memory:');
+    try {
+      db.prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, plaid_client)
+         VALUES ('plaid', 'production', 'null-fp-1', 'tok-n1', 'Legacy Bank', NULL),
+                ('plaid', 'production', 'other-fp-1', 'tok-o1', 'Other Bank', 'fp-other-acct')`
+      ).run();
+      assert.equal(productionConnectionsUsed(db, 'fp-current'), 1, 'NULL-fingerprint row must be counted for current account');
+      assert.equal(
+        otherAccountProductionConnections(db, 'fp-new-acct', { includeUnassigned: true }),
+        2,
+        'otherAccountProductionConnections with includeUnassigned must count NULL-fingerprint rows too'
+      );
+    } finally {
+      db.close();
+    }
+  }
+
+  // (b) Live server: NULL-fingerprint row triggers 409 KEYS_BELONG_TO_ANOTHER_ACCOUNT on account switch,
+  // exchange TRIAL_CONNECTION_LIMIT returns code + help and raises counter to limit,
+  // and damaged settings.json answers from memory instead of 0.
+  {
+    const dir = mkTmpDir('pfd-57-limits-');
+    const acctA = createFakePlaidAccount({
+      clientId: 'client-57-aaa-1111111111',
+      sandboxSecret: 'sb-57-aaa-11111111111111111111',
+      productionSecret: 'pr-57-aaa-11111111111111111111',
+    });
+    const acctB = createFakePlaidAccount({
+      clientId: 'client-57-bbb-2222222222',
+      sandboxSecret: 'sb-57-bbb-22222222222222222222',
+      productionSecret: 'pr-57-bbb-22222222222222222222',
+    });
+    let exchangeThrowsTrialLimit = false;
+
+    const runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      plaidFactory: (cfg) => {
+        const base = cfg.clientId === acctB.account.clientId ? acctB.factory(cfg) : acctA.factory(cfg);
+        return {
+          ...base,
+          async exchangePublicToken(pub, opts) {
+            if (exchangeThrowsTrialLimit) {
+              throw new PlaidApiError('TRIAL_CONNECTION_LIMIT', 'Trial plan connection limit reached', 'ITEM_ERROR', 'req-ex-trial-57');
+            }
+            return base.exchangePublicToken(pub, opts);
+          },
+        };
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    try {
+      const addrs = await runtime.start();
+      const base = `http://127.0.0.1:${addrs.main.port}`;
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: acctA.account.clientId, secret: acctA.account.sandboxSecret, expect: 'sandbox' } })).status,
+        200
+      );
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: acctA.account.clientId, secret: acctA.account.productionSecret, expect: 'production' } })).status,
+        200
+      );
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/go-live', { method: 'POST', body: { plan: 'trial', backup: 'skipped', understoodLifetimeLimit: true } })).status,
+        200
+      );
+
+      // Insert ONLY a NULL-fingerprint Production row (no row with client A's fingerprint).
+      runtime.current.db
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, plaid_client)
+           VALUES ('plaid', 'production', 'unassigned-row-1', 'tok-unassigned-1', 'Unassigned Bank', NULL)`
+        )
+        .run();
+
+      // Switching to client B without confirm: 'REPLACE' must see the NULL-fingerprint row -> 409!
+      const switchRes = await jsonReq(base, '/api/setup/plaid/keys', {
+        method: 'POST',
+        body: { clientId: acctB.account.clientId, secret: acctB.account.productionSecret, expect: 'production' },
+      });
+      assert.equal(switchRes.status, 409);
+      assert.equal(switchRes.json.code, 'KEYS_BELONG_TO_ANOTHER_ACCOUNT');
+
+      // Remove the NULL row and test TRIAL_CONNECTION_LIMIT from Plaid on POST /api/link/exchange.
+      runtime.current.db.prepare('DELETE FROM connections').run();
+      exchangeThrowsTrialLimit = true;
+      const exLimit = await jsonReq(base, '/api/link/exchange', {
+        method: 'POST',
+        body: { publicToken: 'pub-hits-trial-limit' },
+      });
+      exchangeThrowsTrialLimit = false;
+      assert.equal(exLimit.status, 502);
+      assert.equal(exLimit.json.code, 'TRIAL_CONNECTION_LIMIT');
+      assert.match(exLimit.json.help?.title || '', /Trial plan/i);
+      assert.equal(exLimit.json.help?.link, PLAID_LINKS.overview);
+      assert.equal((await jsonReq(base, '/api/setup/plaid')).json.connections.used, 10, 'exchange TRIAL_CONNECTION_LIMIT must raise counter to limit');
+
+      // Now corrupt settings.json while DB has 0 rows -> /api/status must still answer 10 from memory, NOT 0!
+      fs.writeFileSync(runtime.store.path, '{damaged settings json', 'utf8');
+      const stAfterDamage = await jsonReq(base, '/api/status');
+      assert.equal(stAfterDamage.status, 200);
+      assert.equal(
+        stAfterDamage.json.productionConnectionsUsed,
+        10,
+        'with a damaged settings file and 0 DB rows, count must answer from memory rather than 0'
+      );
+    } finally {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // (c) Practice mode: cached count is used without re-opening the file when statKey matches,
+  // and a changed file (statKey changes) IS read again.
+  {
+    const dir = mkTmpDir('pfd-57-practice-cache-');
+    const fakeAcct = createFakePlaidAccount();
+    const fp = clientFingerprint(fakeAcct.account.clientId);
+    const prodPath = path.join(dir, 'finance-production.db');
+
+    const runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      plaidFactory: fakeAcct.factory,
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    try {
+      const addrs = await runtime.start();
+      const base = `http://127.0.0.1:${addrs.main.port}`;
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: fakeAcct.account.clientId, secret: fakeAcct.account.sandboxSecret, expect: 'sandbox' } })).status,
+        200
+      );
+      assert.equal((await jsonReq(base, '/api/setup/plaid/mode', { method: 'POST', body: { mode: 'sandbox' } })).status, 200);
+
+      // Seed 1 row in finance-production.db directly (stored counter stays 0, so count comes solely from the file).
+      const seed1 = openDatabase(prodPath);
+      seed1
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, plaid_client)
+           VALUES ('plaid', 'production', 'cache-row-1', 'tok-c1', 'Cache Bank 1', ?)`
+        )
+        .run(fp);
+      seed1.close();
+      // Remove any -wal/-shm sidecars and pin mtime to an exact whole second so utimesSync
+      // can reproduce the exact same mtimeMs (avoiding sub-ms truncation on Linux filesystems).
+      fs.rmSync(`${prodPath}-wal`, { force: true });
+      fs.rmSync(`${prodPath}-shm`, { force: true });
+      const pinnedTime = new Date(Date.UTC(2026, 11, 4, 12, 0, 0));
+      fs.utimesSync(prodPath, pinnedTime, pinnedTime);
+
+      // First two reads prime the practice-mode cache with count = 1 (the first readonly WAL
+      // open creates an empty -wal sidecar; the second caches the steady-state statKey).
+      const r1 = await jsonReq(base, '/api/status');
+      assert.equal(r1.status, 200);
+      assert.equal(r1.json.productionConnectionsUsed, 1);
+      const r2 = await jsonReq(base, '/api/status');
+      assert.equal(r2.status, 200);
+      assert.equal(r2.json.productionConnectionsUsed, 1);
+
+      // Save the valid DB bytes, then overwrite the file with non-SQLite bytes of the EXACT same
+      // length and restore the EXACT same pinned mtime. If practice mode uses the cache, it returns 1;
+      // if it re-opened the file per request, SQLite would fail and fall back to 0!
+      const validBytes = fs.readFileSync(prodPath);
+      fs.writeFileSync(prodPath, Buffer.alloc(validBytes.length, 0x58));
+      fs.utimesSync(prodPath, pinnedTime, pinnedTime);
+
+      const rCached = await jsonReq(base, '/api/status');
+      assert.equal(rCached.status, 200);
+      assert.equal(
+        rCached.json.productionConnectionsUsed,
+        1,
+        'practice mode must serve the cached count when the file stat key has not changed'
+      );
+
+      // Now restore the real DB and add a 2nd row (changing mtime & size) -> must re-read and report 2!
+      fs.writeFileSync(prodPath, validBytes);
+      const seed2 = openDatabase(prodPath);
+      seed2
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, plaid_client)
+           VALUES ('plaid', 'production', 'cache-row-2', 'tok-c2', 'Cache Bank 2', ?)`
+        )
+        .run(fp);
+      seed2.close();
+      // Ensure mtime advances distinctly even on coarse filesystems.
+      const future = new Date(Date.now() + 5000);
+      fs.utimesSync(prodPath, future, future);
+
+      const rUpdated = await jsonReq(base, '/api/status');
+      assert.equal(rUpdated.status, 200);
+      assert.equal(
+        rUpdated.json.productionConnectionsUsed,
+        2,
+        'practice mode must re-read finance-production.db once the file changes'
+      );
+    } finally {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+// --- 30. Issue #57: Time limits and rate limits ---
+
+test('PR-06 (#57): 10-minute key-check window, 30s default limits, abort signal/remaining time forwarding, failed self-test rate limit, and type/code-only rate limits', { timeout: 20_000 }, async (t) => {
+  // (a) Rate limit recognised by type alone AND by code alone in both isPlaidRateLimit and explainPlaidError.
+  assert.equal(isPlaidRateLimit({ type: 'RATE_LIMIT_EXCEEDED', code: 'UNLISTED_CODE' }), true);
+  assert.equal(isPlaidRateLimit({ type: 'INVALID_REQUEST', code: 'RATE_LIMIT' }), true);
+  assert.equal(isPlaidRateLimit({ code: 'TRANSACTIONS_LIMIT' }), true);
+  assert.equal(isPlaidRateLimit({ type: 'INVALID_REQUEST', code: 'INVALID_API_KEYS' }), false);
+  assert.equal(explainPlaidError('UNLISTED_CODE', { type: 'RATE_LIMIT_EXCEEDED' }).title, 'Too many requests');
+  assert.equal(explainPlaidError('RATE_LIMIT').title, 'Too many requests');
+  assert.equal(explainPlaidError('ACCOUNTS_LIMIT').title, 'Too many requests');
+
+  // (b) Real createPlaidClient defaults to a 30-second timeout and maps timeout/abort to "The request to Plaid timed out."
+  {
+    let seenTimeout = null;
+    const clientDefault = createPlaidClient({
+      enabled: true,
+      clientId: 'client-default-timeout',
+      secret: 'secret-default-timeout',
+      env: 'sandbox',
+      adapter: async (reqConfig) => {
+        seenTimeout = reqConfig.timeout;
+        return { status: 200, data: { link_token: 'lt-1', expiration: '2026-12-05T00:00:00Z' }, headers: {}, config: reqConfig };
+      },
+    });
+    await clientDefault.createLinkToken();
+    assert.equal(seenTimeout, 30_000, 'createPlaidClient default timeout must be 30 seconds');
+
+    const ac = new AbortController();
+    let seenSignal = null;
+    let seenCallTimeout = null;
+    const clientTimeout = createPlaidClient({
+      enabled: true,
+      clientId: 'client-timeout-msg',
+      secret: 'secret-timeout-msg',
+      env: 'sandbox',
+      adapter: async (reqConfig) => {
+        seenSignal = reqConfig.signal;
+        seenCallTimeout = reqConfig.timeout;
+        const err = new Error('timeout of 50ms exceeded');
+        err.code = 'ECONNABORTED';
+        throw err;
+      },
+    });
+    await assert.rejects(
+      () => clientTimeout.createLinkToken({ signal: ac.signal, timeoutMs: 50 }),
+      (err) =>
+        err instanceof PlaidApiError &&
+        err.code === 'PLAID_UNREACHABLE' &&
+        err.type === 'TIMEOUT' &&
+        err.message === 'The request to Plaid timed out.'
+    );
+    assert.equal(seenSignal, ac.signal, 'createPlaidClient must forward the caller AbortSignal to reqConfig.signal');
+    assert.equal(seenCallTimeout, 50, 'createPlaidClient must forward per-call timeoutMs to reqConfig.timeout');
+  }
+
+  // (c) Default createPlaidSetupService (no selfTestTimeoutMs passed) uses 30s and passes signal + remaining timeoutMs to every call.
+  {
+    const keyCallOpts = [];
+    const selfTestCallOpts = [];
+    const svc = createPlaidSetupService({
+      getSnapshot: () => ({
+        managedBy: 'app',
+        lockedReason: null,
+        mode: 'real',
+        plaidEnabled: true,
+        clientIdHint: '1234',
+        keys: { sandbox: { saved: true, verifiedAt: null }, production: { saved: false, verifiedAt: null } },
+        products: {
+          sandbox: { transactions: 'ok', liabilities: 'ok' },
+          production: { transactions: 'unknown', liabilities: 'unknown' },
+        },
+        plan: null,
+        liveSince: null,
+        connectionsUsed: 0,
+        connectionLimit: 10,
+        databasePathForced: false,
+        advanced: { linkMode: 'auto', linkModeManagedBy: 'app', redirectUri: null, redirectUriManagedBy: 'app', redirectUriToRegister: null },
+      }),
+      inspectKeysState: () => ({ hasSavedClientId: true, slotOccupied: false, clientChanged: false, hasOtherAccountProductionConnections: false }),
+      resolveEffectiveClientId: () => 'client-default-30s',
+      createTempPlaidClient: ({ env }) => ({
+        async createLinkToken(opts) {
+          keyCallOpts.push({ env, opts });
+          // Throw INVALID_API_KEYS on first env so second env is also probed with signal + remaining timeoutMs.
+          throw new PlaidApiError('INVALID_API_KEYS', 'bad keys', 'INVALID_INPUT');
+        },
+      }),
+      createSavedSandboxClient: () => ({
+        async createSandboxPublicToken(inst, prods, opts) {
+          selfTestCallOpts.push({ fn: 'createSandboxPublicToken', opts });
+          return { publicToken: 'pt-1' };
+        },
+        async exchangePublicToken(pub, opts) {
+          selfTestCallOpts.push({ fn: 'exchangePublicToken', opts });
+          return { accessToken: 'at-1', itemId: 'item-1' };
+        },
+        async getAccounts(tok, opts) {
+          selfTestCallOpts.push({ fn: 'getAccounts', opts });
+          return [{ account_id: 'a1' }];
+        },
+        async removeItem(tok, opts) {
+          selfTestCallOpts.push({ fn: 'removeItem', opts });
+          return { removed: true };
+        },
+      }),
+      mutatePlaidAndReload: async () => {},
+      markSandboxVerified: () => {},
+      createManualBackup: () => ({ ok: true, body: { ok: true } }),
+    });
+
+    const keyRes = await svc.saveKeys({ clientId: 'client-default-30s', secret: 'wrong-secret', expect: 'sandbox' });
+    assert.equal(keyRes.statusCode, 422);
+    assert.equal(keyCallOpts.length, 2, 'key check probes both environments on INVALID_API_KEYS');
+    for (const c of keyCallOpts) {
+      assert.ok(c.opts?.signal instanceof AbortSignal, `key-check ${c.env} must receive AbortSignal`);
+      assert.ok(
+        c.opts?.timeoutMs > 25_000 && c.opts?.timeoutMs <= 30_000,
+        `key-check default timeoutMs must be ~30s (got ${c.opts?.timeoutMs})`
+      );
+    }
+
+    const stRes = await svc.runSelfTest();
+    assert.equal(stRes.statusCode, 200);
+    assert.equal(selfTestCallOpts.length, 4);
+    for (const c of selfTestCallOpts) {
+      assert.ok(c.opts?.signal instanceof AbortSignal, `self-test ${c.fn} must receive AbortSignal`);
+      assert.ok(
+        c.opts?.timeoutMs > 25_000 && c.opts?.timeoutMs <= 30_000,
+        `self-test ${c.fn} default timeoutMs must be ~30s (got ${c.opts?.timeoutMs})`
+      );
+    }
+  }
+
+  // (d) createRuntime forwards selfTestTimeoutMs to BOTH createTempPlaidClient and createSavedSandboxClient,
+  // key-check window is a full 10 minutes (9 min still 429), and failed self-tests count toward the 6/10 min limit.
+  {
+    const dir = mkTmpDir('pfd-57-limits-rt-');
+    let clockMs = Date.UTC(2026, 11, 4, 16, 0, 0);
+    const fakeAcct = createFakePlaidAccount();
+    const observedTimeouts = [];
+    let failSelfTest = false;
+
+    const runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      now: () => clockMs,
+      selfTestTimeoutMs: 4321,
+      plaidFactory: (cfg) => {
+        if (cfg.enabled) observedTimeouts.push(cfg.timeoutMs);
+        const base = fakeAcct.factory(cfg);
+        return {
+          ...base,
+          async createSandboxPublicToken(inst, prods, opts) {
+            if (failSelfTest) {
+              throw new PlaidApiError('INTERNAL_SERVER_ERROR', 'sandbox down', 'API_ERROR');
+            }
+            return base.createSandboxPublicToken(inst, prods, opts);
+          },
+        };
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    try {
+      const addrs = await runtime.start();
+      const base = `http://127.0.0.1:${addrs.main.port}`;
+
+      // Save Sandbox keys (exercises createTempPlaidClient).
+      observedTimeouts.length = 0;
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: fakeAcct.account.clientId, secret: fakeAcct.account.sandboxSecret, expect: 'sandbox' } })).status,
+        200
+      );
+      assert.ok(observedTimeouts.includes(4321), 'runtime must pass selfTestTimeoutMs to createTempPlaidClient');
+
+      // Run self-test (exercises createSavedSandboxClient).
+      observedTimeouts.length = 0;
+      failSelfTest = true;
+      for (let i = 0; i < 6; i++) {
+        const failRes = await jsonReq(base, '/api/setup/plaid/self-test', { method: 'POST', body: {} });
+        assert.equal(failRes.status, 422, `failed self-test #${i + 1} should return 422`);
+      }
+      assert.ok(observedTimeouts.includes(4321), 'runtime must pass selfTestTimeoutMs to createSavedSandboxClient');
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/self-test', { method: 'POST', body: {} })).status,
+        429,
+        '6 failed self-tests must exhaust the 6-per-10-minute self-test limit'
+      );
+
+      // Exhaust remaining 5 key-check attempts (1 was used above), then verify 9 minutes is STILL 429!
+      for (let i = 0; i < 5; i++) {
+        assert.equal(
+          (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: 'bad-id', secret: 'bad-sec', expect: 'sandbox' } })).status,
+          422
+        );
+      }
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: 'bad-id', secret: 'bad-sec', expect: 'sandbox' } })).status,
+        429
+      );
+      clockMs += 9 * 60 * 1000;
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: 'bad-id', secret: 'bad-sec', expect: 'sandbox' } })).status,
+        429,
+        'key-check window must be 10 minutes (still 429 after 9 minutes)'
+      );
+      clockMs += 61 * 1000;
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: 'bad-id', secret: 'bad-sec', expect: 'sandbox' } })).status,
+        422,
+        'key-check must succeed again after 10 minutes'
+      );
+    } finally {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+// --- 31. Issue #57: Status answer, self-test args, swapped hint exclusivity, other-env INVALID_PRODUCT, help table rows & links ---
+
+test('PR-06 (#57): status fields, cloud lockedReason, self-test institution/products, swapped hint exclusivity, other-env INVALID_PRODUCT, and exact help table entries/links', { timeout: 20_000 }, async (t) => {
+  // (a) Help table exact entries, INVALID_PRODUCT naming, parseInvalidProducts allow-list, and exact deep links.
+  assert.equal(PLAID_LINKS.trial, 'https://dashboard.plaid.com/trial-plan');
+  assert.equal(PLAID_LINKS.oauthStatus, 'https://dashboard.plaid.com/activity/status/oauth-institutions');
+
+  const hMfa = explainPlaidError('INVALID_MFA');
+  assert.equal(hMfa.title, 'The bank needs you to sign in again');
+  assert.match(hMfa.action, /Reconnect/);
+
+  const hRedirect = explainPlaidError('INVALID_FIELD', { message: 'invalid redirect_uri' });
+  assert.equal(hRedirect.title, 'The saved redirect address is not registered with Plaid');
+  assert.equal(hRedirect.link, PLAID_LINKS.api);
+  const hOtherField = explainPlaidError('INVALID_FIELD', { message: 'bad country_code' });
+  assert.match(hOtherField.title, /INVALID_FIELD/);
+
+  const hTrial = explainPlaidError('TRIAL_CONNECTION_LIMIT');
+  assert.equal(hTrial.title, "You have used all the bank connections on Plaid's Trial plan");
+  assert.equal(hTrial.link, PLAID_LINKS.overview);
+
+  const hNotFound = explainPlaidError('ITEM_NOT_FOUND');
+  assert.equal(hNotFound.title, 'This connection no longer matches your Plaid keys');
+  assert.match(hNotFound.action, /different Plaid account/i);
+
+  const hPendingDisc = explainPlaidError('PENDING_DISCONNECT');
+  assert.equal(hPendingDisc.title, 'The bank needs you to sign in again');
+  assert.equal(hPendingDisc.action, 'Click Reconnect. It does not use a new connection.');
+
+  const hProdSingle = explainPlaidError('INVALID_PRODUCT', { message: 'not enabled: [liabilities]' });
+  assert.match(hProdSingle.action, /Turn on Liabilities in your Plaid Dashboard\./);
+  const hProdMulti = explainPlaidError('INVALID_PRODUCT', { message: 'not enabled: [transactions, liabilities]' });
+  assert.match(hProdMulti.action, /Turn on Transactions and Liabilities in your Plaid Dashboard\./);
+  assert.deepEqual(parseInvalidProducts('not enabled: ["transactions", "made_up_secret", "auth"]'), ['transactions', 'auth']);
+
+  // (b) lockedReason names the cloud host when running on a cloud host (e.g. Render).
+  {
+    const dir = mkTmpDir('pfd-57-cloud-');
+    const runtime = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        RENDER: 'true',
+        PLAID_CLIENT_ID: 'cloud-client',
+        PLAID_SECRET: 'cloud-secret',
+        PLAID_ENV: 'sandbox',
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dir,
+      plaidFactory: createFakePlaidAccount().factory,
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    try {
+      const addrs = await runtime.start();
+      const base = `http://127.0.0.1:${addrs.main.port}`;
+      const st = await jsonReq(base, '/api/setup/plaid');
+      assert.equal(st.status, 200);
+      assert.equal(st.json.managedBy, 'environment');
+      assert.equal(st.json.lockedReason, "Your keys are set in Render's environment settings.");
+      assert.strictEqual(st.json.connections.pending, 0);
+    } finally {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // (c) Self-test uses ins_109508 + ['transactions'], clean_up is { ok: true, skipped: true } when nothing made,
+  // nextStep stays enter_keys without verified Sandbox secret, go-live switches sandbox -> real,
+  // changed client_id clears other env's products, swapped hint is exclusive, and other-env INVALID_PRODUCT counts as accepted.
+  {
+    const dir = mkTmpDir('pfd-57-status-');
+    const acctA = createFakePlaidAccount({
+      clientId: '1234567890abcdef12345678', // 24 hex
+      sandboxSecret: 'abcdef1234567890abcdef12345678', // 30 hex
+      productionSecret: 'fedcba0987654321fedcba09876543', // 30 hex
+    });
+    const acctB = createFakePlaidAccount({
+      clientId: 'bbbbbbbbbbbbbbbbbbbbbbbb',
+      sandboxSecret: 'cccccccccccccccccccccccccccccc',
+      productionSecret: 'dddddddddddddddddddddddddddddd',
+    });
+    const sandboxPublicCalls = [];
+    let failCreateSandbox = false;
+    let otherEnvInvalidProductMode = false;
+
+    const runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      plaidFactory: (cfg) => {
+        const base = cfg.clientId === acctB.account.clientId ? acctB.factory(cfg) : acctA.factory(cfg);
+        return {
+          ...base,
+          async createLinkToken(opts) {
+            if (otherEnvInvalidProductMode) {
+              if (cfg.env === 'production') {
+                throw new PlaidApiError('INVALID_API_KEYS', 'invalid', 'INVALID_INPUT');
+              }
+              throw new PlaidApiError('INVALID_PRODUCT', 'not enabled: [transactions]', 'INVALID_INPUT');
+            }
+            return base.createLinkToken(opts);
+          },
+          async createSandboxPublicToken(institutionId, products, opts) {
+            sandboxPublicCalls.push({ institutionId, products });
+            if (failCreateSandbox) {
+              throw new PlaidApiError('INTERNAL_SERVER_ERROR', 'boom', 'API_ERROR');
+            }
+            return base.createSandboxPublicToken(institutionId, products, opts);
+          },
+        };
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    try {
+      const addrs = await runtime.start();
+      const base = `http://127.0.0.1:${addrs.main.port}`;
+
+      // Non-swapped wrong keys -> NO swapped hint.
+      const normalWrong = await jsonReq(base, '/api/setup/plaid/keys', {
+        method: 'POST',
+        body: { clientId: '000000000000000000000000', secret: '111111111111111111111111111111', expect: 'sandbox' },
+      });
+      assert.equal(normalWrong.status, 422);
+      assert.equal(normalWrong.json.outcome, 'KEYS_NOT_RECOGNISED');
+      assert.doesNotMatch(normalWrong.json.help.action, /swapped/i, 'normal-length wrong keys must NOT show swapped hint');
+
+      // Swapped-length wrong keys -> DOES show swapped hint.
+      const swappedWrong = await jsonReq(base, '/api/setup/plaid/keys', {
+        method: 'POST',
+        body: { clientId: '111111111111111111111111111111', secret: '000000000000000000000000', expect: 'sandbox' },
+      });
+      assert.equal(swappedWrong.status, 422);
+      assert.equal(swappedWrong.json.outcome, 'KEYS_NOT_RECOGNISED');
+      assert.match(swappedWrong.json.help.action, /swapped/i, 'swapped-length wrong keys must show swapped hint');
+
+      // INVALID_PRODUCT on the other environment counts as "accepted there" -> SECRET_IS_FOR_OTHER_ENVIRONMENT.
+      otherEnvInvalidProductMode = true;
+      const otherProdRes = await jsonReq(base, '/api/setup/plaid/keys', {
+        method: 'POST',
+        body: { clientId: acctA.account.clientId, secret: acctA.account.sandboxSecret, expect: 'production' },
+      });
+      otherEnvInvalidProductMode = false;
+      assert.equal(otherProdRes.status, 422);
+      assert.equal(otherProdRes.json.outcome, 'SECRET_IS_FOR_OTHER_ENVIRONMENT');
+
+      // Save Sandbox keys when createSandboxPublicToken fails -> clean_up is { ok: true, skipped: true } and nextStep stays enter_keys!
+      failCreateSandbox = true;
+      const sbFailed = await jsonReq(base, '/api/setup/plaid/keys', {
+        method: 'POST',
+        body: { clientId: acctA.account.clientId, secret: acctA.account.sandboxSecret, expect: 'sandbox' },
+      });
+      failCreateSandbox = false;
+      assert.equal(sbFailed.status, 422);
+      assert.equal(sbFailed.json.outcome, 'SELF_TEST_FAILED');
+      const cleanUpCheck = sbFailed.json.checks.find((c) => c.id === 'clean_up');
+      assert.deepEqual(cleanUpCheck, { id: 'clean_up', ok: true, skipped: true });
+      assert.equal(sbFailed.json.status.nextStep, 'enter_keys', 'unverified Sandbox secret must keep nextStep = enter_keys');
+      assert.strictEqual(sbFailed.json.status.connections.pending, 0);
+
+      // Run passing self-test -> verify institutionId is ins_109508 and products is ['transactions'].
+      sandboxPublicCalls.length = 0;
+      const stPass = await jsonReq(base, '/api/setup/plaid/self-test', { method: 'POST', body: {} });
+      assert.equal(stPass.status, 200);
+      assert.equal(sandboxPublicCalls.length, 1);
+      assert.equal(sandboxPublicCalls[0].institutionId, 'ins_109508');
+      assert.deepEqual(sandboxPublicCalls[0].products, ['transactions']);
+
+      // Save Production keys, switch to practice (sandbox) mode, then go-live -> MUST switch mode back to 'real'!
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: acctA.account.clientId, secret: acctA.account.productionSecret, expect: 'production' } })).status,
+        200
+      );
+      assert.equal((await jsonReq(base, '/api/setup/plaid/mode', { method: 'POST', body: { mode: 'sandbox' } })).status, 200);
+      assert.equal((await jsonReq(base, '/api/setup/plaid')).json.mode, 'sandbox');
+      const liveRes = await jsonReq(base, '/api/setup/plaid/go-live', {
+        method: 'POST',
+        body: { plan: 'trial', backup: 'skipped', understoodLifetimeLimit: true },
+      });
+      assert.equal(liveRes.status, 200);
+      assert.equal(liveRes.json.status.mode, 'real', 'go-live must switch mode from sandbox to real');
+      assert.equal((await jsonReq(base, '/api/setup/plaid')).json.mode, 'real');
+
+      // Both sandbox and production products are currently 'ok'. Changing client_id via Production clears sandbox products!
+      const beforeChange = (await jsonReq(base, '/api/setup/plaid')).json;
+      assert.deepEqual(beforeChange.products.sandbox, { transactions: 'ok', liabilities: 'ok' });
+      const changedAcct = await jsonReq(base, '/api/setup/plaid/keys', {
+        method: 'POST',
+        body: { clientId: acctB.account.clientId, secret: acctB.account.productionSecret, expect: 'production' },
+      });
+      assert.equal(changedAcct.status, 200);
+      assert.deepEqual(
+        changedAcct.json.status.products.sandbox,
+        { transactions: 'unknown', liabilities: 'unknown' },
+        'changing client_id must clear the other environment product results'
+      );
+    } finally {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+// --- 32. Issue #57: Liabilities & Backups ---
+
+test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed memory tracking, damaged settings tolerance, and backup temp-file/numeric-sort/self-preservation/response-shape', { timeout: 20_000 }, async (t) => {
+  // (a) Real createPlaidClient asks for Liabilities by default and omits it when includeLiabilities: false.
+  {
+    const bodies = [];
+    const client = createPlaidClient({
+      enabled: true,
+      clientId: 'client-liab-req',
+      secret: 'secret-liab-req',
+      env: 'sandbox',
+      adapter: async (reqConfig) => {
+        bodies.push(JSON.parse(reqConfig.data));
+        return { status: 200, data: { link_token: 'lt-liab', expiration: '2026-12-05T00:00:00Z' }, headers: {}, config: reqConfig };
+      },
+    });
+    await client.createLinkToken();
+    await client.createLinkToken({ includeLiabilities: false });
+    assert.deepEqual(bodies[0].additional_consented_products, ['liabilities'], 'createLinkToken must ask for liabilities by default');
+    assert.equal(bodies[1].additional_consented_products, undefined, 'includeLiabilities: false must omit additional_consented_products');
+  }
+
+  // (b) /api/link/token retries without Liabilities ONLY when Liabilities alone is refused (NOT transactions or both).
+  {
+    const db = openDatabase(':memory:');
+    let failMessage = 'not enabled: [transactions]';
+    let calls = 0;
+    const app = createApp({
+      db,
+      plaid: {
+        env: 'sandbox',
+        enabled: true,
+        async createLinkToken({ includeLiabilities = true } = {}) {
+          calls++;
+          if (includeLiabilities) {
+            throw new PlaidApiError('INVALID_PRODUCT', failMessage, 'INVALID_INPUT');
+          }
+          return { linkToken: 'lt-retry', expiration: '2026-12-05T00:00:00Z' };
+        },
+      },
+    });
+    const srv = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    t.after(() => {
+      srv.close();
+      db.close();
+    });
+
+    try {
+      // Only transactions refused -> must NOT retry!
+      calls = 0;
+      failMessage = 'not enabled: [transactions]';
+      const rTx = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+      assert.equal(rTx.status, 502);
+      assert.equal(calls, 1, 'must not retry without Liabilities when transactions was refused');
+
+      // Both transactions and liabilities refused -> must NOT retry!
+      calls = 0;
+      failMessage = 'not enabled: [transactions, liabilities]';
+      const rBoth = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+      assert.equal(rBoth.status, 502);
+      assert.equal(calls, 1, 'must not retry without Liabilities when both transactions and liabilities were refused');
+
+      // Only liabilities refused -> retries once with includeLiabilities: false!
+      calls = 0;
+      failMessage = 'not enabled: [liabilities]';
+      const rLiab = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+      assert.equal(rLiab.status, 200);
+      assert.equal(calls, 2);
+    } finally {
+      srv.close();
+      db.close();
+    }
+  }
+
+  // (c) Env-managed keys keep Liabilities status in memory (and self-heal); damaged settings.json never breaks recording Liabilities.
+  {
+    const dirEnv = mkTmpDir('pfd-57-liab-env-');
+    let refuseLiab = true;
+    const rtEnv = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        PLAID_CLIENT_ID: 'env-liab-client',
+        PLAID_SECRET: 'env-liab-secret',
+        PLAID_ENV: 'sandbox',
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dirEnv,
+      plaidFactory: () => ({
+        env: 'sandbox',
+        enabled: true,
+        async createLinkToken({ includeLiabilities = true } = {}) {
+          if (refuseLiab && includeLiabilities) {
+            throw new PlaidApiError('INVALID_PRODUCT', 'not enabled: [liabilities]', 'INVALID_INPUT');
+          }
+          return { linkToken: 'lt-env', expiration: '2026-12-05T00:00:00Z' };
+        },
+      }),
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await rtEnv.stop();
+      fs.rmSync(dirEnv, { recursive: true, force: true });
+    });
+
+    try {
+      const addrs = await rtEnv.start();
+      const base = `http://127.0.0.1:${addrs.main.port}`;
+      assert.equal((await jsonReq(base, '/api/link/token', { method: 'POST', body: {} })).status, 200);
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid')).json.products.sandbox.liabilities,
+        'missing',
+        'env-managed keys must keep Liabilities missing status in memory'
+      );
+      assert.equal(fs.existsSync(rtEnv.store.path), false, 'env-managed runtime must not write settings.json');
+
+      refuseLiab = false;
+      assert.equal((await jsonReq(base, '/api/link/token', { method: 'POST', body: {} })).status, 200);
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid')).json.products.sandbox.liabilities,
+        'ok',
+        'env-managed Liabilities status must self-heal to ok in memory'
+      );
+    } finally {
+      await rtEnv.stop();
+      fs.rmSync(dirEnv, { recursive: true, force: true });
+    }
+
+    // App-managed keys + damaged settings.json -> recording Liabilities status must NOT break /api/link/token!
+    const dirDmg = mkTmpDir('pfd-57-liab-dmg-');
+    const fakeAcct = createFakePlaidAccount();
+    let refuseDmgLiab = true;
+    const rtDmg = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dirDmg,
+      plaidFactory: (cfg) => {
+        const base = fakeAcct.factory(cfg);
+        return {
+          ...base,
+          async createLinkToken(opts = {}) {
+            if (refuseDmgLiab && opts.includeLiabilities !== false) {
+              throw new PlaidApiError('INVALID_PRODUCT', 'not enabled: [liabilities]', 'INVALID_INPUT');
+            }
+            return base.createLinkToken(opts);
+          },
+        };
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await rtDmg.stop();
+      fs.rmSync(dirDmg, { recursive: true, force: true });
+    });
+
+    try {
+      const addrs = await rtDmg.start();
+      const base = `http://127.0.0.1:${addrs.main.port}`;
+      refuseDmgLiab = false;
+      assert.equal(
+        (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: fakeAcct.account.clientId, secret: fakeAcct.account.sandboxSecret, expect: 'sandbox' } })).status,
+        200
+      );
+      assert.equal((await jsonReq(base, '/api/setup/plaid/mode', { method: 'POST', body: { mode: 'sandbox' } })).status, 200);
+
+      // Corrupt settings.json, then trigger BOTH 'missing' and 'ok' Liabilities recordings -> both must return 200!
+      fs.writeFileSync(rtDmg.store.path, '{corrupt settings', 'utf8');
+      refuseDmgLiab = true;
+      assert.equal((await jsonReq(base, '/api/link/token', { method: 'POST', body: {} })).status, 200);
+      refuseDmgLiab = false;
+      assert.equal((await jsonReq(base, '/api/link/token', { method: 'POST', body: {} })).status, 200);
+    } finally {
+      await rtDmg.stop();
+      fs.rmSync(dirDmg, { recursive: true, force: true });
+    }
+  }
+
+  // (d) Backups: VACUUM INTO writes to temp name first, names sort numerically (-10 after -9),
+  // newly created backup is never deleted even when newer-named files exist, and POST /api/backups returns ONLY { ok, filename, createdAt }.
+  {
+    const dir = mkTmpDir('pfd-57-backups-');
+    const dbPath = path.join(dir, 'finance-production.db');
+    const db = openDatabase(dbPath);
+    t.after(() => {
+      try {
+        db.close();
+      } catch {
+        // Already closed.
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    try {
+      // 1. Spy on VACUUM INTO target to prove it writes to a hidden .tmp file first, then atomically renames.
+      const vacuumTargets = [];
+      const proxyDb = {
+        prepare(sql) {
+          const stmt = db.prepare(sql);
+          if (sql.includes('VACUUM INTO')) {
+            return {
+              run(target) {
+                vacuumTargets.push(target);
+                return stmt.run(target);
+              },
+            };
+          }
+          return stmt;
+        },
+      };
+      const firstFile = backupDatabase(proxyDb, dbPath, 'manual', { manual: true });
+      assert.equal(vacuumTargets.length, 1);
+      assert.match(
+        path.basename(vacuumTargets[0]),
+        /^\.backup\.\d+\.[0-9a-f]+\.tmp$/,
+        `backup must write to a hidden temp filename first (got ${vacuumTargets[0]})`
+      );
+      assert.notEqual(vacuumTargets[0], firstFile);
+      assert.equal(fs.existsSync(vacuumTargets[0]), false, 'temp file must be renamed away');
+      assert.equal(fs.existsSync(firstFile), true);
+
+      // 2. Numeric sort: create 11 backups in the same second (-2 .. -11) -> newest 5 must be -7, -8, -9, -10, -11 (proving -10 sorts AFTER -9!).
+      const backupsDir = path.join(dir, 'backups');
+      for (const f of fs.readdirSync(backupsDir)) fs.rmSync(path.join(backupsDir, f), { force: true });
+      const created = [];
+      for (let i = 0; i < 11; i++) {
+        created.push(path.basename(backupDatabase(db, dbPath, 'manual', { manual: true })));
+      }
+      const remaining = fs.readdirSync(backupsDir).filter((f) => f.endsWith('.db'));
+      assert.equal(remaining.length, 5);
+      // The last 5 created names must be the exact 5 that survived (including -10 and -11 when all 11 share one second).
+      assert.deepEqual(
+        remaining.sort(),
+        created.slice(-5).sort(),
+        'newest 5 backups must be retained using numeric suffix order (-10 after -9)'
+      );
+      // Also prove -10 sorts after -9 explicitly by seeding same-stem -8, -9, -10 with 3 older files and making 1 backup.
+      for (const f of fs.readdirSync(backupsDir)) fs.rmSync(path.join(backupsDir, f), { force: true });
+      const stem = 'finance-production-manual-20200101T000000';
+      for (const suffix of ['', '-2', '-8', '-9', '-10']) {
+        fs.writeFileSync(path.join(backupsDir, `${stem}${suffix}.db`), 'x');
+      }
+      const afterNum = path.basename(backupDatabase(db, dbPath, 'manual', { manual: true }));
+      const keptAfterNum = new Set(fs.readdirSync(backupsDir));
+      assert.equal(keptAfterNum.size, 5);
+      assert.equal(keptAfterNum.has(`${stem}-10.db`), true, '-10 must sort after -9 and NOT be pruned before -2/-8/-9');
+      assert.equal(keptAfterNum.has(`${stem}.db`), false, 'oldest stem (seq 1) must be pruned first');
+      assert.equal(keptAfterNum.has(afterNum), true);
+
+      // 3. The copy just made is NEVER deleted even if 6 files with future timestamps sort newer than it.
+      for (const f of fs.readdirSync(backupsDir)) fs.rmSync(path.join(backupsDir, f), { force: true });
+      for (let i = 1; i <= 6; i++) {
+        fs.writeFileSync(path.join(backupsDir, `finance-production-manual-20991231T235959-${i}.db`), 'future');
+      }
+      const justMade = backupDatabase(db, dbPath, 'manual', { manual: true });
+      assert.equal(fs.existsSync(justMade), true, 'the backup copy just made must never be the one deleted');
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    // 4. POST /api/backups response carries ONLY ok, filename (basename, no path), and createdAt.
+    const dirApi = mkTmpDir('pfd-57-backup-api-');
+    const rtApi = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dirApi,
+      plaidFactory: createFakePlaidAccount().factory,
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await rtApi.stop();
+      fs.rmSync(dirApi, { recursive: true, force: true });
+    });
+    try {
+      const addrs = await rtApi.start();
+      const base = `http://127.0.0.1:${addrs.main.port}`;
+      const res = await jsonReq(base, '/api/backups', { method: 'POST', body: {} });
+      assert.equal(res.status, 200);
+      assert.deepEqual(
+        Object.keys(res.json).sort(),
+        ['createdAt', 'filename', 'ok'],
+        'POST /api/backups must return only ok, filename, and createdAt (no path or extra fields)'
+      );
+      assert.equal(res.json.filename.includes('/'), false);
+      assert.equal(res.json.filename.includes('\\'), false);
+    } finally {
+      await rtApi.stop();
+      fs.rmSync(dirApi, { recursive: true, force: true });
+    }
   }
 });
 
