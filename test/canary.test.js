@@ -1,0 +1,375 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import { openDatabase } from '../src/db/index.js';
+import { createApp } from '../src/app.js';
+import { loadConfig } from '../src/config.js';
+import { createWebLogin } from '../src/webAuth.js';
+import { createPlaidClient } from '../src/plaid/client.js';
+import { createSettingsStore } from '../src/settings/store.js';
+import { addFileAccount } from '../src/services/accounts.js';
+import { saveGroup } from '../src/services/accountSettings.js';
+import { addManualEntry, addRepayment } from '../src/services/manualEntries.js';
+import { commitImport, planImport, readFile } from '../src/services/imports.js';
+import {
+  CANARIES,
+  assertNoCanaries,
+  captureLogs,
+  createSucceedingPlaidAdapter,
+  runFullCanarySweep,
+} from './canary.js';
+
+function mkTmpDir(prefix = 'pfd-canary-ok-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test('Before PR-06: captureLogs captures direct process.stdout.write and process.stderr.write in addition to console', async () => {
+  const origStdout = process.stdout.write;
+  const origStderr = process.stderr.write;
+  let callbackCalled = false;
+
+  const { logs } = await captureLogs(async () => {
+    console.log('console-line');
+    await new Promise((resolve) => {
+      process.stdout.write(`stdout-line ${CANARIES.linkToken}\n`, () => {
+        callbackCalled = true;
+        resolve();
+      });
+    });
+    process.stderr.write(Buffer.from(`stderr-raw ${CANARIES.plaidProductionSecret}\n`, 'utf8'));
+  });
+
+  assert.equal(process.stdout.write, origStdout, 'process.stdout.write must be restored');
+  assert.equal(process.stderr.write, origStderr, 'process.stderr.write must be restored');
+  assert.equal(callbackCalled, true, 'stream write callback must still be invoked');
+  assert.ok(logs.some((line) => line.includes('[log] console-line')));
+  assert.ok(logs.some((line) => line.includes('[stdout]') && line.includes(CANARIES.linkToken)));
+  assert.ok(logs.some((line) => line.includes('[stderr]') && line.includes(CANARIES.plaidProductionSecret)));
+
+  assert.throws(
+    () => assertNoCanaries(logs.join('\n'), { markers: [CANARIES.linkToken, CANARIES.plaidProductionSecret], label: 'logs' }),
+    /Canary leaked/
+  );
+});
+
+test('Before PR-06: requireExpectedStatus enforces named expected statuses and reasons for non-2xx routes', async () => {
+  const app = express();
+  app.get('/ok', (req, res) => res.json({ ok: true }));
+  app.get('/fail', (req, res) => res.status(503).json({ error: 'unavailable' }));
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    // Missing expectedStatus must fail.
+    await assert.rejects(
+      () => runFullCanarySweep({ app, base, requireExpectedStatus: true, routeCases: { 'GET /ok': { expectedStatus: 200 } } }),
+      /requires an expectedStatus for GET \/fail/
+    );
+    // Non-2xx expectedStatus without cannotSucceedReason must fail.
+    await assert.rejects(
+      () =>
+        runFullCanarySweep({
+          app,
+          base,
+          requireExpectedStatus: true,
+          routeCases: {
+            'GET /ok': { expectedStatus: 200 },
+            'GET /fail': { expectedStatus: 503 },
+          },
+        }),
+      /must declare cannotSucceedReason/
+    );
+    // Named expectedStatus + cannotSucceedReason passes.
+    const { routeCount } = await runFullCanarySweep({
+      app,
+      base,
+      requireExpectedStatus: true,
+      routeCases: {
+        'GET /ok': { expectedStatus: 200 },
+        'GET /fail': { expectedStatus: 503, cannotSucceedReason: 'test stub always returns 503' },
+      },
+    });
+    assert.equal(routeCount, 2);
+  } finally {
+    server.close();
+  }
+});
+
+test('Before PR-06 (D6): full canary sweep over succeeding responses with succeeding Plaid stand-in and real IDs', async () => {
+  const dir = mkTmpDir();
+  try {
+    const store = createSettingsStore(dir);
+    store.update((s) => {
+      s.mode = 'real';
+      s.plaid.clientId = 'client-canary-9999';
+      s.plaid.secrets.sandbox = CANARIES.plaidSandboxSecret;
+      s.plaid.secrets.production = CANARIES.plaidProductionSecret;
+      s.plaid.verifiedAt.production = '2026-12-04T18:00:00Z';
+      s.plaid.liveSince = '2026-12-04T18:05:00Z';
+      s.password = {
+        algo: 'scrypt',
+        N: 32768,
+        r: 8,
+        p: 1,
+        salt: CANARIES.passwordSalt,
+        hash: CANARIES.passwordHash,
+        changedAt: 1796400000,
+      };
+    });
+
+    const config = loadConfig({ APP_PASSWORD: CANARIES.appPassword }, { loadDotenv: false, dataDir: dir });
+    const db = openDatabase(config.databasePath);
+
+    // Seed an existing Plaid connection with a planted access token.
+    const connId = Number(
+      db
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
+           VALUES ('plaid', 'production', 'item-existing-canary', ?, 'Existing Canary Bank')`
+        )
+        .run(CANARIES.accessToken).lastInsertRowid
+    );
+
+    // Seed real records so every GET / POST / update / delete / undo route succeeds cleanly.
+    const manualEntry = addManualEntry(db, {
+      type: 'loan',
+      date: '2026-12-01',
+      amount: 200,
+      counterparty: 'Alex',
+      description: 'Seeded loan',
+    });
+    const manualEntryWithRepayment = addRepayment(db, manualEntry.id, {
+      date: '2026-12-02',
+      amount: 50,
+      notes: 'Seeded repayment',
+    });
+    const seededRepaymentId = manualEntryWithRepayment.repayments[0].id;
+
+    const manualEntryToDelete = addManualEntry(db, {
+      type: 'gift',
+      date: '2026-12-01',
+      amount: 40,
+      counterparty: 'Sam',
+      description: 'Entry to delete in canary sweep',
+    });
+
+    const fileAccountId = addFileAccount(db, {
+      name: 'Canary Checking',
+      kind: 'checking',
+      institution: 'Canary Local Bank',
+    });
+    const fileAccountToDeleteId = addFileAccount(db, {
+      name: 'Delete Me Checking',
+      kind: 'checking',
+      institution: 'Canary Local Bank',
+    });
+
+    const group = saveGroup(db, { name: 'Canary Group', accountIds: [fileAccountId] });
+    const groupToDelete = saveGroup(db, { name: 'Delete Me Group', accountIds: [fileAccountId] });
+
+    const seedCsv = 'Date,Description,Amount\n2026-11-15,SEEDED COFFEE,-4.25\n';
+    const seedParsed = readFile({ filename: 'seed.csv', content: seedCsv });
+    const seedPlan = planImport(db, { accountId: fileAccountId, parsed: seedParsed });
+    const seededImport = commitImport(db, { filename: 'seed.csv', content: seedCsv, parsed: seedParsed, plan: seedPlan });
+
+    // Real createPlaidClient backed by a succeeding Plaid adapter carrying markers for
+    // link_token, hosted_link_url, access_token, and item_id.
+    const plaid = createPlaidClient({
+      ...config.plaid,
+      adapter: createSucceedingPlaidAdapter(),
+    });
+
+    const webLogin = createWebLogin({ db, password: config.web.password, always: true });
+    const app = createApp({
+      db,
+      plaid,
+      webLogin,
+      connectionLimit: config.plaid.connectionLimit,
+      allowedHosts: config.allowedHosts,
+    });
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      const loginRes = await fetch(`${base}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: CANARIES.appPassword }),
+      });
+      assert.equal(loginRes.status, 200);
+      const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+      const markers = [
+        CANARIES.plaidSandboxSecret,
+        CANARIES.plaidProductionSecret,
+        CANARIES.appPassword,
+        CANARIES.passwordHash,
+        CANARIES.passwordSalt,
+        CANARIES.accessToken,
+        CANARIES.exchangedAccessToken,
+        CANARIES.linkToken,
+        CANARIES.hostedLinkUrl,
+        CANARIES.itemId,
+      ];
+
+      // Every single registered route is given valid inputs and its exact expected 2xx status.
+      const { routeCount } = await runFullCanarySweep({
+        app,
+        base,
+        cookie,
+        markers,
+        requireExpectedStatus: true,
+        routeCases: {
+          'GET /api/session': { expectedStatus: 200 },
+          'POST /login': {
+            expectedStatus: 200,
+            body: { password: CANARIES.appPassword },
+            failBody: { password: 'wrong-password' },
+          },
+          'POST /logout': { expectedStatus: 200 },
+          'GET /api/status': { expectedStatus: 200 },
+          'POST /api/link/token': {
+            expectedStatus: 200,
+            body: {},
+            failBody: { connectionId: 999999 },
+            // Embedded Link passes linkToken to the browser SDK on this route only;
+            // linkToken is still forbidden in all logs, headers, and every other route.
+            allowInResponse: [CANARIES.linkToken],
+          },
+          'POST /api/link/exchange': {
+            expectedStatus: 200,
+            body: { publicToken: CANARIES.publicToken },
+            failBody: { publicToken: '' },
+          },
+          'POST /api/link/repaired': {
+            expectedStatus: 200,
+            body: { connectionId: connId },
+            failBody: { connectionId: 999999 },
+          },
+          'GET /api/version': { expectedStatus: 200 },
+          'POST /api/sync': { expectedStatus: 200, body: {} },
+          'GET /api/accounts': { expectedStatus: 200 },
+          'GET /api/transactions': { expectedStatus: 200 },
+          'GET /api/manual-entries': { expectedStatus: 200 },
+          'GET /api/manual-entries/:id': { expectedStatus: 200, params: { id: manualEntry.id } },
+          'POST /api/manual-entries': {
+            expectedStatus: 201,
+            body: {
+              type: 'loan',
+              date: '2026-12-03',
+              amount: 75,
+              counterparty: 'Jordan',
+              description: 'Canary sweep loan',
+            },
+          },
+          'POST /api/manual-entries/:id/update': {
+            expectedStatus: 200,
+            params: { id: manualEntry.id },
+            body: { notes: 'Updated during canary sweep' },
+          },
+          'POST /api/manual-entries/:id/delete': {
+            expectedStatus: 200,
+            params: { id: manualEntryToDelete.id },
+            body: {},
+          },
+          'POST /api/manual-entries/:id/repayments': {
+            expectedStatus: 201,
+            params: { id: manualEntry.id },
+            body: { date: '2026-12-03', amount: 25 },
+          },
+          'POST /api/manual-entries/repayments/:repaymentId/delete': {
+            expectedStatus: 200,
+            params: { repaymentId: seededRepaymentId },
+            body: {},
+          },
+          'GET /api/overview': { expectedStatus: 200 },
+          'GET /api/report': { expectedStatus: 200 },
+          'GET /api/report.csv': { expectedStatus: 200 },
+          'GET /api/interest': { expectedStatus: 200 },
+          'GET /api/ui-settings/:key': { expectedStatus: 200, params: { key: 'overview-layout' } },
+          'POST /api/ui-settings/:key': {
+            expectedStatus: 200,
+            params: { key: 'overview-layout' },
+            body: { value: { compact: true } },
+          },
+          'GET /api/meta': { expectedStatus: 200 },
+          'POST /api/accounts': {
+            expectedStatus: 201,
+            body: { name: 'Canary Sweep Account', kind: 'checking', institution: 'Test Bank' },
+          },
+          'POST /api/accounts/:id/balance': {
+            expectedStatus: 200,
+            params: { id: fileAccountId },
+            body: { balance: 1234.56 },
+          },
+          'POST /api/accounts/:id/delete': {
+            expectedStatus: 200,
+            params: { id: fileAccountToDeleteId },
+            body: {},
+          },
+          'POST /api/accounts/:id/nickname': {
+            expectedStatus: 200,
+            params: { id: fileAccountId },
+            body: { nickname: 'Main Checking' },
+          },
+          'POST /api/groups': {
+            expectedStatus: 201,
+            body: { name: 'Canary Sweep Group', accountIds: [fileAccountId] },
+          },
+          'POST /api/groups/:id/update': {
+            expectedStatus: 200,
+            params: { id: group.id },
+            body: { name: 'Canary Group Updated', accountIds: [fileAccountId] },
+          },
+          'POST /api/groups/:id/delete': {
+            expectedStatus: 200,
+            params: { id: groupToDelete.id },
+            body: {},
+          },
+          'POST /api/import/preview': {
+            expectedStatus: 200,
+            body: {
+              filename: 'preview.csv',
+              content: 'Date,Description,Amount\n2026-12-01,CORNER CAFE,-6.50\n',
+              accountId: fileAccountId,
+            },
+          },
+          'POST /api/import/commit': {
+            expectedStatus: 200,
+            body: {
+              filename: 'commit.csv',
+              content: 'Date,Description,Amount\n2026-12-02,CORNER BAKERY,-8.75\n',
+              accountId: fileAccountId,
+            },
+          },
+          'GET /api/imports': { expectedStatus: 200 },
+          'POST /api/imports/:id/undo': {
+            expectedStatus: 200,
+            params: { id: seededImport.batch_id },
+            body: {},
+          },
+        },
+      });
+
+      assert.equal(routeCount, 36, `expected all 36 routes to succeed and be checked (got ${routeCount})`);
+
+      // Confirm POST /api/link/exchange genuinely saved the exchanged access token & item id in SQLite.
+      const savedConn = db
+        .prepare('SELECT access_token, provider_item_id FROM connections WHERE provider_item_id = ?')
+        .get(CANARIES.itemId);
+      assert.equal(savedConn?.access_token, CANARIES.exchangedAccessToken);
+      assert.equal(savedConn?.provider_item_id, CANARIES.itemId);
+    } finally {
+      server.close();
+      db.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
