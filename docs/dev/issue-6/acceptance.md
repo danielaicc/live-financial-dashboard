@@ -29,6 +29,14 @@ only one who approves and merges.
 11. The security invariants below still hold. For Architect-gated pull
     requests, the description lists each spec decision touched and where it
     is implemented and tested.
+12. A test can fail. Removing the behaviour it names turns it red, every
+    time and not one run in two; and a test that fails still closes what it
+    opened (servers, databases, a browser), so the run ends instead of
+    hanging.
+13. Browser tests use the shared helper (`test/cdp-helper.js`), never skip
+    in CI, wait for something the screen has drawn rather than for an
+    element that is in the page from the start, and reach controls the way
+    a person does (real key presses, focus before Enter).
 
 ## Security invariants
 
