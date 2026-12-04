@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { createWebLogin } from '../src/webAuth.js';
@@ -17,11 +17,16 @@ import {
   checkNodeVersion,
   checkPort,
   ensureDependencies,
+  isProcessAlive,
   launch,
+  parseDotenvFile,
   readPidRecord,
+  resolveLaunchPaths,
   status,
   stop,
+  verifySqliteWorks,
   waitForHealthz,
+  writePidRecord,
 } from '../src/cli/launch.js';
 
 function assertOneProblemOneAction(err, expectedCode) {
@@ -29,7 +34,8 @@ function assertOneProblemOneAction(err, expectedCode) {
   if (expectedCode) assert.equal(err.code, expectedCode);
   assert.ok(err.problem && err.problem.length > 5, 'problem should be non-empty');
   assert.ok(err.action && err.action.length > 5, 'action should be non-empty');
-  assert.match(err.message, /^Problem: .+\nWhat to do: .+$/);
+  assert.match(err.message, /^Problem: .+\nWhat to do: .+/);
+  assert.doesNotMatch(err.action, /fix the issue/i);
 }
 
 test('GET /healthz works signed out and reveals only app id and version', async () => {
@@ -41,7 +47,6 @@ test('GET /healthz works signed out and reveals only app id and version', async 
   });
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
-    // Sanity check: /api/status is still blocked without sign-in.
     assert.equal((await fetch(`${base}/api/status`)).status, 401);
 
     const res = await fetch(`${base}/healthz`);
@@ -74,7 +79,7 @@ test('launcher checks: Node missing and Node too old produce clear one-problem/o
   assert.equal(checkNodeVersion('24.1.0').major, 24);
 });
 
-test('launcher checks: Docker installed but not running produces a clear failure', () => {
+test('launcher checks: Docker installed but not running produces a clear failure (and works via --check-docker CLI)', () => {
   assert.throws(
     () =>
       checkDocker({
@@ -99,10 +104,64 @@ test('launcher checks: Docker installed but not running produces a clear failure
     checkDocker({ run: () => ({ status: 0, stdout: 'ok', stderr: '' }) }),
     { installed: true, running: true }
   );
+
+  // Exercise the real --check-docker CLI flag with a stub docker binary that fails `docker info`.
+  if (process.platform !== 'win32') {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-docker-cli-'));
+    try {
+      const stub = path.join(dir, 'docker');
+      fs.writeFileSync(stub, '#!/usr/bin/env sh\nif [ "$1" = "--version" ]; then echo "Docker 27"; exit 0; fi\nexit 1\n', { mode: 0o755 });
+      const res = spawnSync(process.execPath, ['src/cli/launch.js', '--check-docker'], {
+        env: { PATH: `${dir}:${path.dirname(process.execPath)}:/usr/bin:/bin` },
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 1);
+      assert.match(res.stderr, /Problem: Docker is installed, but Docker Desktop is not running\./);
+      assert.match(res.stderr, /What to do: Open Docker Desktop/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('launcher .env parsing strips inline comments and rejects non-numeric PORT cleanly', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-dotenv-'));
+  try {
+    const envPath = path.join(dir, '.env');
+    fs.writeFileSync(
+      envPath,
+      [
+        '# comment line',
+        'HOST=127.0.0.1 # only this computer',
+        'PORT=3001   # custom port note',
+        'QUOTED="hello # keep hash" # trailing',
+      ].join('\n')
+    );
+
+    const parsed = parseDotenvFile(envPath);
+    assert.equal(parsed.HOST, '127.0.0.1');
+    assert.equal(parsed.PORT, '3001');
+    assert.equal(parsed.QUOTED, 'hello # keep hash');
+
+    const paths = resolveLaunchPaths({ rootDir: dir, env: {}, readDotenv: true });
+    assert.equal(paths.host, '127.0.0.1');
+    assert.equal(paths.port, 3001);
+
+    fs.writeFileSync(envPath, 'PORT=not-a-port # bad\n');
+    assert.throws(
+      () => resolveLaunchPaths({ rootDir: dir, env: {}, readDotenv: true }),
+      (err) => {
+        assertOneProblemOneAction(err, 'INVALID_PORT');
+        assert.match(err.problem, /not-a-port/);
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('launcher checks: port in use by another program vs already ours vs free', async () => {
-  // Occupy a port with a non-dashboard server.
   const blocker = net.createServer();
   await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
   const busyPort = blocker.address().port;
@@ -120,6 +179,7 @@ test('launcher checks: port in use by another program vs already ours vs free', 
       (err) => {
         assertOneProblemOneAction(err, 'PORT_IN_USE');
         assert.match(err.problem, new RegExp(String(busyPort)));
+        assert.doesNotMatch(err.action, /\.env/, 'action must not tell user to edit .env');
         return true;
       }
     );
@@ -127,7 +187,6 @@ test('launcher checks: port in use by another program vs already ours vs free', 
     blocker.close();
   }
 
-  // Already ours via /healthz.
   const ours = await checkPort({
     port: 3000,
     host: '127.0.0.1',
@@ -140,7 +199,6 @@ test('launcher checks: port in use by another program vs already ours vs free', 
   assert.equal(ours.state, 'ours');
   assert.equal(ours.health.version, '1.1.0');
 
-  // Free port.
   const free = await checkPort({
     port: 0,
     host: '127.0.0.1',
@@ -152,7 +210,7 @@ test('launcher checks: port in use by another program vs already ours vs free', 
   assert.equal(free.state, 'free');
 });
 
-test('launcher checks: unwritable data folder produces a clear failure', () => {
+test('launcher checks: unwritable data folder suggests Home folder (not Documents)', () => {
   const failingFs = {
     mkdirSync() {
       const err = new Error('EACCES');
@@ -165,40 +223,43 @@ test('launcher checks: unwritable data folder produces a clear failure', () => {
   assert.throws(() => checkDataDirWritable('/readonly/data', failingFs), (err) => {
     assertOneProblemOneAction(err, 'DATA_DIR_NOT_WRITABLE');
     assert.match(err.problem, /not writable/i);
-    assert.match(err.action, /Home or Documents/i);
+    assert.match(err.action, /Home folder/i);
+    assert.doesNotMatch(err.action, /Documents/i);
     return true;
   });
 });
 
-test('launcher checks: database library install failure produces a specific failure', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-deps-'));
+test('launcher checks: real verifySqliteWorks opens a database and fails when the native binding fails', () => {
+  // Real repo has a working better-sqlite3 prebuild.
+  assert.equal(verifySqliteWorks(), true);
+
+  // A stub package that imports cleanly but throws when opening a database MUST fail verifySqliteWorks.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-sqlite-real-'));
   try {
-    assert.throws(
-      () =>
-        ensureDependencies({
-          rootDir: dir,
-          runNpmCi: () => ({ ok: false, output: 'gyp ERR! build error better-sqlite3' }),
-          verifySqlite: () => false,
-          log: () => {},
-        }),
-      (err) => {
-        assertOneProblemOneAction(err, 'SQLITE_INSTALL_FAILED');
-        assert.match(err.problem, /better-sqlite3/i);
-        return true;
-      }
+    fs.mkdirSync(path.join(dir, 'node_modules', 'better-sqlite3'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'node_modules', 'express'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'node_modules', 'better-sqlite3', 'package.json'),
+      JSON.stringify({ name: 'better-sqlite3', type: 'module', main: 'index.js' })
+    );
+    fs.writeFileSync(
+      path.join(dir, 'node_modules', 'better-sqlite3', 'index.js'),
+      'export default class BrokenDatabase { constructor() { throw new Error("native binding missing"); } }\n'
     );
 
-    // Also when npm ci succeeds but better-sqlite3 fails to load afterwards.
+    assert.equal(verifySqliteWorks(dir), false, 'real check must fail when opening :memory: throws');
+
     assert.throws(
       () =>
         ensureDependencies({
           rootDir: dir,
           runNpmCi: () => ({ ok: true, output: '' }),
-          verifySqlite: () => false,
           log: () => {},
         }),
       (err) => {
         assertOneProblemOneAction(err, 'SQLITE_INSTALL_FAILED');
+        assert.match(err.problem, /better-sqlite3/i);
+        assert.match(err.action, /Node\.js 22 or newer/);
         return true;
       }
     );
@@ -234,29 +295,123 @@ test('launcher checks: app not answering within 60 seconds produces a clear time
   );
 });
 
-test('launch opens the browser without spawning when dashboard is already running', async () => {
+test('launch serializes concurrent starts with a lock so only one server is spawned', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-lock-'));
+  const dbPath = path.join(dir, 'finance-production.db');
   const opened = [];
-  let spawned = false;
-  const res = await launch({
-    env: { PORT: '3456' },
-    fetchImpl: async () => ({
-      ok: true,
-      json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }),
-    }),
-    spawnServer: () => {
-      spawned = true;
-      return 99999;
-    },
+  let spawns = 0;
+  let healthy = false;
+
+  const opts = {
+    env: { PORT: '3457', DATABASE_PATH: dbPath },
+    readDotenv: false,
+    open: true,
     openUrl: (u) => opened.push(u),
     log: () => {},
-  });
-  assert.equal(res.status, 'already_running');
-  assert.equal(spawned, false);
-  assert.deepEqual(opened, ['http://localhost:3456']);
+    probePort: async () => !healthy,
+    fetchImpl: async () => {
+      if (!healthy) throw new Error('ECONNREFUSED');
+      return { ok: true, json: async () => ({ ok: true, app: APP_ID, version: '1.1.0' }) };
+    },
+    runNpmCi: () => ({ ok: true, output: '' }),
+    verifySqlite: () => true,
+    spawnServer: () => {
+      spawns += 1;
+      setTimeout(() => {
+        healthy = true;
+      }, 150);
+      return process.pid;
+    },
+    isAlive: () => true,
+    intervalMs: 50,
+    timeoutMs: 5000,
+  };
+
+  try {
+    const [a, b] = await Promise.all([launch(opts), launch(opts)]);
+    assert.equal(spawns, 1, 'concurrent starts must spawn the server exactly once');
+    assert.deepEqual([a.status, b.status].sort(), ['already_running', 'started']);
+    assert.deepEqual(opened, ['http://localhost:3457', 'http://localhost:3457']);
+    assert.equal(fs.existsSync(path.join(dir, 'launcher.lock')), false, 'lock file must be released');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test('launch starts the real server with no .env, records PID, reports --status, and stops with --stop', async () => {
-  // Pick a free port.
+test('status and stop never act on an unrelated process holding a reused PID', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-stale-pid-'));
+  const dbPath = path.join(dir, 'finance-production.db');
+  const pidFile = path.join(dir, 'launcher.pid');
+  const env = { PORT: '3458', DATABASE_PATH: dbPath };
+
+  // Spawn an unrelated process (not src/server.js).
+  const decoy = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+  try {
+    assert.ok(isProcessAlive(decoy.pid));
+    writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
+
+    const st = await status({
+      env,
+      readDotenv: false,
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      log: () => {},
+    });
+    assert.equal(st.running, false);
+    assert.equal(fs.existsSync(pidFile), false, 'stale record pointing at unrelated process must be deleted');
+    assert.equal(isProcessAlive(decoy.pid), true, 'status must never affect unrelated process');
+
+    // Re-write the stale record and verify stop() refuses to signal the decoy and deletes the record.
+    writePidRecord(pidFile, { pid: decoy.pid, port: 3458, host: '127.0.0.1', startedAt: new Date().toISOString() });
+    const stopped = await stop({
+      env,
+      readDotenv: false,
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      log: () => {},
+    });
+    assert.equal(stopped.stopped, false);
+    assert.equal(fs.existsSync(pidFile), false, 'stale record must be deleted by stop');
+    assert.equal(isProcessAlive(decoy.pid), true, 'stop must NEVER signal an unrelated process');
+  } finally {
+    try {
+      decoy.kill('SIGKILL');
+    } catch {
+      // Ignore if already gone.
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('src/server.js exits non-zero when its port is already in use', async () => {
+  const blocker = net.createServer();
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+  const busyPort = blocker.address().port;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'server-busy-port-'));
+  try {
+    const res = spawnSync(process.execPath, ['src/server.js'], {
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        PORT: String(busyPort),
+        HOST: '127.0.0.1',
+        DATABASE_PATH: path.join(dir, 'finance-production.db'),
+        UPDATE_CHECK: 'false',
+      },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.notEqual(res.status, 0, 'server must exit non-zero when port is occupied');
+    assert.match(res.stderr, /Could not start Personal Finance Dashboard/);
+  } finally {
+    blocker.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('launch starts the real server with minimal env and no .env, records PID, reports --status, and stops with --stop', async () => {
   const tmpSrv = net.createServer();
   await new Promise((resolve) => tmpSrv.listen(0, '127.0.0.1', resolve));
   const port = tmpSrv.address().port;
@@ -265,15 +420,15 @@ test('launch starts the real server with no .env, records PID, reports --status,
   const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-e2e-'));
   const dbPath = path.join(tempDataDir, 'finance-production.db');
   const opened = [];
-  const logs = [];
-  const env = { PORT: String(port), DATABASE_PATH: dbPath, UPDATE_CHECK: 'false' };
+  const env = { PORT: String(port), HOST: '127.0.0.1', DATABASE_PATH: dbPath, UPDATE_CHECK: 'false' };
 
   try {
     const started = await launch({
       env,
+      readDotenv: false,
       open: true,
       openUrl: (u) => opened.push(u),
-      log: (m) => logs.push(m),
+      log: () => {},
       timeoutMs: 15_000,
       intervalMs: 150,
     });
@@ -291,35 +446,39 @@ test('launch starts the real server with no .env, records PID, reports --status,
       assert.equal(fs.statSync(pidFile).mode & 0o777, 0o600);
     }
 
-    const st = await status({ env, log: () => {} });
+    const st = await status({ env, readDotenv: false, log: () => {} });
     assert.equal(st.running, true);
     assert.equal(st.pid, started.pid);
     assert.equal(st.health.ok, true);
 
-    const stopped = await stop({ env, log: () => {} });
+    const stopped = await stop({ env, readDotenv: false, log: () => {} });
     assert.equal(stopped.stopped, true);
     assert.equal(fs.existsSync(pidFile), false);
 
-    const afterStop = await status({ env, log: () => {} });
+    const afterStop = await status({ env, readDotenv: false, log: () => {} });
     assert.equal(afterStop.running, false);
   } finally {
-    // Ensure nothing lingers if an assertion failed mid-test.
-    await stop({ env, log: () => {} }).catch(() => {});
+    await stop({ env, readDotenv: false, log: () => {} }).catch(() => {});
     fs.rmSync(tempDataDir, { recursive: true, force: true });
   }
 });
 
-test('Start Dashboard.command reports missing and old Node cleanly', () => {
-  if (process.platform === 'win32') return;
-  const hasSystemNode = ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/opt/local/bin/node', '/home/linuxbrew/.linuxbrew/bin/node']
-    .some((p) => fs.existsSync(p));
-  if (hasSystemNode) return;
+test('Start Dashboard.command reports missing and old Node cleanly using deterministic path overrides', (t) => {
+  if (process.platform === 'win32') {
+    t.skip('Start Dashboard.command is for macOS and Linux');
+    return;
+  }
 
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'start-cmd-'));
   try {
-    // 1. Node missing completely.
+    // 1. Node missing completely (deterministic empty override; never touches real Node or data/).
     const missingRes = spawnSync('bash', ['Start Dashboard.command', '--no-open'], {
-      env: { PATH: '/usr/bin:/bin', HOME: fakeHome },
+      env: {
+        PATH: '/usr/bin:/bin',
+        HOME: fakeHome,
+        START_DASHBOARD_NODE_PATHS: '',
+        START_DASHBOARD_NO_OPEN: '1',
+      },
       encoding: 'utf8',
     });
     assert.equal(missingRes.status, 1);
@@ -336,7 +495,12 @@ test('Start Dashboard.command reports missing and old Node cleanly', () => {
       { mode: 0o755 }
     );
     const oldRes = spawnSync('bash', ['Start Dashboard.command', '--no-open'], {
-      env: { PATH: `${binDir}:/usr/bin:/bin`, HOME: fakeHome },
+      env: {
+        PATH: '/usr/bin:/bin',
+        HOME: fakeHome,
+        START_DASHBOARD_NODE_PATHS: fakeNode,
+        START_DASHBOARD_NO_OPEN: '1',
+      },
       encoding: 'utf8',
     });
     assert.equal(oldRes.status, 1);

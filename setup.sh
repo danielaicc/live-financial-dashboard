@@ -10,7 +10,13 @@ cd "$(dirname "$0")"
 ENV_FILE=.env
 say() { printf '%s\n' "$*"; }
 
-get() { grep -E "^$1=" "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true; }
+get() {
+  local raw
+  raw=$(grep -E "^$1=" "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)
+  # Strip inline # comments from unquoted values.
+  raw="${raw%%#*}"
+  printf '%s' "$raw" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
 put() { # put KEY VALUE: replace the KEY= line (commented or not), or add it
   local key=$1 value=$2 tmp
   tmp=$(mktemp)
@@ -44,7 +50,7 @@ wait_for_healthz() {
         return 0
       fi
     elif command -v node >/dev/null 2>&1; then
-      if node -e "fetch('$url').then(r=>r.ok?r.json():null).then(b=>process.exit(b&&b.ok&&b.app==='personal-finance-dashboard'?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then
+      if node -e 'fetch(`http://127.0.0.1:${process.argv[1]}/healthz`).then(r=>r.ok?r.json():null).then(b=>process.exit(b&&b.ok&&b.app==="personal-finance-dashboard"?0:1)).catch(()=>process.exit(1))' "$port" 2>/dev/null; then
         return 0
       fi
     fi
@@ -118,22 +124,17 @@ PORT_NUM="${PORT:-$(get PORT)}"
 PORT_NUM="${PORT_NUM:-3000}"
 
 say ""
-if [ "$DOCKER_STOPPED" -eq 1 ]; then
-  say "Problem: Docker is installed, but Docker Desktop is not running."
-  say "What to do: Open Docker Desktop, wait until it says it is running, and try again."
-  say ""
-fi
-
-if [ -n "$NODE_OLD_VERSION" ]; then
-  say "Problem: This computer has Node.js $NODE_OLD_VERSION, but the dashboard needs Node.js 22 or newer."
-  say "What to do: Download and install Node.js 22 or newer from https://nodejs.org, then run ./setup.sh again."
-  say ""
-fi
-
+# Only emit a single Problem/What to do block when neither runtime is ready.
 if [ "$DOCKER_READY" -eq 0 ] && [ "$NODE_READY" -eq 0 ]; then
-  if [ "$DOCKER_STOPPED" -eq 0 ] && [ -z "$NODE_OLD_VERSION" ]; then
+  if [ "$DOCKER_STOPPED" -eq 1 ]; then
+    say "Problem: Docker is installed, but Docker Desktop is not running."
+    say "What to do: Open Docker Desktop, wait until it says it is running, and run ./setup.sh again."
+  elif [ -n "$NODE_OLD_VERSION" ]; then
+    say "Problem: This computer has Node.js $NODE_OLD_VERSION, but the dashboard needs Node.js 22 or newer."
+    say "What to do: Download and install Node.js 22 or newer from https://nodejs.org, then run ./setup.sh again."
+  else
     say "Problem: Neither Node.js 22+ nor Docker is installed on this computer."
-    say "What to do: Download and install Node.js 22 or newer from https://nodejs.org (or Docker Desktop from https://docs.docker.com/get-docker/), then run ./setup.sh again."
+    say "What to do: Download and install Node.js 22 or newer from https://nodejs.org, then run ./setup.sh again."
   fi
   exit 1
 fi

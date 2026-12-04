@@ -10,6 +10,9 @@ cd "$DIR"
 
 open_url() {
   local url="$1"
+  if [ -n "${START_DASHBOARD_NO_OPEN:-}" ]; then
+    return 0
+  fi
   if command -v open >/dev/null 2>&1; then
     open "$url" >/dev/null 2>&1 || true
   elif command -v xdg-open >/dev/null 2>&1; then
@@ -52,31 +55,36 @@ try_node() {
   return 1
 }
 
-# 1. Check PATH and standard macOS / Linux Node.js install locations.
 CANDIDATES=()
-if command -v node >/dev/null 2>&1; then
-  CANDIDATES+=("$(command -v node)")
+if [ -n "${START_DASHBOARD_NODE_PATHS+x}" ]; then
+  # Test override: colon-separated list of candidate Node binaries.
+  IFS=':' read -r -a CANDIDATES <<< "$START_DASHBOARD_NODE_PATHS"
+else
+  # 1. Check PATH and standard macOS / Linux Node.js install locations.
+  if command -v node >/dev/null 2>&1; then
+    CANDIDATES+=("$(command -v node)")
+  fi
+  CANDIDATES+=(
+    "/opt/homebrew/bin/node"
+    "/usr/local/bin/node"
+    "/opt/local/bin/node"
+    "/home/linuxbrew/.linuxbrew/bin/node"
+    "$HOME/.volta/bin/node"
+    "$HOME/.asdf/shims/node"
+    "$HOME/.local/share/mise/shims/node"
+  )
+
+  # 2. Check version managers (nvm, fnm), newest versions first.
+  shopt -s nullglob
+  NVM_NODES=("$HOME/.nvm/versions/node/"*/bin/node)
+  FNM_NODES_LINUX=("$HOME/.local/share/fnm/node-versions/"*/installation/bin/node)
+  FNM_NODES_MAC=("$HOME/Library/Application Support/fnm/node-versions/"*/installation/bin/node)
+  shopt -u nullglob
+
+  for ((i=${#NVM_NODES[@]}-1; i>=0; i--)); do CANDIDATES+=("${NVM_NODES[$i]}"); done
+  for ((i=${#FNM_NODES_MAC[@]}-1; i>=0; i--)); do CANDIDATES+=("${FNM_NODES_MAC[$i]}"); done
+  for ((i=${#FNM_NODES_LINUX[@]}-1; i>=0; i--)); do CANDIDATES+=("${FNM_NODES_LINUX[$i]}"); done
 fi
-CANDIDATES+=(
-  "/opt/homebrew/bin/node"
-  "/usr/local/bin/node"
-  "/opt/local/bin/node"
-  "/home/linuxbrew/.linuxbrew/bin/node"
-  "$HOME/.volta/bin/node"
-  "$HOME/.asdf/shims/node"
-  "$HOME/.local/share/mise/shims/node"
-)
-
-# 2. Check version managers (nvm, fnm), newest versions first.
-shopt -s nullglob
-NVM_NODES=("$HOME/.nvm/versions/node/"*/bin/node)
-FNM_NODES_LINUX=("$HOME/.local/share/fnm/node-versions/"*/installation/bin/node)
-FNM_NODES_MAC=("$HOME/Library/Application Support/fnm/node-versions/"*/installation/bin/node)
-shopt -u nullglob
-
-for ((i=${#NVM_NODES[@]}-1; i>=0; i--)); do CANDIDATES+=("${NVM_NODES[$i]}"); done
-for ((i=${#FNM_NODES_MAC[@]}-1; i>=0; i--)); do CANDIDATES+=("${FNM_NODES_MAC[$i]}"); done
-for ((i=${#FNM_NODES_LINUX[@]}-1; i>=0; i--)); do CANDIDATES+=("${FNM_NODES_LINUX[$i]}"); done
 
 for cand in "${CANDIDATES[@]}"; do
   if try_node "$cand"; then

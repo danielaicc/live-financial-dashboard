@@ -54,32 +54,28 @@ All pictures use made-up sample data.
 ### Keep it on your own computer (macOS, no terminal)
 
 1. **Download the dashboard:** click the green **Code** button near the top of
-   this page, then click **Download ZIP** (or download the latest source ZIP
+   this page, then click **Download ZIP** (or download **`Source code (zip)`**
    from the [**Releases**](https://github.com/danielaicc/live-financial-dashboard/releases)
    page). No GitHub account is needed.
 2. **Unzip it:** double-click the downloaded ZIP file in Finder, then move the
-   unzipped folder somewhere private inside your Home or Documents folder.
-3. **Install Node.js 22 or newer** if you do not have it yet: download the LTS
+   unzipped folder directly inside your **Home** folder (in Finder, press
+   **Shift + Command + H**). Do not put it in Documents, Desktop or Downloads,
+   because iCloud Drive often syncs those folders.
+3. **Install Node.js 22 or newer** if you do not have it yet: download the
    installer from [nodejs.org](https://nodejs.org) and click through it. (If
    you skip this step, the starter will open nodejs.org for you.)
-4. **Double-click `Start Dashboard.command`.** Because the file was downloaded
-   from the internet and is not signed with a paid Apple Developer certificate,
-   macOS Gatekeeper blocks it the first time:
-   - **macOS 15 (Sequoia) and newer:** a warning says Apple could not verify
-     the file is free of malware. Click **Done** (not **Move to Trash**), open
-     **System Settings → Privacy & Security**, scroll down to **Security**,
-     click **Open Anyway** next to `Start Dashboard.command`, confirm with your
-     password or Touch ID, and click **Open**.
-   - **macOS 14 (Sonoma) and earlier:** Control-click (or right-click)
-     `Start Dashboard.command`, choose **Open**, and click **Open** in the
-     dialog.
-   - You only do this once. Future double-clicks open straight away.
+4. **Double-click `Start Dashboard.command`.** Because it was downloaded from
+   the internet and is not signed with a paid Apple Developer certificate,
+   macOS may block it the first time:
+   - If macOS shows a security warning, allow it once in **System Settings →
+     Privacy & Security** (**Open Anyway**), or Control-click the file and
+     choose **Open** on older macOS versions. You only need to do this once.
 5. **What you will see:** a window opens, installs the app's required files on
    the first run (about a minute), starts the dashboard on this computer only
    with no password and no `.env` file needed, and opens
    **http://localhost:3000** in your browser. You can close that window once
-   the dashboard is open; to stop the dashboard later, run
-   `node src/cli/launch.js --stop` (a dedicated Stop shortcut arrives next).
+   the dashboard is open; double-clicking `Start Dashboard.command` again later
+   opens your browser to the running dashboard.
 
 ### Developer setup (terminal, Docker, or Linux)
 
@@ -107,7 +103,8 @@ docker compose up -d --build
 **With Node.js**
 
 ```sh
-node src/cli/launch.js
+npm install
+npm start
 ```
 
 Open **http://localhost:3000**. With Docker it asks for the password from
