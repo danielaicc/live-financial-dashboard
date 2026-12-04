@@ -13,24 +13,38 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 
 export function findChrome() {
+  const winCandidates =
+    process.platform === 'win32'
+      ? [
+          process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+          process.env['PROGRAMFILES(X86)'] &&
+            path.join(process.env['PROGRAMFILES(X86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
+          process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+          process.env['PROGRAMFILES(X86)'] &&
+            path.join(process.env['PROGRAMFILES(X86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        ]
+      : [];
   const candidates = [
     process.env.CHROME_PATH,
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    ...winCandidates,
   ].filter(Boolean);
   return candidates.find((p) => fs.existsSync(p)) || null;
 }
 
 /**
  * Returns the path to a local Chrome/Chromium binary. In CI (`process.env.CI`),
- * fails the test if none is installed; locally skips cleanly.
+ * fails the test if none is installed — except in the minimal `bare-install`
+ * Node-only container, which intentionally has no browser installed.
  */
 export function requireChrome(t) {
   const chromePath = findChrome();
   if (chromePath) return chromePath;
-  if (process.env.CI) {
+  if (process.env.CI && process.env.GITHUB_JOB !== 'bare-install') {
     assert.fail('No Chrome/Chromium binary found in CI; browser test cannot be skipped in CI.');
   }
   t.skip('No local Chrome/Chromium binary available in this environment');
