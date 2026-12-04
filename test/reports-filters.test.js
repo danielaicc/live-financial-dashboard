@@ -55,8 +55,9 @@ test('Issue #34 API: min/max accept $ and thousands commas, reject repeated para
     const csvLines = (await csvRes.text()).trim().split('\n');
     assert.equal(csvLines.length, 8, 'header + 7 matching rows');
 
-    // Repeated min or max query params must return 400 (never glued together into "56" or "5001000").
+    // Repeated min or max query params must return 400 (never glued together into "56" or "1,000").
     assert.equal((await fetch(`${base}/api/report?min=5&min=6`)).status, 400);
+    assert.equal((await fetch(`${base}/api/report?min=1&min=000`)).status, 400);
     assert.equal((await fetch(`${base}/api/report?max=500&max=1000`)).status, 400);
 
     // Misplaced commas (not thousands separators) must return 400.
@@ -236,11 +237,13 @@ test('Issue #34 browser: typed Min/Max kept, jump clears Search, real keyboard d
     });
 
     await cdp.evalJs(`document.getElementById('rp-text').focus()`);
-    await cdp.typeText('blue');
-    // Wait for the 450ms debounce to fire and hit the server with text=blue (which calls setupReportControls while #rp-text is focused).
+    await cdp.typeText('blue ');
+    // Wait for the 450ms debounce to fire and hit the server with text=blue (trimmed),
+    // which calls setupReportControls while #rp-text is focused. Without the focused-input
+    // guard, setting .value = 'blue' would strip the trailing space so typing 'kettle'
+    // next would produce 'bluekettle'.
     await waitHit(blueHitPromise, 'blue');
-    // User continues typing " kettle" while the "blue" fetch is in flight!
-    await cdp.typeText(' kettle');
+    await cdp.typeText('kettle');
     releaseBlue();
     await cdp.waitFor(`location.hash.includes('blue+kettle') || location.hash.includes('blue%20kettle')`);
     await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('1')`);
