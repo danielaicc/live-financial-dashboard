@@ -37,6 +37,9 @@ Ground rules for the executor:
 4. Follow `CONTRIBUTING.md`: plain JavaScript, no build step, ask before
    adding a dependency, made-up test data, new numbered migrations.
 5. Leave what is out of scope alone, and write down what you noticed.
+6. Keep the live demo building. It runs the real `src/app.js` in a
+   browser, so new server-only code must stay out of its reach
+   ([architecture.md, D12](architecture.md#d12-the-live-demo-keeps-working)).
 
 ## The pull requests
 
@@ -53,15 +56,15 @@ wizard and Hosted Link. P1 follows.
 | PR-05 | Apply settings without a restart | Architect | L | 04 | P0 |
 | PR-06 | Plaid setup on the server | Architect | L | 05 | P0 |
 | PR-07 | Plaid setup wizard on screen, and the Plaid guide | Architect | L | 06 | P0 |
-| PR-08 | Link sessions and Hosted Link on the server | Architect | L | 00, 05 | P0 |
-| PR-09 | Choosing how Plaid opens, and falling back | Architect | M | 08, 07 | P0 |
+| PR-08 | Link sessions and Hosted Link on the server | Architect | L | 00, 06 | P0 |
+| PR-09 | Choosing how Plaid opens, and falling back | Architect | M | 07, 08 | P0 |
 | PR-10 | A password you set and change in the app | Architect | M | 05 | P1 |
 | PR-11 | Diagnostics page and a safe support bundle | Architect (redaction) | M | 04 | P1 |
-| PR-12 | Download a backup, restore without losing banks | Architect | L | 05, 10 | P1 |
+| PR-12 | Download a backup, restore without losing banks | Architect | L | 06, 08 | P1 |
 | PR-13 | First-run welcome, sample data, bank-file help | Standard | L | 07, 10 | P1 |
 | PR-14 | Cloud hosts: password at deploy, checks after | Standard | M | 11, 13 | P1 |
 | PR-15 | Pictures: first run on Windows and macOS, short tour | Standard | M | 03, 07 | P1 |
-| PR-16 | Phone access guided in the app (Tailscale) | Architect (review) | M | 05, 10 | P1 |
+| PR-16 | Phone access guided in the app (Tailscale) | Architect (review) | M | 05, 09, 10 | P1 |
 | PR-17 | Restart, stop and update from inside the app | Architect (review) | L | 02, 12 | P1 |
 | PR-18 | Guided recovery | Standard | S | 02, 09, 10, 11 | P1 |
 
@@ -77,11 +80,17 @@ request can start once everything in its "Needs" column is merged.
 | Lane | In order |
 | --- | --- |
 | A. Front door | PR-01, PR-02, PR-03, then PR-15 once PR-07 is in |
-| B. Plaid (the critical path) | PR-00, PR-04, PR-05, PR-06, PR-07, PR-08, PR-09 |
+| B. Plaid (the critical path) | PR-00, PR-04, PR-05, PR-06, then PR-07 and PR-08 side by side, then PR-09 |
 | C. Upkeep (P1) | PR-11, PR-10, PR-12, PR-13, PR-14, then PR-16, PR-17, PR-18 |
 
-Start with PR-00, PR-01, PR-02 and PR-04: none depends on anything. PR-08
-can begin as soon as PR-05 is merged, alongside PR-06.
+Start with PR-00, PR-01, PR-02 and PR-04: none depends on anything. PR-07
+(screens) and PR-08 (link sessions) can run side by side once PR-06 is
+merged. PR-09 is the only pull request that rewrites existing tests: it
+moves the page to link sessions and removes the three old link routes.
+
+Before PR-09 can be accepted, five questions about Plaid's behaviour (V1 to
+V5 in [acceptance.md](acceptance.md)) have to be answered with real Sandbox
+keys, which only the maintainer holds (M-2).
 
 ### Releases
 
@@ -92,7 +101,7 @@ Suggested points, for the maintainer to decide (M-4):
 | --- | --- |
 | PR-00 to PR-03 | Download, double-click, dashboard |
 | PR-07 | Plaid set up entirely in the app |
-| PR-09 | Linking from a phone and behind pop-up blockers |
+| PR-09 | Linking from a phone and behind pop-up blockers (no release between PR-08 and PR-09) |
 | PR-14 | Password, backups, diagnostics, welcome, cloud checklist |
 
 ## Where the plan departs from the issue's wording
@@ -110,6 +119,7 @@ criteria are all still met.
 | "poll `/link/token/get`" (from the page, by implication) | The **server** polls and completes the link; the page only asks the server for status. | If the tab closes after the bank login, Plaid has already used a lifetime connection. Only the server can be relied on to save it. |
 | "Move normal password creation/change into the app where the hosting model allows it" | In the app for local installs. On Docker and cloud hosts the password stays in the host's settings, and the app says where. | A remote first visitor must never be able to claim a fresh install. |
 | "Evaluate OS credential storage or encrypted backups" | Encrypted downloaded backups are built (PR-12). The system keychain is a written evaluation (SP-2). | The backup is what leaves the machine. |
+| The per-connection warning (implied to be a notice on screen) | The server refuses to start a real-bank link without the user's agreement, and counts every link in progress toward the limit. For up to about half an hour after agreeing, switching to practice mode, restoring a backup or changing to another Plaid account is refused with the time it frees up. | Plaid may count the connection the moment the user finishes at their bank. Closing the database under a link in progress would lose it for good. |
 
 Also found while reading the code, and fixed first because it costs real
 users a lifetime Plaid connection today: PR-00.
@@ -123,7 +133,7 @@ users a lifetime Plaid connection today: PR-00.
 | Set the repository homepage to the live demo | M-1 |
 | Reorder the README around three plain-language choices | PR-01 |
 | No-Git download path | PR-01 |
-| Separate Windows and macOS first-run instructions with screenshots | PR-15 |
+| Separate Windows and macOS first-run instructions with screenshots | PR-02 and PR-03 (the steps in words), PR-15 (pictures) |
 | Short setup video or animated walkthrough | PR-15 |
 | Define unavoidable terms on first use | PR-01 |
 | State that no GitHub account is needed | PR-01 |
@@ -150,7 +160,7 @@ users a lifetime Plaid connection today: PR-00.
 | First-run wizard with three choices | PR-13 |
 | Password creation and change in the app | PR-10 |
 | Prompt for a backup before real-bank linking | PR-06 (backup action), PR-07 (prompt) |
-| Guided bank-file download help by bank | PR-13 |
+| Guided bank-file download help by bank (screenshots where practical) | PR-13 |
 | Redacted diagnostics page | PR-11 |
 
 ### Workstream 4: In-app Plaid setup wizard
@@ -177,7 +187,7 @@ users a lifetime Plaid connection today: PR-00.
 | Hosted Link as a fallback | PR-08, PR-09 |
 | Hosted address made on the server, new tab, poll, exchange, sync | PR-08, PR-09 |
 | Keep the embedded SDK for HTTPS deployments | PR-09 |
-| Derive the redirect address and show the exact value to register | PR-09 (Advanced) |
+| Derive the redirect address and show the exact value to register | PR-06 (saving it), PR-09 (the "Advanced" screen), PR-14 (the address on cloud hosts) |
 | Phone-access wizard (Tailscale) | PR-16 |
 | Verify OAuth update and reconnect flows | PR-08 tests, "Link from anywhere" hand script |
 
@@ -187,8 +197,8 @@ users a lifetime Plaid connection today: PR-00.
 | --- | --- |
 | Choose `APP_PASSWORD` during Render deployment | PR-14 |
 | `PLAID_ENV=sandbox` explicit in the blueprint | PR-14 |
-| Derive public URL, allowed host and redirect address from the host | PR-14 |
-| Post-deploy in-app checklist | PR-14 (on PR-13's checklist) |
+| Derive public URL, allowed host and redirect address from the host | PR-14 (address and allowed host), PR-09 (the redirect value shown from it) |
+| Post-deploy in-app checklist (sign in, save password, import or Plaid, backups, updates) | PR-14 (on PR-13's checklist) |
 | Make the update path obvious | PR-14 |
 | Keep the data-location trade prominent | PR-01, PR-14 |
 
@@ -206,7 +216,7 @@ users a lifetime Plaid connection today: PR-00.
 ### Security constraints and verification plan
 
 Both map to [acceptance.md](acceptance.md): the constraints to invariants
-I1 to I14, the verification plan to the hand scripts and the final table.
+I1 to I15, the verification plan to the hand scripts and the final table.
 
 ### Suggested sequencing in the issue (P1 items not listed above)
 

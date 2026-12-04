@@ -89,6 +89,9 @@ warning and a usage line: "This dashboard has used 3 of 10. Plaid's own
 count is on your Plaid homepage; it can be higher if you linked banks from
 another app or an earlier copy of this one."
 
+Below the steps sits a collapsed **Advanced** section, built in PR-09: how
+Plaid opens, and the redirect address (see the Hosted Link spec, H7).
+
 When keys come from the environment (D2), the same steps render read-only
 with "Your keys are set in your `.env` file" (or the cloud host's name) and
 no input fields.
@@ -114,17 +117,20 @@ Separate from the Trial path, in `docs/PLAID.md` and in step 5:
 
 All routes sit behind the existing sign-in guard and the checks in
 architecture D9 and D10. All responses are `Cache-Control: no-store`. No
-route returns a secret, a link token or an access token.
+route returns a secret, a link token or an access token. The routes are an
+optional group the runtime hands to the app (architecture D12);
+`/api/status` reports `capabilities.plaidSetup`.
 
 | Route | Body | Does |
 | --- | --- | --- |
 | `GET /api/setup/plaid` | | Returns `SetupStatus` |
 | `POST /api/setup/plaid/keys` | `{ clientId?, secret, expect }` with `expect` `"sandbox"` or `"production"` | Checks, and only if valid saves and reloads. `clientId` may be omitted for `production` when one is already saved. |
 | `POST /api/setup/plaid/self-test` | | Runs the Sandbox self-test again |
-| `POST /api/setup/plaid/plan` | `{ plan }` `"trial"` or `"paid"` | Saves the plan and the limit that follows from it |
+| `POST /api/setup/plaid/plan` | `{ plan }` `"trial"` or `"paid"` | Saves the plan. The limit follows from it (architecture D1). |
 | `POST /api/setup/plaid/go-live` | `{ plan, backup: "made" or "skipped", understoodLifetimeLimit }` | Sets `liveSince`, reloads. Refused unless a verified Production secret is saved, and, for Trial, `understoodLifetimeLimit` is `true`. |
 | `POST /api/setup/plaid/mode` | `{ mode }` `"real"` or `"sandbox"` | Switches mode and reloads |
-| `POST /api/setup/plaid/remove` | `{ which, confirm }` | Removes saved keys. Needs step-up (D9). Never touches connections. |
+| `POST /api/setup/plaid/remove` | `{ which, confirm }` | Removes saved keys. Needs a recent sign-in from another device (`403 REAUTH_REQUIRED`, D9). Never touches connections. |
+| `POST /api/setup/plaid/advanced` | `{ linkMode?, redirectUri? }` | Saves how Plaid opens (`auto`, `hosted`, `embedded`) and the redirect address (`null` clears it; must be https with no query string). Each is refused when the environment sets it (D2). The screen for it is in PR-09. |
 | `POST /api/backups` | | Saves a local copy with `backupDatabase` (`src/db/index.js:40`) and returns its file name and time. No download here; that is PR-12. |
 | `GET /api/plaid/help/:code` | | Returns the plain-language entry for a Plaid error code |
 
@@ -151,11 +157,21 @@ route returns a secret, a link token or an access token.
 ```
 
 `managedBy` is `"app"`, `"environment"` or `"none"`. `nextStep` is one of
-`create_account`, `enter_keys`, `apply_for_real_banks`,
-`enter_production_secret`, `go_live`, `done`.
+`enter_keys`, `apply_for_real_banks`, `enter_production_secret`, `go_live`,
+`done`. Steps 1 and 2 on screen are reading and a link; the server cannot
+know whether someone has a Plaid account, so both belong to `enter_keys`.
+
+`connections.pending` is always `0` in PR-06. Link sessions fill it in from
+PR-08.
 
 `/api/status` keeps every field it has today (`environment`, `plaidEnabled`
-and the rest) and gains `mode`.
+and the rest) and gains `mode` and `capabilities` (architecture D12).
+
+**Backups made here are kept apart from the automatic ones.**
+`backupDatabase` keeps the newest five copies and deletes the rest. A
+backup the user asked for before turning on real banks must not be pushed
+out by five routine ones, so manual copies get their own name pattern and
+their own newest-five rule.
 
 ### Checking keys
 
@@ -195,6 +211,11 @@ Notes:
   `KEYS_BELONG_TO_ANOTHER_ACCOUNT` unless the body carries
   `confirm: "REPLACE"` (architecture D7). Same client_id with a new secret
   (a rotated key) saves normally.
+- Replacing keys that are already saved needs a recent sign-in from another
+  device (`403 REAUTH_REQUIRED`, D9). The first save does not.
+- From PR-08, a different client_id or a removal is also refused with
+  `LINK_IN_PROGRESS` while a new real-bank link is in flight (architecture
+  D5 step 3).
 - Saving is atomic with the reload: write `settings.json`, then
   `runtime.reload()`. If the reload fails, restore the previous file and
   report the failure.
@@ -279,21 +300,46 @@ text. Unknown codes get a generic entry that shows the code.
 
 API errors caused by Plaid keep `error` and `code` and gain `help`.
 `REAUTH_ERROR_CODES` in the client stays the single list of "needs
-Reconnect" codes; the table above must agree with it.
+Reconnect" codes; the table above must agree with it. Today the list lacks
+`NO_ACCOUNTS`, so a bank that shared no accounts shows no **Reconnect**
+button. PR-06 adds it.
+
+Two codes are the app's own, not Plaid's, and are added with link sessions
+in PR-08: `LINK_NOT_SAVED` and `OUTCOME_UNKNOWN`. Their wording is in the
+Hosted Link spec (H2).
 
 ## Limits and the Trial counter
 
-- `connections.used` is the larger of the Production rows in the database
-  and the high-water count in `settings.json` (architecture D7).
-- `connections.pending` counts link sessions for new connections that the
-  user has opened and that have not finished (there is at most one; see the
-  Hosted Link spec). `used + pending >= limit` refuses a new one.
-- A new Production link must carry `acknowledgedSlot: true` from the
-  confirmation dialog, otherwise the server answers `409` with code
-  `SLOT_ACK_REQUIRED`. The warning before each real connection is therefore
-  enforced by the server, not only by the page.
+PR-06:
+
+- A migration with the next free number (expected
+  `006_connection_plaid_client.sql`) adds `connections.plaid_client`, the
+  fingerprint of the Plaid account that made each connection (architecture
+  D7). New rows record it; old rows are filled in when the database is
+  opened with keys in use.
+- `connections.used` is the larger of two numbers for the current Plaid
+  account: its Production rows in the database, and its high-water count
+  in `settings.json` (`counters.productionConnections`). The count is
+  raised whenever a Production connection is stored, including through
+  today's link routes.
+- `connections.limit` is 10 for `plan` `"trial"` or not yet chosen, and `0`
+  (none) for `"paid"`. With keys in the environment it is
+  `PLAID_CONNECTION_LIMIT` exactly as today.
+- Today's link routes use `used` and `limit` as defined here in place of
+  the plain row count, and keep their present answers.
 - If Plaid itself answers `TRIAL_CONNECTION_LIMIT`, raise the high-water
   count to the limit so the app stops offering new links.
+
+PR-08 and PR-09 (the Hosted Link spec has the detail):
+
+- `connections.pending` counts every link session for a new real-bank
+  connection that is still in flight. `used + pending >= limit` refuses a
+  new one.
+- A new Production link must carry `acknowledgedSlot: true` from the
+  dialog, otherwise the server answers `409` with code `SLOT_ACK_REQUIRED`.
+  The warning before each real connection is therefore enforced by the
+  server, not only by the page. This is complete once the page has moved to
+  sessions and the old routes are gone (PR-09).
 - If any connection needs a fresh login, the "Add account" dialog first
   offers **Reconnect** for it, because adding the same bank again would use
   a new slot.
@@ -319,6 +365,19 @@ Reconnect" codes; the table above must agree with it.
 - Environment-managed keys: every write route refuses; status is correct.
 - Different client_id with existing Production connections: refused, then
   accepted with `confirm`.
+- Replacing or removing saved keys from another device with a sign-in
+  older than 15 minutes: `403 REAUTH_REQUIRED`; allowed on this computer.
+- The counter: `used` never drops when a connection row is deleted;
+  connections made with another client_id are not counted; rows from before
+  the migration are filled in and counted; `plan` `null` gives a limit of
+  10 and `"paid"` gives none; `PLAID_CONNECTION_LIMIT` in the environment
+  is ignored when the keys are app-managed.
+- `NO_ACCOUNTS` on a connection offers Reconnect.
+- `advanced`: saves and clears each value; refuses a value the environment
+  sets; refuses an `http://` redirect address.
+- Manual backups survive six automatic ones.
 - The canary test (architecture D6) extended over every route above,
   including failures.
 - Rate limit on key checks.
+- With the setup routes absent, `/api/status` reports
+  `capabilities.plaidSetup` as false and the demo build still passes.

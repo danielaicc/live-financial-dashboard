@@ -29,6 +29,7 @@ pinned SDK (`plaid` 49.0.0) on 2026-12-04.
 | A hosted address not delivered by Plaid lasts 30 minutes by default; `hosted_link.url_lifetime_seconds` changes that. The link token expires with it. | same; SDK `LinkTokenCreateHostedLink`, `LinkTokenCreateResponse` |
 | With Hosted Link in an ordinary browser, Plaid handles the bank's OAuth step itself. No re-opening of Link is needed, and `redirect_uri` is required only when `hosted_link.is_mobile_app` is true (a native app). | plaid.com/docs/link/oauth (Reinitializing Link table); hosted-link (mobile section) |
 | The result can be read with `/link/token/get`: `link_sessions[].finished_at`, `results.item_add_results[].public_token`, and `exit` (error and status) when the user left without linking. Session data is kept for six hours after the session ends. `on_success` and `on_exit` are deprecated. | SDK `LinkTokenGetSessionsResponse`, `LinkSessionResults`, `LinkSessionExit` |
+| A public token "is ephemeral and expires after 30 minutes". Link hands it over "once a user has successfully created an Item". | SDK, the description of `itemPublicTokenExchange` |
 | Plaid calls webhooks "the primary means" of delivery and names `/link/token/get` as the alternative. | plaid.com/docs/link/hosted-link |
 | `hosted_link.completion_redirect_uri` sends the browser somewhere when the session ends, whether it succeeded or not. | same |
 | The in-page SDK on desktop and mobile web opens the bank in a pop-up or new tab and works without a redirect address. In-app browsers ("webviews") often cannot open pop-ups and do need one. | plaid.com/docs/link/oauth |
@@ -36,8 +37,22 @@ pinned SDK (`plaid` 49.0.0) on 2026-12-04.
 | In-page events include `OPEN_OAUTH`, `CLOSE_OAUTH`, `FAIL_OAUTH`, `HANDOFF` (success) and `EXIT`. | plaid.com/docs/link/web |
 | Update mode: pass the connection's `access_token`; such a link token lasts 30 minutes; no new public token is produced. | SDK `LinkTokenCreateRequest`, `LinkTokenCreateResponse` |
 
-**Not confirmed, check with real Sandbox keys before building on it**
-(these are items V1 to V4 in [acceptance.md](acceptance.md)):
+**Assumed, because Plaid does not say it outright.** Plaid's billing page
+says every access token created in Production counts toward a Trial plan's
+ten. It does not say whether a connection is counted when the user finishes
+in Plaid or only when the app exchanges the token; the SDK's wording above
+("once a user has successfully created an Item") points to the earlier
+moment. This design takes that cautious reading everywhere: once the user
+has finished in Plaid, the connection is treated as counted, so the app
+does everything it can to store it and adds one to its own count if it
+could not. If the cautious reading is wrong the only effect is that the
+app's count can be one higher than Plaid's; Plaid enforces the real limit
+either way.
+
+**Not confirmed, to be checked with real Sandbox keys** (items V1 to V5 in
+[acceptance.md](acceptance.md)). PR-08 is built and tested against the fake
+Plaid and does not wait for these. They must be answered, and this file
+updated, before PR-09 is accepted.
 
 - V1. Whether Plaid accepts an `http://localhost…` value for
   `completion_redirect_uri`. The design does not depend on it.
@@ -48,8 +63,17 @@ pinned SDK (`plaid` 49.0.0) on 2026-12-04.
   reports that in-page session's result. The first half is assumed by H1;
   if it turns out false, see "If one token cannot serve both ways". The
   second half is a bonus only.
-- V4. Any rate limit on `/link/token/get`. The polling below is slow enough
-  to be safe either way.
+- V4. Whether there is a rate limit on `/link/token/get` near one call
+  every 5 seconds. If there is, slow the poller to fit inside it; nothing
+  else changes.
+- V5. Whether a hosted address can be used to link **again** after it has
+  already ended in success (the user going back to the Plaid tab before
+  the 30 minutes are up). The design assumes it cannot. If it can, a
+  second bank could be linked that nobody is watching for, so: keep the
+  link token until it expires even after `linked`, keep checking once a
+  minute, store any further result as its own connection, and count the
+  session toward the limit until it expires. Record the finding here
+  before changing the code.
 
 ## Decisions
 
@@ -63,7 +87,8 @@ link token (for opening Plaid in the page) and a hosted address (for opening
 it in a new tab). Falling back from one to the other is the same session:
 no second token, no second count against the limit.
 
-`src/db/migrations/006_link_sessions.sql`:
+A new migration with the next free number (expected
+`007_link_sessions.sql`, after PR-06's):
 
 ```sql
 CREATE TABLE link_sessions (
@@ -71,10 +96,11 @@ CREATE TABLE link_sessions (
   environment          TEXT NOT NULL,          -- 'sandbox' | 'production'
   kind                 TEXT NOT NULL,          -- 'new' | 'update'
   connection_id        INTEGER REFERENCES connections(id) ON DELETE SET NULL,  -- for 'update'
+  add_products         TEXT NOT NULL DEFAULT '',  -- for 'update': extra products asked for, sorted, comma-separated
   link_token           TEXT,                   -- cleared when the session ends
   hosted_url           TEXT,                   -- cleared when the session ends
+  public_token         TEXT,                   -- held only while saving is being retried (H2); cleared when the session ends
   status               TEXT NOT NULL DEFAULT 'pending',
-  opened_at            TEXT,                   -- set when the user actually goes to Plaid
   cancel_requested     INTEGER NOT NULL DEFAULT 0,
   result_connection_id INTEGER,
   last_exit_code       TEXT,                   -- the user left Plaid without finishing; they may try again
@@ -85,11 +111,12 @@ CREATE TABLE link_sessions (
   expires_at           TEXT NOT NULL,
   finished_at          TEXT
 );
-CREATE INDEX link_sessions_pending ON link_sessions (status, environment);
+CREATE INDEX link_sessions_status ON link_sessions (status, environment);
 ```
 
 Statuses: `pending`, `exchanging`, and the final ones `linked`, `repaired`,
-`expired` and `failed`.
+`expired` and `failed`. A session is **in flight** until it reaches a final
+status.
 
 A session lasts as long as its link token. Leaving Plaid without finishing
 does **not** end it: Plaid allows several attempts on one token, so the
@@ -100,63 +127,126 @@ a new tab, without a new session.
 Rules:
 
 - `id` is 128 random bits, base64url.
-- **At most one pending `new` session per environment, and one pending
-  `update` session per connection.** Asking for a session returns the
-  pending one if it has at least 5 minutes left; otherwise a fresh one is
-  made and the old one is left to run out (still watched, see H2).
-- A session is **opened** when the user actually goes to Plaid: the page
-  reports it at the click (`…/opened`, sent with `keepalive` so it survives
-  the new tab opening). Only opened sessions count toward the connection
-  limit and hold up a mode change.
+- **One current `new` session per environment.** Asking for a session
+  returns the one in flight if it has at least 5 minutes left. Otherwise,
+  and only if there is room under the limit, a fresh one is made; the old
+  one is left to run out, still watched and still counted.
+- **One current `update` session per connection and set of products.** The
+  one in flight is reused only when it has at least 5 minutes left **and**
+  its `add_products` equals what is being asked for now. A Reconnect
+  session is never handed out for "turn on interest rates", or the other
+  way round.
+- **Every in-flight `new` session for real banks counts toward the
+  connection limit and holds up changes that could orphan it** (see "What a
+  session in flight holds up"). The server does not rely on the page saying
+  "the user has gone to Plaid": that message can be lost at exactly the
+  moment it matters.
 - Moving out of `pending` is a guarded update
   (`UPDATE … SET status='exchanging' WHERE id=? AND status='pending'`), so a
   token is exchanged exactly once even if the poller and a browser request
   arrive together.
-- `link_token` and `hosted_url` are set to `NULL` when a session reaches a
-  final status. Rows older than 30 days are deleted at startup.
+- `link_token`, `hosted_url` and `public_token` are set to `NULL` when a
+  session reaches a final status. Rows older than 30 days are deleted at
+  startup.
 - Lifetime: `hosted_link.url_lifetime_seconds` of 1800 (30 minutes), for
   both kinds.
+- The app does not turn on Plaid's several-banks-in-one-session option, so
+  a session is expected to produce one connection. If one report from
+  Plaid carries more than one result, every one is stored. Whether the
+  address can be used again after a success is question V5.
 
 ### H2. The server finishes sessions by itself
 
-`src/services/linkSessions.js` runs a poller over pending sessions in the
-current mode:
+`src/services/linkSessions.js` runs a poller over every in-flight session
+in the current mode's environment:
 
-- **Opened** sessions: `/link/token/get` every 5 seconds for the first 3
-  minutes, then every 15 seconds, until Plaid reports the session finished
-  or `expires_at` plus one minute passes (one last check, then `expired`).
-- **Never-opened** sessions: one check when they expire, as insurance.
+- `/link/token/get` every 5 seconds for the first 3 minutes after the
+  session is created, then every 15 seconds, until Plaid reports the
+  session finished or `expires_at` plus one minute passes (one last check,
+  then `expired`).
 - A browser request to "check now" triggers an immediate check (at most one
   every 2 seconds per session).
 - An error from `/link/token/get` is not a failure of the session; it stays
   `pending` and is tried again.
-- Finished with `item_add_results`: for each public token, exchange it,
-  store the connection **immediately** (H5), sync it, schedule the follow-up
-  syncs (`afterLink`), then mark `linked`.
 - An attempt that ended in `exit` with no results: record the exit and stay
   `pending`. The page shows why (plain-language help for the code) and
   offers to try again or to open Plaid in a new tab.
 - Out of time with nothing linked: `expired`.
-- The exchange itself fails: `failed`, with Plaid's code.
 - **Cancel never abandons a session.** "Cancel" in the page sets
   `cancel_requested` and stops the page waiting. The poller keeps watching
   until the session runs out; if the user finishes in the forgotten tab
   anyway, the connection is still saved and they are told. A slot Plaid has
   counted is never thrown away.
-- At startup, pending sessions that have not expired are resumed.
-- `runtime.reload()` refuses to change mode while an **opened** `new`
-  Production session is pending (architecture D5).
 
-The page's own report of success (`…/complete`, with the public token the
-in-page SDK hands over) goes through the same guarded exchange. Whichever
-arrives first, the poller or the page, does the work; the other finds the
-session already done. If Plaid does not report in-page sessions through
-`/link/token/get` (V3), the page's report is simply the one that arrives.
-The page retries its report three times a few seconds apart and holds the
-public token only in memory.
+**Saving a finished link.** When Plaid reports a result, or the page hands
+one over (below):
+
+1. Move the session to `exchanging` with the guarded update, keeping the
+   public token in the row.
+2. Exchange the token.
+3. On success: write the connection **immediately** (H5) and mark the
+   session `linked` in the same database transaction. Then sync the
+   connection and schedule the follow-up syncs (`afterLink`). A sync that
+   fails does not undo the link.
+4. If the exchange could not be completed for a reason that may pass
+   (Plaid cannot be reached, a rate limit, a Plaid server error, or Plaid
+   not accepting the keys at that moment): the session goes back to
+   `pending` with the public token kept, and the exchange is tried again on
+   every poll until 30 minutes after `expires_at` (a public token cannot
+   outlive that). The page shows "saving your bank…".
+5. If Plaid says the public token is no longer valid, or step 4 runs out of
+   time: `failed` with code `LINK_NOT_SAVED` and this help: "Plaid created
+   this connection, but the dashboard could not save it in time. It may
+   count toward your Plaid limit. Link the bank again when you are ready."
+   In Production the app adds one to its own count (architecture D7).
+6. Any other error from the exchange: `failed`, with Plaid's code and its
+   plain-language help.
+
+**The page's own report.** With the in-page way the SDK hands the page a
+public token. The page sends it to `…/complete`, which goes through the
+same six steps. Whichever arrives first, the poller or the page, does the
+work; the other finds the session already taken. Because the server keeps
+the token while saving is being retried, the page does not have to stay
+open. If Plaid does not report in-page sessions through `/link/token/get`
+(V3), the page's report is simply the one that arrives. The page retries
+its report three times a few seconds apart if the request itself fails, and
+holds the public token only in memory.
+
+**Starting up, and entering a mode.** The app may have been closed, or
+showing the other mode, while the user was at their bank. So whenever a
+database is opened for use (startup, switching mode, after a restore), the
+service looks at every session in it that is not final:
+
+| Found | Then |
+| --- | --- |
+| `exchanging` | The app stopped in the middle of saving. Back to `pending`, and checked at once. |
+| `pending`, not yet expired | Watched again as normal |
+| `pending`, expired less than six hours ago | One final check with `/link/token/get`. A result goes through "Saving a finished link"; no result means `expired`. |
+| `pending`, expired more than six hours ago | Plaid no longer has the answer. `failed` with code `OUTCOME_UNKNOWN`: "The dashboard was not running when this link ended. If you finished signing in at your bank, Plaid may have counted a connection; compare with the number on your Plaid homepage." The app's count is not changed. |
+
+**What a session in flight holds up.** While a `new` session for real banks
+is in flight, the runtime refuses, with code `LINK_IN_PROGRESS` and the
+time the session will be over, anything that would close or replace the
+real-bank database or make its tokens unusable (architecture D5):
+
+- leaving `real` mode;
+- restoring a backup over the real-bank database;
+- removing the Production keys, or replacing them with keys for a different
+  Plaid account (a different client_id).
+
+Never held up: leaving practice mode; anything in Sandbox; saving a new
+secret for the same client_id (a rotated key), which is exactly what
+unblocks step 4 above when Plaid stops accepting the old one; `update`
+sessions of either kind.
+
+The message names the time: "A bank link is still in progress. Finish it in
+the Plaid tab, or try again after 3:42 pm." That is at most 31 minutes
+after the session was made, and longer only while a finished link is still
+being saved.
 
 The clock and the timer are injected, so tests drive the poller by calling
-`tick()`.
+`tick()`. The poller's timers belong to the runtime generation that started
+them and are cancelled when it is replaced (architecture D5).
 
 ### H3. Which way to open Plaid
 
@@ -166,7 +256,7 @@ The page chooses which way to try first.
 | --- | --- |
 | A phone or tablet; a dashboard pinned to the home screen (`display-mode: standalone`); a known in-app browser; a plain `http://` address that is not `localhost` | **Plaid in a new tab** (the session's hosted address) |
 | A desktop browser on `https://…` or `http://localhost` | **Plaid in the page** (the session's link token, as today) |
-| Setting `plaid.linkMode` is `hosted` or `embedded` (or `PLAID_LINK_MODE` in the environment) | What it says |
+| The "how Plaid opens" setting is `hosted` or `embedded` (`plaid.linkMode`, or `PLAID_LINK_MODE` in the environment; architecture D2) | What it says |
 
 From the in-page way, the page offers the new-tab way, for the **same
 session**, in every case where something may have gone wrong:
@@ -176,29 +266,50 @@ session**, in every case where something may have gone wrong:
 - `FAIL_OAUTH`, or `OPEN_OAUTH` followed by `CLOSE_OAUTH` or `EXIT`: "Your
   browser may have blocked the bank's sign-in window. **Open Plaid in a new
   tab instead**";
-- always, as a small link under the confirmation dialog's main button.
+- always, as a second, smaller choice in the dialog before Plaid opens (H4).
 
 Nothing fails silently: every exit either succeeds or shows a next step.
 
-### H4. Opening the new tab so it is never blocked
+### H4. Agree first, then open Plaid with a real link
 
-The session is requested **before** the click that opens it: when the
-confirmation dialog appears (real banks) or the Add account button is
-pressed (practice mode). The control that opens the new tab is then a real
-link:
+Nothing is created at Plaid, and nothing counts toward the limit, until the
+user has agreed. For a new real bank the order is:
 
-```html
-<a href="{hosted address}" target="_blank" rel="noopener">Continue to Plaid</a>
-```
+1. **Add account** opens a dialog. It shows the warning with the count
+   ("This will use 4 of your 10 lifetime connections"), offers
+   **Reconnect** first if a bank needs a fresh login (adding the same bank
+   again would use a new connection), and has two choices that both carry
+   the same agreement: the main button (the way H3 chose) and a smaller
+   "Open Plaid in a new tab instead".
+2. Either choice asks the server for the session, sending
+   `acknowledgedSlot: true`. This is the first moment a session exists.
+3. Then:
+   - **In the page:** the Plaid window opens in the page at once. Nothing
+     is being opened as a pop-up at this point, so nothing is blocked.
+   - **In a new tab:** the dialog moves to a second step with one button,
+     which is a real link:
 
-A click on a real link is never treated as a pop-up. Do not call
-`window.open` after waiting for a network request; browsers block that.
+     ```html
+     <a href="{hosted address}" target="_blank" rel="noopener">Open Plaid</a>
+     ```
 
-After the click the page shows "Finish in the Plaid tab. This page updates
-by itself.", with **Check now** and **Cancel**. It asks the server for the
-session's status every 3 seconds while visible, and immediately when the
-tab becomes visible again. Final statuses show the same success and failure
-messages the in-page way shows today.
+     A click on a real link is never treated as a pop-up. Do not call
+     `window.open` after waiting for a network request; browsers block
+     that. The extra click is the price of never being blocked.
+
+In practice mode there is no warning: **Add account** asks for the session
+directly, then step 3. **Reconnect** and **Turn on interest rates** ask for
+their `update` session when clicked, then step 3.
+
+After Plaid is open in a new tab the page shows "Finish in the Plaid tab.
+This page updates by itself.", with **Check now** and **Cancel**. It asks
+the server for the session's status every 3 seconds while visible, and
+immediately when the tab becomes visible again. Final statuses show the
+same success and failure messages the in-page way shows today.
+
+If the page is reloaded it has lost the token and the address. Asking for
+the session again (with the agreement, for a real bank) returns the same
+one while it has 5 minutes left (H1).
 
 ### H5. Store the connection before anything else can fail
 
@@ -229,12 +340,15 @@ supported for people who already use it:
 
 - If a redirect address is configured (environment or `settings.json`),
   link tokens include it and the existing resume logic (`oauth_state_id`,
-  `public/app.js:1737`) stays.
+  `public/app.js:1739`) stays.
 - Under an "Advanced" heading in the wizard, when the dashboard has a known
-  https address (`WEB_PUBLIC_URL`, or the address a cloud host reports), the
-  app shows the exact value to register at Plaid (that address followed by
-  `/`), a link to Plaid's page, and a switch "I have added it". Turning it
-  on saves `plaid.redirectUri`.
+  https address (`WEB_PUBLIC_URL`, the saved public address, or the address
+  a cloud host reports, which PR-14 supplies), the app shows the exact
+  value to register at Plaid (that address followed by `/`), a link to
+  Plaid's page, and a switch "I have added it". Turning it on saves
+  `plaid.redirectUri` through `POST /api/setup/plaid/advanced` (the route
+  is in PR-06; this screen is in PR-09). The same section holds the "how
+  Plaid opens" choice.
 - If Plaid rejects a link token because of the redirect address, the server
   retries once without it, the page opens Plaid in a new tab, and the wizard
   shows that the address is not registered.
@@ -262,37 +376,58 @@ possible later addition and is not part of this issue.
 
 ## Server API (PR-08)
 
-Behind the sign-in guard and architecture D10. `no-store` responses.
+Behind the sign-in guard and architecture D10. `no-store` responses. The
+routes are registered by the runtime as an optional group, so the live demo
+is unaffected (architecture D12); `/api/status` reports
+`capabilities.linkSessions`.
 
 | Route | Body | Returns |
 | --- | --- | --- |
-| `POST /api/link/sessions` | `{ connectionId?, addProducts?, acknowledgedSlot? }` | `{ sessionId, expiresAt, linkToken, url }`. With `connectionId` it is an `update` session. Returns the existing pending session when one qualifies (H1). |
-| `POST /api/link/sessions/:id/opened` | | Marks the session opened |
-| `GET /api/link/sessions/:id` | | `{ status, kind, connectionId?, sync?, lastExit?: { at, code, help }, help? }` |
+| `POST /api/link/sessions` | `{ connectionId?, addProducts?, acknowledgedSlot? }` | `{ sessionId, expiresAt, linkToken, url }`. With `connectionId` it is an `update` session. Returns the session already in flight when one qualifies (H1). |
+| `GET /api/link/sessions/:id` | | `{ status, kind, connectionId?, saving?, sync?, lastExit?: { at, code, help }, help? }` |
 | `POST /api/link/sessions/:id/check` | | Same, after an immediate check |
-| `POST /api/link/sessions/:id/complete` | `{ publicToken? }` | In-page way: the page reports success. `new`: exchange (once) and sync. `update`: sync. |
+| `POST /api/link/sessions/:id/complete` | `{ publicToken? }` | In-page way: the page reports success. `new`: save the link (H2). `update`: sync. |
 | `POST /api/link/sessions/:id/cancel` | | Sets `cancel_requested` |
 
 Only the first route ever returns a link token or a hosted address.
 
-Asking for a `new` session in Production checks, in this order: Plaid is
-on; `acknowledgedSlot` is `true` (else `409 SLOT_ACK_REQUIRED`); a pending
-session qualifies for reuse (return it); connections used plus opened
-pending `new` sessions is below the limit (else `409`: today's message when
-all are used, or "a bank connection is still in progress; finish it in the
-Plaid tab or wait a few minutes" when the last slot is held by a session
-about to run out).
+Asking for a `new` session for real banks checks, in this order:
 
-The three existing routes (`/api/link/token`, `/api/link/exchange`,
-`/api/link/repaired`) keep working exactly as they do now, implemented on
-top of sessions, so the current tests pass unchanged. The page stops using
-them in PR-09; they can be removed in a later release.
+1. Real banks are turned on.
+2. `acknowledgedSlot` is `true`, else `409 SLOT_ACK_REQUIRED`. This holds
+   even when an existing session would be returned.
+3. A session in flight qualifies for reuse: return it.
+4. Connections used, plus every in-flight `new` session, is below the
+   limit. Otherwise `409`: `CONNECTION_LIMIT` with today's message when all
+   connections are used, or `LINK_IN_PROGRESS` ("A bank link is still in
+   progress. Finish it in the Plaid tab, or try again after 3:42 pm.") when
+   the last one is held by a session about to run out.
 
-New Plaid client methods (`src/plaid/client.js`, and the fake):
+"Used" and "limit" are defined in the wizard spec ("Limits and the Trial
+counter") and come from PR-06.
+
+### The three existing link routes
+
+`/api/link/token`, `/api/link/exchange` and `/api/link/repaired` are **not
+touched by PR-08**: the page still uses them, on the old code path, and
+their tests in `test/app.test.js` stay as they are.
+
+PR-09 moves the page to sessions and **removes** the three routes in the
+same pull request, rewriting those tests against the session routes. That
+rewrite is part of the work order, so it is an allowed change to existing
+tests. Until PR-09 is merged the old routes still hand out a link token
+without the agreement, so invariants I2 and I10 are complete only at PR-09
+([acceptance.md](acceptance.md)). No release is cut between PR-08 and
+PR-09.
+
+### New Plaid client methods
+
+In `src/plaid/client.js`, and the fake:
 
 - `createLinkToken({ accessToken?, addProducts?, hosted? })`, where
   `hosted` is `{ completionRedirectUri?, lifetimeSeconds }`. Returns
-  `{ linkToken, expiration, hostedLinkUrl? }`.
+  `{ linkToken, expiration, hostedLinkUrl? }`. Callers that do not pass
+  `hosted` (the old routes, until PR-09) get exactly today's behaviour.
 - `getLinkSession(linkToken)` returning
   `{ started, finished, publicTokens: [], exit: { code, status } | null }`,
   hiding Plaid's response shape (including the deprecated `on_success`,
@@ -303,19 +438,23 @@ New Plaid client methods (`src/plaid/client.js`, and the fake):
 Only if V3 shows the in-page SDK rejects a link token created with
 `hosted_link`: create in-page tokens without it, and make the fallback to a
 new tab end the in-page session (`expired`) and start a hosted one. The
-one-pending-session rule, the limit check and every other rule stay the
+one-current-session rule, the limit check and every other rule stay the
 same. Record the finding here before changing the code.
 
 ## Tests required
 
 All offline with the fake client and an injected clock.
 
-- New session, new-tab way: created, opened, finished, exchanged once,
-  synced, `linked`; the connection limit counts it once it is opened.
-- Asking twice returns the same pending session; a nearly expired one is
-  replaced and still watched.
+PR-08:
+
+- New session, new-tab way: created, finished, exchanged once, stored and
+  marked `linked` together, then synced.
+- Every in-flight `new` Production session counts toward the limit from the
+  moment it is created, whether or not anyone went to Plaid.
+- Asking twice returns the same session; a nearly expired one is replaced
+  only when there is room, and is still watched and counted.
 - Falling back from the page to a new tab uses the same session and does
-  not change the pending count.
+  not change the count.
 - The poller and `complete` arriving together exchange exactly once.
 - Browser never returns: the poller alone links the bank.
 - Cancel, then the user finishes anyway: still `linked`.
@@ -323,23 +462,54 @@ All offline with the fake client and an injected clock.
 - The user leaves Plaid with an error: the session stays `pending` with
   `lastExit` and plain-language help; a second attempt on the same session
   then links successfully.
-- The exchange fails: `failed`, and no connection row is left half-made.
-- Restart with a pending session: resumed and completed.
-- Update mode, both ways: no exchange call is ever made; the
-  connection count is unchanged; status follows the sync result.
-- Production: refused without `acknowledgedSlot`; refused at the limit;
-  `TRIAL_CONNECTION_LIMIT` from Plaid raises the stored count.
+- Plaid unreachable during the exchange: the session returns to `pending`
+  with the token kept, and the next poll links the bank. The same when
+  `complete` delivered the token and the page never comes back.
+- The exchange keeps failing until the time runs out, and the exchange
+  answers that the token is no longer valid: `failed` with
+  `LINK_NOT_SAVED`; the Production count goes up by one; no connection row
+  is left half-made.
+- Another exchange error: `failed` with Plaid's code.
+- Startup and mode entry, one test per row of the table in H2: an
+  `exchanging` session is retried; an unexpired one is resumed; one that
+  expired an hour ago with a result waiting is linked; one that expired an
+  hour ago with no result is `expired`; one that expired seven hours ago is
+  `OUTCOME_UNKNOWN` and the count is unchanged.
+- Update mode, both ways: no exchange call is ever made; the connection
+  count is unchanged; status follows the sync result. A Reconnect session
+  is not reused for "turn on interest rates".
+- Production: refused without `acknowledgedSlot`, also when a session
+  already exists; refused at the limit; `TRIAL_CONNECTION_LIMIT` from Plaid
+  raises the stored count.
 - Redirect address rejected by Plaid: retried without it.
-- `runtime.reload()` refuses a mode change while an opened new Production
-  session is pending, and allows it when the only pending session was never
-  opened.
+- `LINK_IN_PROGRESS`: with a `new` Production session in flight, leaving
+  `real` mode, removing Production keys and saving keys with another
+  client_id are each refused with the time; saving a new secret for the
+  same client_id is allowed; leaving practice mode with a Sandbox session
+  in flight is allowed.
 - An error from `/link/token/get` leaves the session pending.
-- PR-00: the bank-name call failing after a successful exchange still
-  leaves a stored, working connection.
+- Replacing the runtime generation stops the old poller: no call to Plaid
+  and no database use after the swap.
 - No log line or diagnostics output contains a link token, a hosted
   address, a public token or an access token, and no response does except
   the one that hands a session to the page.
+- The three old link routes and their tests are unchanged.
 
-Browser behaviour (the mode table in H3, the never-blocked link in H4) is
-checked by hand with the script in [acceptance.md](acceptance.md), since the
-project has no browser test runner.
+PR-00:
+
+- The bank-name call failing after a successful exchange still leaves a
+  stored, working connection.
+
+PR-09:
+
+- The link tests in `test/app.test.js` rewritten against the session
+  routes: a new link, the limit, the agreement, Reconnect, "turn on
+  interest rates", access tokens never leaving the server.
+- The three old routes answer `404`.
+- With the session routes absent (as in the live demo), `/api/status` says
+  so and the demo build still passes.
+
+Browser behaviour (the table in H3, the agree-then-open order and the
+never-blocked link in H4) is checked by hand with the script in
+[acceptance.md](acceptance.md), since the project has no browser test
+runner.

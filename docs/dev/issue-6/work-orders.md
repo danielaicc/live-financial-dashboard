@@ -69,6 +69,9 @@ be split into two pull requests if each half passes on its own.
     `/healthz`, open the browser.
   - Zero settings needed: with no `.env` the launcher starts the app on
     this computer only, with no password, ready for bank files.
+  - `README.md`: the "keep it on my computer" section gets the macOS steps
+    in words (download, unzip, double-click, what you will see). Pictures
+    come in PR-15.
 - **Every failure prints one problem and one thing to do.** At least: port
   in use by something else; Node missing; Node too old; Docker installed
   but not running; the database library failed to install; the data folder
@@ -76,13 +79,21 @@ be split into two pull requests if each half passes on its own.
 - **Design decision already made:** starters use Node, not Docker. A Node
   installer is a few clicks; Docker Desktop is the hardest prerequisite in
   the whole project. Docker stays as the documented alternative.
+- **Executor to investigate and report in the pull request:** what a Mac
+  does with a `.command` file that arrived in a ZIP from GitHub. Does it
+  keep its permission to run after unzipping with Finder? What does
+  Gatekeeper show on the first double-click, on the current and the
+  previous macOS, and what is the shortest safe way past it without a
+  terminal? The README steps must describe exactly what was observed.
 - **Out of scope:** Windows files (PR-03); removing the Plaid questions
   from `setup.sh` (PR-07, when the wizard exists); a password (PR-10).
 - **Accept when:** on a Mac with Node 22 and a fresh ZIP download, a double
-  click ends with the dashboard open in the browser and no terminal typing;
-  each failure above produces its one-problem, one-action message (tests
-  cover the checks by injecting the conditions); `/healthz` works signed
-  out and reveals nothing but the version.
+  click (plus getting past the system's own warning about downloaded
+  files, as the README describes) ends with the dashboard open in the
+  browser and no terminal typing; each failure above produces its
+  one-problem, one-action message (tests cover the checks by injecting the
+  conditions); `/healthz` works signed out and reveals nothing but the
+  version.
 
 ## PR-03 · Windows starter, stop, and start-at-login
 
@@ -91,32 +102,55 @@ be split into two pull requests if each half passes on its own.
   explain and open the download page; then run the launcher).
   `Stop Dashboard.bat` and `Stop Dashboard.command`. Opt-in start at login:
   a per-user Startup shortcut on Windows (no administrator rights), the
-  existing launchd service on macOS, both switched on and off through the
-  launcher. Warn if the app folder is in a shared place such as `C:\`
-  (architecture D11). Run the test suite on `windows-latest` and
-  `macos-latest` in CI as well.
+  launchd service on macOS, both switched on and off through the launcher.
+  Warn if the app folder is in a shared place such as `C:\` (architecture
+  D11). Run the test suite on `windows-latest` and `macos-latest` in CI as
+  well. `README.md`: the Windows steps in words, beside PR-02's.
+- **The macOS service needs rework, not reuse.** `src/cli/service.js`
+  today exits when there is no `.env`, and installs with `KeepAlive` on, so
+  launchd restarts the app the moment anything stops it. It must work with
+  no `.env`, and **Stop** must actually stop: either Stop unloads the
+  service, or the service restarts only after a crash. Stop and the
+  service must agree about the one process record the launcher keeps.
+- **Executor to investigate and report in the pull request:** what Windows
+  shows on the first double-click of a `.bat` from a downloaded ZIP
+  (SmartScreen, "mark of the web"), whether `setup.ps1` is stopped by the
+  PowerShell execution policy on a default Windows 11 and how the starter
+  avoids that without changing the machine's policy, and the shortest safe
+  way past each prompt. The README steps must describe what was observed.
 - **Out of scope:** an installer (spike SP-1).
 - **Accept when:** on Windows with Node 22 and a fresh ZIP, double-clicking
-  `Start Dashboard.bat` from File Explorer ends with the dashboard open,
-  without WSL, Git Bash or Docker; after a reboot with start-at-login on,
-  the dashboard is reachable without running anything; CI is green on all
-  three systems.
+  `Start Dashboard.bat` from File Explorer (plus getting past the system's
+  own warning about downloaded files, as the README describes) ends with
+  the dashboard open, without WSL, Git Bash or Docker; after a reboot with
+  start-at-login on, the dashboard is reachable without running anything;
+  Stop leaves nothing running on both systems, with and without
+  start-at-login; CI is green on all three systems.
 
 ## PR-04 · Settings file, one resolver, and request hardening
 
 - **Gate:** Architect · **Size:** M · **Depends on:** nothing
-- **Spec:** [architecture.md](architecture.md) D1, D2, D3, D6, D10
+- **Spec:** [architecture.md](architecture.md) D1, D2, D3, D6, D9, D10,
+  D12
 - **Change:** `src/settings/store.js` (read, atomic update, allow-listed
   `publicView`), `src/settings/resolve.js` (`resolveConfig`), `loadConfig`
-  as a wrapper. The same-origin check (D10). Generic handling of malformed
-  JSON (D6 rule 8). `request_id` on `PlaidApiError`. The import-boundary
-  test and the canary test helper.
+  as a wrapper that reads the file only when `loadDotenv` is true. The
+  same-origin check (D10). The step-up helper `requireRecentSignIn` (D9),
+  with tests; no route uses it yet. Generic handling of malformed JSON (D6
+  rule 8). `request_id` on `PlaidApiError`. The import-boundary test and
+  the canary test helper. `createApp` accepts a list of optional route
+  groups and `/api/status` reports `capabilities` (D12); the list is empty
+  for now.
 - **No visible change.** Nothing writes the file yet.
 - **Accept when:** all existing tests pass without edits; precedence tests
-  cover every row of the D2 table; a corrupt `settings.json` stops startup
-  with a clear message and is left untouched; the file is created `0600`;
-  cross-site POSTs are refused and same-site ones are not; the boundary
-  test fails if another module imports the store.
+  cover every row of the D2 table, including that `PLAID_ENV` and
+  `PLAID_CONNECTION_LIMIT` are ignored without keys in the environment; a
+  corrupt `settings.json` stops startup with a clear message and is left
+  untouched; the file is created `0600`; cross-origin POSTs are refused
+  and same-origin ones are not; a remote session older than 15 minutes
+  gets `403 REAUTH_REQUIRED` from a test route and a local request does
+  not; the boundary test fails if another module imports the store; the
+  demo build passes.
 
 ## PR-05 · Apply settings without a restart
 
@@ -126,23 +160,35 @@ be split into two pull requests if each half passes on its own.
   Modes `real` and `sandbox`. Stable listeners that hand requests to the
   current app; the public and AI ports open and close with the settings;
   the sync schedule follows; the sign-in session and display preferences
-  are carried across a database change; the sign-in rate limiter survives
-  reloads.
+  are carried across a database change, whether or not those tables exist
+  yet on either side; the sign-in rate limiter survives reloads. Every
+  timer belongs to a generation and is cancelled at the swap; follow-up
+  syncs are armed again; every background promise has a `.catch`. The
+  runtime is what hands optional route groups to `createApp` (D12).
 - **Accept when:** a test changes settings, calls `reload()`, and the very
   next request is answered from the other database with the same cookie
   still signed in; a failing reload (unopenable database) leaves the old
-  generation serving; a request in flight during a reload completes;
-  starting with only environment settings behaves exactly as today.
+  generation serving; a request in flight during a reload completes; a
+  follow-up sync due after a reload runs against the new database and
+  nothing touches the closed one; a rejected background sync does not stop
+  the process; starting with only environment settings behaves exactly as
+  today.
 
 ## PR-06 · Plaid setup on the server
 
 - **Gate:** Architect · **Size:** L · **Depends on:** PR-05
 - **Spec:** [plaid-wizard.md](plaid-wizard.md) (Server API, Checking keys,
   Self-test, Plain-language Plaid errors, Limits)
-- **Change:** `src/plaid/setup.js`, `src/plaid/errors.js`, the routes, the
-  two new client methods, the fake Plaid account in `test/fake-plaid.js`,
-  `POST /api/backups`, the high-water connection count, `help` on Plaid
-  errors, plain-language status in the connections list.
+- **Change:** `src/plaid/setup.js`, `src/plaid/errors.js`, the routes
+  (including `advanced`), the two new client methods, the fake Plaid
+  account in `test/fake-plaid.js`, `POST /api/backups` with manual copies
+  kept apart from automatic ones, the migration adding
+  `connections.plaid_client`, the high-water connection count and the
+  "used" and "limit" rules, `NO_ACCOUNTS` added to `REAUTH_ERROR_CODES`,
+  `help` on Plaid errors, plain-language status in the connections list.
+- **Not here:** link sessions. `connections.pending` is always `0`, and
+  the per-link agreement (`acknowledgedSlot`) arrives with PR-08 and PR-09.
+  Today's link routes keep working, now counting with the new rules.
 - **Accept when:** every test listed at the end of the wizard spec passes;
   the canary test covers every new route.
 
@@ -164,44 +210,79 @@ be split into two pull requests if each half passes on its own.
 
 ## PR-08 · Link sessions and Hosted Link on the server
 
-- **Gate:** Architect · **Size:** L · **Depends on:** PR-00, PR-05
+- **Gate:** Architect · **Size:** L · **Depends on:** PR-00, PR-06 (the
+  connection count, the client fingerprint, the error table). Runs side by
+  side with PR-07.
 - **Spec:** [hosted-link.md](hosted-link.md) H1, H2, H6, H7 (server part),
   H8, Server API
-- **Change:** migration `006_link_sessions.sql`,
-  `src/services/linkSessions.js`, the routes, the client methods, the fake,
-  startup resume, the reload guard.
-- **Accept when:** every server test listed at the end of the Hosted Link
-  spec passes; the three existing link routes behave as before.
+- **Change:** the `link_sessions` migration, `src/services/linkSessions.js`
+  (poller, saving a finished link with retries, the check at startup and on
+  entering a mode), the session routes as an optional group, the client
+  methods, the fake, `connections.pending`, and the `LINK_IN_PROGRESS`
+  guard in `runtime.reload()`.
+- **Leave alone:** `/api/link/token`, `/api/link/exchange`,
+  `/api/link/repaired`, their tests, and `public/app.js`. The page moves in
+  PR-09.
+- **Built against the fake.** Questions V1 to V5 do not hold this pull
+  request up.
+- **Accept when:** every PR-08 test listed at the end of the Hosted Link
+  spec passes; the three existing link routes and their tests are
+  unchanged.
 
 ## PR-09 · Choosing how Plaid opens, and falling back
 
-- **Gate:** Architect · **Size:** M · **Depends on:** PR-08 (and PR-07 for
-  the "Advanced" redirect section)
-- **Spec:** [hosted-link.md](hosted-link.md) H3, H4, H7 (screen part), H8
-- **Change:** `public/app.js` link flow rebuilt on sessions; the mode
-  table; the real-link button; waiting state with Check now and Cancel;
-  fallback offers; Reconnect offered first when a bank needs a login;
-  `link-done.html`; the "Advanced: redirect address" section;
-  `docs/PLAID.md` and `docs/HOSTING.md` phone sections rewritten (no
-  redirect address needed).
-- **Accept when:** the hand script "Link from anywhere" in
-  [acceptance.md](acceptance.md) passes on a desktop browser with pop-ups
-  allowed, with pop-ups blocked, and on a phone.
+- **Gate:** Architect · **Size:** M · **Depends on:** PR-07, PR-08
+- **Spec:** [hosted-link.md](hosted-link.md) H3, H4, H7 (screen part), H8,
+  "The three existing link routes"
+- **Change:** `public/app.js` link flow rebuilt on sessions; the table of
+  which way to open; agree first, then open, with the real-link button;
+  waiting state with Check now and Cancel; fallback offers; Reconnect
+  offered first when a bank needs a login; `link-done.html`; the
+  "Advanced" section (how Plaid opens, and the redirect address with the
+  exact value to register); `docs/PLAID.md` and `docs/HOSTING.md` phone
+  sections rewritten (no redirect address needed).
+- **Removes the three old link routes** and rewrites their tests in
+  `test/app.test.js` against the session routes. This is the one place in
+  the plan where existing tests are rewritten; every behaviour they
+  protect today (the limit, access tokens never leaving the server,
+  Reconnect not creating a connection) must have a test afterwards.
+- **Before it is accepted:** V1 to V5 are answered with real Sandbox keys
+  (maintainer action M-2) and written into the Hosted Link spec. If V3's
+  first half fails, the spec's fallback section applies and is built here;
+  if V5 says an address can be used again, the handling written beside V5
+  is built here too.
+- **Accept when:** the PR-09 tests in the Hosted Link spec pass; the hand
+  script "Link from anywhere" in [acceptance.md](acceptance.md) passes on
+  a desktop browser with pop-ups allowed, with pop-ups blocked, and on a
+  phone.
 
 ## PR-10 · A password you set and change in the app
 
 - **Gate:** Architect · **Size:** M · **Depends on:** PR-05
 - **Spec:** [architecture.md](architecture.md) D8, D9
-- **Change:** `src/settings/password.js`; `verifyPassword` used by
-  `src/webAuth.js` and `src/mcp/auth.js`; routes to create and change; the
-  screen under Banks & sync (or a new Settings area); step-up
-  (`REAUTH_REQUIRED`); sign-in switching on without a restart;
-  `docs/HOSTING.md` "Changing or resetting the password" rewritten.
+- **Change:** `src/settings/password.js` (scrypt with the memory cap
+  raised, D8); `verifyPassword` used by `src/webAuth.js` and
+  `src/mcp/auth.js`; routes to create and change, using the step-up helper
+  from PR-04; the screen under Banks & sync (or a new Settings area);
+  `password.changedAt` deciding which sessions and AI-app tokens are still
+  valid; sign-in switching on without a restart; the page handling
+  `403 REAUTH_REQUIRED` by asking for the password in place, without
+  losing what was typed; `docs/HOSTING.md` "Changing or resetting the
+  password" rewritten.
+- **Also:** everything that refuses to start without `APP_PASSWORD` today
+  (`HOST` beyond this computer, `WEB_PUBLIC_URL`, `MCP_ENABLED`) accepts a
+  password set in the app. `npm run mcp:setup` stops writing a new
+  `APP_PASSWORD` when one is set in the app, and no longer needs a `.env`
+  to exist.
 - **Accept when:** create is refused from a remote request and allowed
-  locally; remote change needs the current password; local change does not;
-  other sessions are signed out; with `APP_PASSWORD` in the environment the
-  form is replaced by where-to-change-it text; no plain password is ever
-  written to disk by the app; AI-app approval works with a hashed password.
+  locally; remote change needs the current password and a recent sign-in;
+  local change does not; wrong current passwords count against the sign-in
+  limit; after a change, every other browser is signed out and AI apps
+  must be approved again, in both database files and after restoring an
+  older backup; with `APP_PASSWORD` in the environment the form is replaced
+  by where-to-change-it text and sessions behave as today; no plain
+  password is ever written to disk by the app; AI-app approval works with a
+  hashed password.
 
 ## PR-11 · Diagnostics page and a support bundle that is safe to share
 
@@ -214,7 +295,8 @@ be split into two pull requests if each half passes on its own.
   produce the same allow-listed text.
 - **Rule:** built from a list of permitted fields. No free-text error
   messages from banks, no bank or account names, no amounts, no file
-  paths under the user's name, no addresses of the user's devices.
+  paths under the user's name, no addresses of the user's devices. The
+  routes are an optional group (architecture D12).
 - **Accept when:** the canary test passes over the page and the bundle with
   secrets, a made-up access token, account names, a merchant and an amount
   planted in the database; the bundle is plain text a person can read
@@ -222,8 +304,9 @@ be split into two pull requests if each half passes on its own.
 
 ## PR-12 · Download a backup, and restore one without losing banks
 
-- **Gate:** Architect · **Size:** L · **Depends on:** PR-05, PR-10 (step-up)
-- **Spec:** [architecture.md](architecture.md) D7, D9, D11
+- **Gate:** Architect · **Size:** L · **Depends on:** PR-06 (manual
+  backups, the connection count), PR-08 (link sessions)
+- **Spec:** [architecture.md](architecture.md) D1, D5, D7, D9, D11
 - **Change:** download as a passphrase-encrypted file (scrypt, AES-256-GCM;
   an unencrypted download only behind an explicit warning that the file
   holds bank access). Restore: decrypt; open read-only; integrity check;
@@ -232,23 +315,39 @@ be split into two pull requests if each half passes on its own.
   (re-added with an empty sync position so it re-syncs); take an automatic
   backup of the current database first; swap through `runtime.reload()`.
   List and restore the automatic copies in `data/backups/` too.
+- **Link sessions:** a restore is refused with `LINK_IN_PROGRESS` while a
+  new real-bank link is in flight (D5 step 3). Unfinished link sessions
+  found inside the backup are closed as `expired` without asking Plaid:
+  they were settled in the database being replaced, and its connections
+  are kept by the rule above.
+- **Guides:** rewrite "Backups" in `docs/HOSTING.md` (and the matching
+  part of `docs/CLOUD.md`): recommend the in-app encrypted download; say
+  plainly that a raw copy of the data folder or a host's disk snapshot
+  holds the bank access and the Plaid keys together (D1).
 - **Accept when:** a round trip restores accounts and transactions exactly;
   a bank linked after the backup was taken is still linked after restoring
   it, and the Production connection count has not dropped; a wrong
   passphrase and a damaged file fail cleanly with the current data
-  untouched; restore from a remote session needs a recent sign-in.
+  untouched; download and restore from a remote session need a recent
+  sign-in (`403 REAUTH_REQUIRED`); a restore during a link in flight is
+  refused; the downloaded file contains no Plaid secret and no password
+  hash.
 
 ## PR-13 · First-run welcome, sample data, and help finding bank files
 
 - **Gate:** Standard · **Size:** L · **Depends on:** PR-07, PR-10
 - **Change:** on an empty dashboard, three choices: import bank files;
   connect banks (opens the Plaid steps); explore with sample data (`demo`
-  mode from architecture D4, using the existing made-up data in
-  `demo/seed.js`, behind a banner with **Exit sample data**). Per-bank
-  "where to find the download" help for the banks the importer recognises.
-  A short checklist that tracks what is done.
-- **Watch for:** `.dockerignore` excludes `demo/`, so the seed must move or
-  be included for Docker and cloud installs. Sample data must never be
+  mode from architecture D4, using the existing made-up data, behind a
+  banner with **Exit sample data**). Per-bank "where to find the download"
+  help for the banks the importer recognises, with a screenshot where one
+  can be made from made-up data. A short checklist that tracks what is
+  done.
+- **The seed moves under `src/`.** The Docker image copies only `src/` and
+  `public/`, and `.dockerignore` leaves `demo/` out, so sample data cannot
+  be read from `demo/seed.js` in Docker or on a cloud host. Move the seed
+  into `src/`, and keep `demo/seed.js` as a one-line re-export so the demo
+  build and `test/demo.test.js` are untouched. Sample data must never be
   written into the real database.
 - **Accept when:** a new user reaches a successful file import or the Plaid
   steps from the welcome screen; sample data can be entered and left with
@@ -262,19 +361,31 @@ be split into two pull requests if each half passes on its own.
   (`sync: false`) instead of generating one; set `PLAID_ENV=sandbox`
   explicitly; drop the Plaid key prompts in favour of the wizard. Use the
   address the host reports (`RENDER_EXTERNAL_URL` and the Railway and Fly
-  equivalents) as the public address. A storage check exposed in
-  diagnostics as `verified`, `likely`, `unknown` or `no`, and a block on
-  "turn on real banks" when it is `no`. After-deploy checklist using
-  PR-13's: sign in, import a file or set up Plaid, confirm the disk is
-  saved, turn on the host's snapshots, how to update. `docs/CLOUD.md`
-  updated, with the data-location trade kept at the top.
+  equivalents) as the public address and allowed host; that address is
+  also what PR-09's "Advanced" section turns into the redirect value to
+  register, so check it shows correctly on a cloud host. A storage check
+  exposed in diagnostics as `verified`, `likely`, `unknown` or `no`, and a
+  block on "turn on real banks" when it is `no`. After-deploy checklist
+  using PR-13's: sign in, save the password in a password manager, import
+  a file or set up Plaid, confirm the disk is saved, turn on the host's
+  snapshots, how to update. `docs/CLOUD.md` updated, with the data-location
+  trade kept at the top.
+- **A missing or too-short password must not crash-loop.** Today the app
+  refuses to start, and a person who left the field empty sees only a
+  failed deploy and a log. On a cloud host, start anyway and serve one
+  plain page, and nothing else: "This dashboard needs a password before it
+  can open. In Render: Environment, `APP_PASSWORD`, at least 12
+  characters, Save." No data, no sign-in form, no API. `/healthz` answers
+  so the host shows the deploy as live.
 - **Executor to investigate and report:** how to tell reliably that
   `/app/data` survives a restart on each host. A mount check gives
   `likely`; seeing the app's own marker file survive a restart gives
   `verified`.
 - **Accept when:** a fresh Render deploy reaches a signed-in dashboard with
-  the password typed at deploy; with no disk attached, real-bank setup is
-  blocked with a plain explanation; the checklist appears once.
+  the password typed at deploy; a deploy with the password left empty
+  shows the where-to-set-it page and serves nothing else; with no disk
+  attached, real-bank setup is blocked with a plain explanation; the
+  checklist appears once.
 
 ## PR-15 · Pictures: first run on Windows and macOS, and a short tour
 
@@ -290,7 +401,7 @@ be split into two pull requests if each half passes on its own.
 ## PR-16 · Phone access guided in the app (Tailscale)
 
 - **Gate:** Architect (security review) · **Size:** M · **Depends on:**
-  PR-05, PR-10 · **Priority:** P1
+  PR-05, PR-09, PR-10 · **Priority:** P1
 - **Change:** a "Use it on your phone" guide that requires a password
   first, detects Tailscale if installed, walks through sharing the
   password-protected port, saves the address as `web.publicUrl`, and opens
