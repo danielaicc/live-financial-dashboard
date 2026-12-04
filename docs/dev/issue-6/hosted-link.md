@@ -314,8 +314,10 @@ hands the page a public token and the attempt's id
 (`metadata.link_session_id`). The page sends both to `…/complete`, which
 goes through the same six steps. Whichever arrives first, the poller or
 the page, does the work; the other finds the attempt already taken. (In
-Sandbox the two see the same public token, and exchanging it a second time
-gave the same connection; the design does not lean on either.) Once the
+Sandbox the id in the callback is the same as the attempt's
+`link_session_id` in `/link/token/get`, which is what the design relies
+on. The two also see the same public token, and exchanging it a second
+time gave the same connection; the design does not lean on those.) Once the
 server has the token it keeps it while saving is being retried, so from
 then on the page does not have to stay open.
 
