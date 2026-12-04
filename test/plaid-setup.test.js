@@ -1201,13 +1201,14 @@ test('PR-06 (D7, D12): without setup routes, /api/status reports capabilities.pl
 
 // --- 15. Review Item 1: serialized mutations, scoped rollback, honest rollback error, first-save cleanup ---
 
-test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering concurrent remove, counter bumps, or first-ever save', { timeout: 20_000 }, async () => {
-  // (a) Failing mode switch A + concurrent remove-all B -> B succeeds and keys stay removed.
+test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering concurrent remove, counter bumps, or first-ever save', { timeout: 20_000 }, async (t) => {
+  // (a) Failing mode switch A + genuinely overlapping remove-all B -> B succeeds and keys stay removed.
   {
     const dir = mkTmpDir('pfd-item1a-');
     const fakeAcct = createFakePlaidAccount();
     let modeReloadGate = null;
     let modeReloadEntered = null;
+    let releaseModeReload = null;
     let blockNextReload = false;
 
     const runtime = createRuntime({
@@ -1228,6 +1229,11 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       log: () => {},
       warn: () => {},
       error: () => {},
+    });
+    t.after(async () => {
+      releaseModeReload?.();
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
     });
 
     try {
@@ -1261,7 +1267,6 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
         200
       );
 
-      let releaseModeReload;
       modeReloadGate = new Promise((r) => {
         releaseModeReload = r;
       });
@@ -1276,11 +1281,27 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       });
       await enteredPromise;
 
-      // Fire concurrent remove-all while mode switch A is failing inside reload.
+      // Observe when remove-all B actually reaches the server (refuseIfEnvManaged -> store.publicView)
+      // BEFORE releasing mode switch A, so without settingsMutationQueue B's store.update would run
+      // immediately and A's rollback would clobber B's delete back to the old keys!
+      let removeReachedServer;
+      const removeReachedPromise = new Promise((r) => {
+        removeReachedServer = r;
+      });
+      const origPublicView = runtime.store.publicView.bind(runtime.store);
+      runtime.store.publicView = (...args) => {
+        removeReachedServer?.();
+        return origPublicView(...args);
+      };
+
       const removePromise = jsonReq(base, '/api/setup/plaid/remove', {
         method: 'POST',
         body: { which: 'all', confirm: true },
       });
+      await removeReachedPromise;
+      runtime.store.publicView = origPublicView;
+      // Give an unqueued B time to execute store.update while A is still paused in reload.
+      await new Promise((r) => setTimeout(r, 40));
       releaseModeReload();
 
       const [modeRes, removeRes] = await Promise.all([modeSwitchPromise, removePromise]);
@@ -1292,6 +1313,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       assert.equal(saved.plaid.secrets.sandbox, null);
       assert.equal(saved.plaid.secrets.production, null);
     } finally {
+      releaseModeReload?.();
       await runtime.stop();
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1303,6 +1325,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
     const fakeAcct = createFakePlaidAccount();
     let modeReloadGate = null;
     let modeReloadEntered = null;
+    let releaseModeReload = null;
     let blockNextReload = false;
 
     const runtime = createRuntime({
@@ -1323,6 +1346,11 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       log: () => {},
       warn: () => {},
       error: () => {},
+    });
+    t.after(async () => {
+      releaseModeReload?.();
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
     });
 
     try {
@@ -1364,7 +1392,6 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       );
       assert.equal(runtime.store.read().counters.productionConnections[fp], 1);
 
-      let releaseModeReload;
       modeReloadGate = new Promise((r) => {
         releaseModeReload = r;
       });
@@ -1393,16 +1420,17 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       assert.equal(runtime.store.read().counters.productionConnections[fp], 2, 'rollback must never revert concurrent Production counter bumps');
       assert.equal(runtime.store.read().mode, 'real', 'mode itself was rolled back cleanly');
     } finally {
+      releaseModeReload?.();
       await runtime.stop();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  // (c) Unwritable settings during rollback -> error does NOT claim previous settings were restored (POSIX).
-  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+  // (c) Unwritable settings during rollback (works even as root and on Windows by replacing settings.json with a directory!) -> error does NOT claim previous settings were restored.
+  {
     const dir = mkTmpDir('pfd-item1c-');
     const fakeAcct = createFakePlaidAccount();
-    let failAndLockDir = false;
+    let failAndBreakStore = false;
 
     const runtime = createRuntime({
       env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
@@ -1411,8 +1439,12 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       plaidFactory: fakeAcct.factory,
       linkGuard: {
         async checkReloadAllowed() {
-          if (failAndLockDir) {
-            fs.chmodSync(dir, 0o500);
+          if (failAndBreakStore) {
+            failAndBreakStore = false;
+            // Replace settings.json with a directory so rollback's store.update fails (EISDIR)
+            // deterministically on Linux, macOS, Windows, and even when running as root (uid 0).
+            fs.rmSync(runtime.store.path, { force: true });
+            fs.mkdirSync(runtime.store.path);
             throw new Error('reload exploded');
           }
         },
@@ -1420,6 +1452,10 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       log: () => {},
       warn: () => {},
       error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
     });
 
     try {
@@ -1435,23 +1471,18 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
         200
       );
 
-      failAndLockDir = true;
+      failAndBreakStore = true;
       const failed = await jsonReq(base, '/api/setup/plaid/plan', { method: 'POST', body: { plan: 'paid' } });
       assert.equal(failed.status, 500);
       assert.doesNotMatch(failed.json.error, /Previous settings were restored/i);
       assert.match(failed.json.error, /Restoring the previous settings also failed/i);
     } finally {
-      try {
-        fs.chmodSync(dir, 0o700);
-      } catch {
-        // Ignore cleanup errors.
-      }
       await runtime.stop();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  // (d) First-ever save rollback leaves no settings.json file behind.
+  // (d) First-ever save rollback leaves no settings.json file behind when no other data exists.
   {
     const dir = mkTmpDir('pfd-item1d-');
     const fakeAcct = createFakePlaidAccount();
@@ -1469,6 +1500,10 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       warn: () => {},
       error: () => {},
     });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
 
     try {
       const addrs = await runtime.start();
@@ -1480,6 +1515,53 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       });
       assert.equal(res.status, 500);
       assert.equal(fs.existsSync(runtime.store.path), false, 'first-ever save rollback must not leave settings.json behind');
+    } finally {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // (e) First-ever save rollback MUST NOT delete settings.json when another writer saved unrelated data meanwhile.
+  {
+    const dir = mkTmpDir('pfd-item1e-');
+    const fakeAcct = createFakePlaidAccount();
+    const runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      plaidFactory: fakeAcct.factory,
+      linkGuard: {
+        async checkReloadAllowed() {
+          // Simulate another non-Plaid setting written into the newly created settings.json before reload fails.
+          runtime.store.update((s) => {
+            s.web.publicUrl = 'https://keep-me.example.com';
+          });
+          throw new Error('reload failed after unrelated setting was saved');
+        },
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    try {
+      const addrs = await runtime.start();
+      const base = `http://127.0.0.1:${addrs.main.port}`;
+      assert.equal(fs.existsSync(runtime.store.path), false);
+      const res = await jsonReq(base, '/api/setup/plaid/keys', {
+        method: 'POST',
+        body: { clientId: fakeAcct.account.clientId, secret: fakeAcct.account.sandboxSecret, expect: 'sandbox' },
+      });
+      assert.equal(res.status, 500);
+      assert.equal(fs.existsSync(runtime.store.path), true, 'rollback must NOT delete settings.json that holds other data');
+      const after = runtime.store.read();
+      assert.equal(after.web.publicUrl, 'https://keep-me.example.com', 'unrelated data must be preserved');
+      assert.equal(after.plaid.clientId, null, 'failed Plaid fields must still be rolled back');
+      assert.equal(after.plaid.secrets.sandbox, null);
     } finally {
       await runtime.stop();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -1745,7 +1827,7 @@ test('PR-06 (Item 5): POST /api/backups while in practice mode backs up finance-
 
 // --- 20. Review Item 6: real timeout across self-test (including late exchange cleanup & hanging removeItem) and key check ---
 
-test('PR-06 (Item 6): self-test and key-check enforce deadline, abort slow calls, and still clean up late-settling exchange tokens', { timeout: 15_000 }, async () => {
+test('PR-06 (Item 6): self-test and key-check enforce deadline, abort slow calls, and still clean up late-settling exchange tokens', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir('pfd-item6-');
   const fakeAcct = createFakePlaidAccount();
   let mode = 'normal';
@@ -1789,6 +1871,11 @@ test('PR-06 (Item 6): self-test and key-check enforce deadline, abort slow calls
     log: () => {},
     warn: () => {},
     error: () => {},
+  });
+  t.after(async () => {
+    releaseHang?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   try {
@@ -1935,9 +2022,9 @@ test('PR-06 (Item 8): real Plaid RATE_LIMIT_EXCEEDED / RATE_LIMIT maps to TRY_AG
   }
 });
 
-// --- 23. Review Item 9: concurrent step-up race + clientId-only change into empty slot ---
+// --- 23. Review Item 9: in-queue step-up and other-account re-checks under real overlap ---
 
-test('PR-06 (Item 9): step-up is enforced on clientId-only change into an empty slot and inside the lock for concurrent saves', { timeout: 15_000 }, async () => {
+test('PR-06 (Item 9): step-up and other-account checks are re-enforced inside the save queue under real overlap', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir('pfd-item9-');
   let clockMs = Date.UTC(2026, 11, 4, 16, 0, 0);
   const password = 'race-stepup-password-456';
@@ -1952,6 +2039,14 @@ test('PR-06 (Item 9): step-up is enforced on clientId-only change into an empty 
     productionSecret: 'race-pr-2',
   });
 
+  let barrierMode = null;
+  let barrierArrivals = 0;
+  let releaseStepUpBarrier = null;
+  let stepUpBarrier = null;
+  let otherAcctEntered = null;
+  let releaseOtherAcct = null;
+  let otherAcctGate = null;
+
   const runtime = createRuntime({
     env: {
       PORT: '0',
@@ -1965,14 +2060,37 @@ test('PR-06 (Item 9): step-up is enforced on clientId-only change into an empty 
     loadDotenv: false,
     dataDir: dir,
     now: () => clockMs,
-    plaidFactory: fakeAcct.factory,
+    plaidFactory: (cfg) => {
+      const base = fakeAcct.factory(cfg);
+      return {
+        ...base,
+        async createLinkToken(opts) {
+          if (barrierMode === 'stepup' && cfg.env === 'production') {
+            barrierArrivals++;
+            if (barrierArrivals >= 2) releaseStepUpBarrier?.();
+            await stepUpBarrier;
+          } else if (barrierMode === 'other_account' && cfg.env === 'production') {
+            otherAcctEntered?.();
+            await otherAcctGate;
+          }
+          return base.createLinkToken(opts);
+        },
+      };
+    },
     log: () => {},
     warn: () => {},
     error: () => {},
   });
+  t.after(async () => {
+    releaseStepUpBarrier?.();
+    releaseOtherAcct?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 
   try {
     const addrs = await runtime.start();
+    const localBase = `http://127.0.0.1:${addrs.main.port}`;
     const remoteBase = `http://127.0.0.1:${addrs.public.port}`;
     const staleCookie = await loginOn(remoteBase, password);
     clockMs += 20 * 60 * 1000;
@@ -1998,8 +2116,13 @@ test('PR-06 (Item 9): step-up is enforced on clientId-only change into an empty 
     assert.equal(clientChange.status, 403);
     assert.equal(clientChange.json.code, 'REAUTH_REQUIRED');
 
-    // Two concurrent saves into the empty Production slot under race-client-1 with stale session:
-    // the first fills the empty slot (200), the second re-checks inside the lock and gets 403 REAUTH_REQUIRED!
+    // (a) Real overlap for in-queue step-up re-check: hold request A inside createLinkToken until request B
+    // ALSO passes the early check and arrives at createLinkToken, then release both!
+    barrierArrivals = 0;
+    stepUpBarrier = new Promise((r) => {
+      releaseStepUpBarrier = r;
+    });
+    barrierMode = 'stepup';
     const [a, b] = await Promise.all([
       jsonReq(remoteBase, '/api/setup/plaid/keys', {
         method: 'POST',
@@ -2012,17 +2135,60 @@ test('PR-06 (Item 9): step-up is enforced on clientId-only change into an empty 
         body: { clientId: 'race-client-1', secret: 'race-pr-1', expect: 'production' },
       }),
     ]);
+    barrierMode = null;
+    assert.equal(barrierArrivals, 2, 'both concurrent requests must pass the early check before either enters the queue');
     const statuses = [a.status, b.status].sort((x, y) => x - y);
-    assert.deepEqual(statuses, [200, 403], 'concurrent saves with stale session must allow only the first empty-slot write');
+    assert.deepEqual(statuses, [200, 403], 'in-queue step-up re-check must allow only the first empty-slot write');
+
+    // (b) Real overlap for in-queue other-account re-check: go live with race-client-1 (0 Production rows yet),
+    // start saving race-client-2 (passes early check because 0 rows exist!), hold inside createLinkToken,
+    // link a real bank under race-client-1 while held, then release -> MUST return 409 KEYS_BELONG_TO_ANOTHER_ACCOUNT!
+    assert.equal(
+      (
+        await jsonReq(localBase, '/api/setup/plaid/go-live', {
+          method: 'POST',
+          body: { plan: 'trial', backup: 'skipped', understoodLifetimeLimit: true },
+        })
+      ).status,
+      200
+    );
+
+    const otherEnteredPromise = new Promise((r) => {
+      otherAcctEntered = r;
+    });
+    otherAcctGate = new Promise((r) => {
+      releaseOtherAcct = r;
+    });
+    barrierMode = 'other_account';
+    const switchPromise = jsonReq(localBase, '/api/setup/plaid/keys', {
+      method: 'POST',
+      body: { clientId: 'race-client-2', secret: 'race-pr-2', expect: 'production' },
+    });
+    await otherEnteredPromise;
+
+    // While switchPromise is paused inside verifyKeyPair, link a real bank under race-client-1!
+    const linked = await jsonReq(localBase, '/api/link/exchange', {
+      method: 'POST',
+      body: { publicToken: 'pub-overlap-1' },
+    });
+    assert.equal(linked.status, 200);
+
+    releaseOtherAcct();
+    const switchRes = await switchPromise;
+    barrierMode = null;
+    assert.equal(switchRes.status, 409, 'in-queue other-account re-check must block switching without confirm: REPLACE');
+    assert.equal(switchRes.json.code, 'KEYS_BELONG_TO_ANOTHER_ACCOUNT');
   } finally {
+    releaseStepUpBarrier?.();
+    releaseOtherAcct?.();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-// --- 24. Review Item 10: Cache-Control: no-store on all guard responses ---
+// --- 24. Review Item 10: Cache-Control: no-store on all guard responses across /api/setup/*, /api/plaid/*, and /api/backups ---
 
-test('PR-06 (Item 10): Cache-Control: no-store is present on 200, 401, 415, 400 malformed JSON, 403 cross-origin, and 403 REAUTH_REQUIRED', { timeout: 15_000 }, async () => {
+test('PR-06 (Item 10): Cache-Control: no-store is present on guard responses across /api/setup/*, /api/plaid/*, and /api/backups', { timeout: 15_000 }, async () => {
   const dir = mkTmpDir('pfd-item10-');
   let clockMs = Date.UTC(2026, 11, 4, 17, 0, 0);
   const password = 'nostore-password-789';
@@ -2051,10 +2217,19 @@ test('PR-06 (Item 10): Cache-Control: no-store is present on 200, 401, 415, 400 
     const addrs = await runtime.start();
     const remoteBase = `http://127.0.0.1:${addrs.public.port}`;
 
-    // 401 signed-out
-    const r401 = await fetch(`${remoteBase}/api/setup/plaid`);
-    assert.equal(r401.status, 401);
-    assert.equal(r401.headers.get('cache-control'), 'no-store');
+    // 401 signed-out across all three prefixes: /api/setup/*, /api/plaid/*, /api/backups
+    for (const [method, reqPath] of [
+      ['GET', '/api/setup/plaid'],
+      ['GET', '/api/plaid/help/ITEM_LOGIN_REQUIRED'],
+      ['POST', '/api/backups'],
+    ]) {
+      const r401 = await fetch(`${remoteBase}${reqPath}`, {
+        method,
+        ...(method === 'POST' ? { headers: { 'Content-Type': 'application/json' }, body: '{}' } : {}),
+      });
+      assert.equal(r401.status, 401, `${method} ${reqPath} signed-out must be 401`);
+      assert.equal(r401.headers.get('cache-control'), 'no-store', `${method} ${reqPath} 401 must carry Cache-Control: no-store`);
+    }
 
     const cookie = await loginOn(remoteBase, password);
 
@@ -2063,14 +2238,16 @@ test('PR-06 (Item 10): Cache-Control: no-store is present on 200, 401, 415, 400 
     assert.equal(r200.status, 200);
     assert.equal(r200.headers.get('cache-control'), 'no-store');
 
-    // 415 non-JSON
-    const r415 = await fetch(`${remoteBase}/api/setup/plaid/mode`, {
-      method: 'POST',
-      headers: { Cookie: cookie, 'Content-Type': 'text/plain' },
-      body: 'mode=sandbox',
-    });
-    assert.equal(r415.status, 415);
-    assert.equal(r415.headers.get('cache-control'), 'no-store');
+    // 415 non-JSON on both /api/setup/* and /api/backups
+    for (const reqPath of ['/api/setup/plaid/mode', '/api/backups']) {
+      const r415 = await fetch(`${remoteBase}${reqPath}`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'text/plain' },
+        body: 'mode=sandbox',
+      });
+      assert.equal(r415.status, 415);
+      assert.equal(r415.headers.get('cache-control'), 'no-store', `${reqPath} 415 must carry Cache-Control: no-store`);
+    }
 
     // 400 malformed JSON
     const r400 = await fetch(`${remoteBase}/api/setup/plaid/mode`, {
@@ -2081,14 +2258,16 @@ test('PR-06 (Item 10): Cache-Control: no-store is present on 200, 401, 415, 400 
     assert.equal(r400.status, 400);
     assert.equal(r400.headers.get('cache-control'), 'no-store');
 
-    // 403 cross-origin
-    const r403Origin = await fetch(`${remoteBase}/api/setup/plaid/mode`, {
-      method: 'POST',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json', Origin: 'https://evil.example' },
-      body: JSON.stringify({ mode: 'sandbox' }),
-    });
-    assert.equal(r403Origin.status, 403);
-    assert.equal(r403Origin.headers.get('cache-control'), 'no-store');
+    // 403 cross-origin on both /api/setup/* and /api/backups
+    for (const reqPath of ['/api/setup/plaid/mode', '/api/backups']) {
+      const r403Origin = await fetch(`${remoteBase}${reqPath}`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+        body: JSON.stringify({ mode: 'sandbox' }),
+      });
+      assert.equal(r403Origin.status, 403);
+      assert.equal(r403Origin.headers.get('cache-control'), 'no-store', `${reqPath} 403 cross-origin must carry Cache-Control: no-store`);
+    }
 
     // 403 REAUTH_REQUIRED
     clockMs += 20 * 60 * 1000;
@@ -2105,52 +2284,43 @@ test('PR-06 (Item 10): Cache-Control: no-store is present on 200, 401, 415, 400 
   }
 });
 
-// --- 25. Review Item 11: setup mutator draft only exposes mode & plaid ---
+// --- 25. Review Item 11: runtime's real mutatePlaidAndReload draft only exposes mode & plaid ---
 
-test('PR-06 (Item 11): createPlaidSetupService mutator callback only receives { mode, plaid } and never touches password or counters', async () => {
+test('PR-06 (Item 11): createRuntime mutatePlaidAndReload callback only receives { mode, plaid } and never exposes password or counters', { timeout: 15_000 }, async () => {
+  const dir = mkTmpDir('pfd-item11-');
   const seenKeys = [];
-  const baseSnap = () => ({
-    managedBy: 'settings',
-    lockedReason: null,
-    mode: 'real',
-    plaidEnabled: false,
-    clientIdHint: null,
-    keys: { sandbox: { saved: false, verifiedAt: null }, production: { saved: false, verifiedAt: null } },
-    products: {
-      sandbox: { transactions: 'unknown', liabilities: 'unknown' },
-      production: { transactions: 'unknown', liabilities: 'unknown' },
-    },
-    plan: null,
-    liveSince: null,
-    connectionsUsed: 0,
-    connectionLimit: 10,
-    advanced: {
-      linkMode: 'auto',
-      linkModeManagedBy: 'settings',
-      redirectUri: null,
-      redirectUriManagedBy: 'settings',
-      redirectUriToRegister: null,
-    },
+  const fakeAcct = createFakePlaidAccount();
+
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    plaidFactory: fakeAcct.factory,
+    createPlaidSetup: (deps) =>
+      createPlaidSetupService({
+        ...deps,
+        mutatePlaidAndReload(mutateFn, opts) {
+          return deps.mutatePlaidAndReload((draft) => {
+            seenKeys.push(Object.keys(draft).sort());
+            return mutateFn(draft);
+          }, opts);
+        },
+      }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
   });
 
-  const svc = createPlaidSetupService({
-    getSnapshot: baseSnap,
-    inspectKeysState: () => ({ slotOccupied: false, clientChanged: false, sameSandboxSecret: false }),
-    resolveEffectiveClientId: (cid) => cid,
-    createTempPlaidClient: () => ({}),
-    createSavedSandboxClient: () => null,
-    async mutatePlaidAndReload(fn) {
-      const draft = { mode: 'real', plaid: { plan: null } };
-      seenKeys.push(Object.keys(draft).sort());
-      fn(draft);
-    },
-    markSandboxVerified: () => {},
-    createManualBackup: () => ({ filename: 'a.db', createdAt: new Date().toISOString() }),
-  });
-
-  const res = await svc.setPlan({ plan: 'paid' });
-  assert.equal(res.statusCode, 200);
-  assert.deepEqual(seenKeys, [['mode', 'plaid']]);
+  try {
+    const addrs = await runtime.start();
+    const base = `http://127.0.0.1:${addrs.main.port}`;
+    const res = await jsonReq(base, '/api/setup/plaid/plan', { method: 'POST', body: { plan: 'paid' } });
+    assert.equal(res.status, 200);
+    assert.deepEqual(seenKeys, [['mode', 'plaid']], 'runtime mutatePlaidAndReload must pass ONLY { mode, plaid }');
+  } finally {
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // --- 26. Review Item 12: backup permissions (0700 / 0600) and numeric sort for 7+ backups in 1 second ---
@@ -2338,6 +2508,12 @@ test('PR-06 (Item 17): input guards, self-test verifiedAt rules, counter semanti
       (await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: 'a'.repeat(201), secret: 'abc', expect: 'sandbox' } })).status,
       400
     );
+    const objClientIdRes = await jsonReq(base, '/api/setup/plaid/keys', {
+      method: 'POST',
+      body: { clientId: { toString: 'x' }, secret: 'abc', expect: 'sandbox' },
+    });
+    assert.equal(objClientIdRes.status, 400);
+    assert.equal(objClientIdRes.json.outcome, 'INVALID_INPUT');
 
     // 200-char keys accepted; because self-test fails, response is 422 SELF_TEST_FAILED and verifiedAt.sandbox stays null!
     const sbFail = await jsonReq(base, '/api/setup/plaid/keys', {

@@ -631,7 +631,13 @@ export function createPlaidSetupService({
     }
 
     let effectiveClientId;
-    const clientIdProvided = clientId !== undefined && clientId !== null && String(clientId).trim() !== '';
+    if (clientId !== undefined && clientId !== null && typeof clientId !== 'string') {
+      return {
+        statusCode: 400,
+        body: { ok: false, outcome: 'INVALID_INPUT', error: 'client_id is required.' },
+      };
+    }
+    const clientIdProvided = typeof clientId === 'string' && clientId.trim() !== '';
     if (clientIdProvided) {
       const idCheck = cleanKeyValue(clientId, 'client_id');
       if (!idCheck.ok) {

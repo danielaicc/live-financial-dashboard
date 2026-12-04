@@ -313,7 +313,7 @@ test('PR-05 (D5, I12): a failing reload (unopenable DB) leaves the old generatio
 
 // --- 5. Request in flight during reload completes before old DB closes -------
 
-test('PR-05 (D5): a request in flight during reload finishes on the old generation before its database closes', { timeout: 15_000 }, async () => {
+test('PR-05 (D5): a request in flight during reload finishes on the old generation before its database closes', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir();
   let enteredHandler;
   const handlerEntered = new Promise((resolve) => {
@@ -347,6 +347,11 @@ test('PR-05 (D5): a request in flight during reload finishes on the old generati
     log: () => {},
     warn: () => {},
     error: () => {},
+  });
+  t.after(async () => {
+    releaseHandler?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   try {
@@ -600,7 +605,7 @@ test('PR-05 (D5): follow-up sync due after reload runs on the new DB (never clos
 
 // --- 9. Reload waits for a sync in progress and reconciles MCP port ----------
 
-test('PR-05 (D5): reload waits for an in-progress sync to finish before swapping, and opens/closes MCP port dynamically', { timeout: 15_000 }, async () => {
+test('PR-05 (D5): reload waits for an in-progress sync to finish before swapping, and opens/closes MCP port dynamically', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir();
   const env = {
     PORT: '0',
@@ -643,6 +648,11 @@ test('PR-05 (D5): reload waits for an in-progress sync to finish before swapping
     log: () => {},
     warn: () => {},
     error: () => {},
+  });
+  t.after(async () => {
+    finishSync?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   try {
@@ -1177,7 +1187,7 @@ test('PR-05 (D6 rule 2): createRouteGroups receives only narrow secret-free argu
 
 // --- 16. Sync schedule: starts at start, never fires on reload (success or failure), pauses during reload, bound to generation (Item 7 & 8) ---
 
-test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fresh sync on successful or failed reload, pauses during reload, and stays bound to active generation', { timeout: 15_000 }, async () => {
+test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fresh sync on successful or failed reload, pauses during reload, and stays bound to active generation', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir();
   const syncedGens = [];
   const errorLogs = [];
@@ -1215,6 +1225,11 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
     log: () => {},
     warn: () => {},
     error: (...args) => errorLogs.push(args.join(' ')),
+  });
+  t.after(async () => {
+    releaseBlockedSync?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   try {
@@ -1388,7 +1403,7 @@ test('PR-05: runtime enforces sign-in on main port when HOST is non-loopback and
 
 // --- 18. stop() called during a reload queues cleanly and leaves no open DB ---
 
-test('PR-05 (D5): stop() called while a reload is in progress waits for the reload and closes the new generation database', { timeout: 15_000 }, async () => {
+test('PR-05 (D5): stop() called while a reload is in progress waits for the reload and closes the new generation database', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir();
   const openedDbs = [];
   let releaseWait;
@@ -1419,6 +1434,11 @@ test('PR-05 (D5): stop() called while a reload is in progress waits for the relo
     log: () => {},
     warn: () => {},
     error: () => {},
+  });
+  t.after(async () => {
+    releaseWait?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   try {
@@ -1649,7 +1669,7 @@ test('PR-05 leftover: a failure after the swap never rejects reload(), still clo
 
 // --- 21. Running sync started during reload keeps old DB open until done -----
 
-test('PR-05 leftover: a sync that starts during reload keeps the old database open until it finishes, then closes it', { timeout: 15_000 }, async () => {
+test('PR-05 leftover: a sync that starts during reload keeps the old database open until it finishes, then closes it', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir();
   const errorLogs = [];
   let releaseSync;
@@ -1692,6 +1712,11 @@ test('PR-05 leftover: a sync that starts during reload keeps the old database op
     log: () => {},
     warn: () => {},
     error: (...args) => errorLogs.push(args.join(' ')),
+  });
+  t.after(async () => {
+    releaseSync?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   try {
@@ -1832,7 +1857,7 @@ test('PR-06 review (Item 14, I6): a signed-out session never returns even when o
 
 // --- 23. Item 17: retire() throwing after swap + HTTP-started sync keeping old DB open ---
 
-test('PR-06 review (Item 17): retire() throwing never rejects reload() and stop() still closes old DB; HTTP-started sync keeps old DB open until done', { timeout: 15_000 }, async () => {
+test('PR-06 review (Item 17): retire() throwing never rejects reload() and stop() still closes old DB; HTTP-started sync keeps old DB open until done', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir();
   const errorLogs = [];
   let releaseHttpSync;
@@ -1873,6 +1898,11 @@ test('PR-06 review (Item 17): retire() throwing never rejects reload() and stop(
     log: () => {},
     warn: () => {},
     error: (...args) => errorLogs.push(args.join(' ')),
+  });
+  t.after(async () => {
+    releaseHttpSync?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   try {

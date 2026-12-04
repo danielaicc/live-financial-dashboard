@@ -278,6 +278,7 @@ export function createRuntime({
   openDb = openDatabase,
   createPlaid = createPlaidClient,
   plaidFactory = createPlaid,
+  createPlaidSetup = createPlaidSetupService,
   createMcpApp = createMcpHttpApp,
   createRouteGroups,
   linkGuard,
@@ -586,7 +587,7 @@ export function createRuntime({
     return run;
   }
 
-  const plaidSetup = createPlaidSetupService({
+  const plaidSetup = createPlaidSetup({
     now,
     selfTestTimeoutMs,
     getSnapshot() {

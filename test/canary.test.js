@@ -406,184 +406,521 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
   }
 });
 
-test('PR-06 (D6): setup error paths (400, 403, 409, 422, 429, 500 reload/rollback) never leak secrets, client IDs, or self-test tokens in responses or logs', async () => {
-  const dir = mkTmpDir('pfd-canary-edge-');
+test('PR-06 (D6): setup error paths (400, 403, 409, 422, 429, 500 reload/rollback, and late removeItemQuietly) never leak secrets, client IDs, or self-test tokens in responses or logs', { timeout: 25_000 }, async (t) => {
   const plantedSecret = CANARIES.plaidProductionSecret;
   const plantedSandbox = CANARIES.plaidSandboxSecret;
   const plantedClientB = 'CANARY_CLIENT_ID_OTHER_ACCOUNT_77777';
   const plantedSelfTestAccessToken = 'CANARY_SELF_TEST_ACCESS_TOKEN_88888';
   const plantedSelfTestPublicToken = 'CANARY_SELF_TEST_PUBLIC_TOKEN_88888';
+  const plantedLateAccessToken = 'CANARY_LATE_SELF_TEST_TOKEN_99999';
   const markers = [
     ...Object.values(CANARIES),
     plantedClientB,
     plantedSelfTestAccessToken,
     plantedSelfTestPublicToken,
+    plantedLateAccessToken,
   ];
-
-  let clockMs = Date.UTC(2026, 11, 4, 14, 0, 0);
   const password = 'canary-remote-password-9876';
-  let failSelfTestRead = false;
-  let failReload = false;
 
-  const { logs } = await captureLogs(async () => {
-    const store = createSettingsStore(dir);
-    store.update((s) => {
-      s.mode = 'real';
-      s.plaid.clientId = 'client-canary-orig-1111';
-      s.plaid.secrets.sandbox = plantedSandbox;
-      s.plaid.secrets.production = plantedSecret;
-      s.plaid.verifiedAt.sandbox = '2026-12-04T12:00:00Z';
-      s.plaid.verifiedAt.production = '2026-12-04T12:00:00Z';
-      s.plaid.liveSince = '2026-12-04T12:05:00Z';
+  // Part A: pre-seeded runtime covering 400s, early 403/409, keys & self-test 422 SELF_TEST_FAILED,
+  // keys & mode 500 RELOAD_FAILED, keys 429, and self-test 429.
+  {
+    const dir = mkTmpDir('pfd-canary-edge-a-');
+    let clockMs = Date.UTC(2026, 11, 4, 14, 0, 0);
+    let failSelfTestRead = false;
+    let failReload = false;
+    let runtime = null;
+
+    t.after(async () => {
+      if (runtime) await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
     });
 
-    const runtime = createRuntime({
-      env: {
-        PORT: '0',
-        HOST: '127.0.0.1',
-        WEB_PUBLIC_PORT: '0',
-        WEB_PUBLIC_URL: 'https://dash.example.com',
-        APP_PASSWORD: password,
-        SYNC_INTERVAL_HOURS: '0',
-        UPDATE_CHECK: 'false',
-      },
-      loadDotenv: false,
-      dataDir: dir,
-      now: () => clockMs,
-      plaidFactory: (cfg) => {
-        const base = createSucceedingPlaidAdapter(cfg);
-        return {
-          ...base,
-          async createSandboxPublicToken() {
-            return { publicToken: plantedSelfTestPublicToken };
-          },
-          async exchangePublicToken() {
-            return { accessToken: plantedSelfTestAccessToken, itemId: 'self-test-item-1' };
-          },
-          async getAccounts() {
-            if (failSelfTestRead) {
-              const err = new Error(`Failed reading ${plantedSelfTestAccessToken}`);
-              err.code = 'INTERNAL_SERVER_ERROR';
-              throw err;
-            }
-            return [];
-          },
-          async removeItem() {
-            return { removed: true };
-          },
-        };
-      },
-      linkGuard: {
-        async checkReloadAllowed() {
-          if (failReload) {
-            throw new Error(`Boom with ${plantedSecret}`);
-          }
+    const { logs } = await captureLogs(async () => {
+      const store = createSettingsStore(dir);
+      store.update((s) => {
+        s.mode = 'real';
+        s.plaid.clientId = 'client-canary-orig-1111';
+        s.plaid.secrets.sandbox = plantedSandbox;
+        s.plaid.secrets.production = plantedSecret;
+        s.plaid.verifiedAt.sandbox = '2026-12-04T12:00:00Z';
+        s.plaid.verifiedAt.production = '2026-12-04T12:00:00Z';
+        s.plaid.liveSince = '2026-12-04T12:05:00Z';
+      });
+
+      runtime = createRuntime({
+        env: {
+          PORT: '0',
+          HOST: '127.0.0.1',
+          WEB_PUBLIC_PORT: '0',
+          WEB_PUBLIC_URL: 'https://dash.example.com',
+          APP_PASSWORD: password,
+          SYNC_INTERVAL_HOURS: '0',
+          UPDATE_CHECK: 'false',
         },
-      },
-      log: (...args) => console.log(...args),
-      warn: (...args) => console.warn(...args),
-      error: (...args) => console.error(...args),
+        loadDotenv: false,
+        dataDir: dir,
+        now: () => clockMs,
+        plaidFactory: (cfg) => {
+          const base = createPlaidClient({ ...cfg, adapter: createSucceedingPlaidAdapter() });
+          return {
+            ...base,
+            async createSandboxPublicToken() {
+              return { publicToken: plantedSelfTestPublicToken };
+            },
+            async exchangePublicToken() {
+              return { accessToken: plantedSelfTestAccessToken, itemId: 'self-test-item-1' };
+            },
+            async getAccounts() {
+              if (failSelfTestRead) {
+                const err = new Error(`Failed reading ${plantedSelfTestAccessToken}`);
+                err.code = 'INTERNAL_SERVER_ERROR';
+                throw err;
+              }
+              return [];
+            },
+            async removeItem() {
+              return { removed: true };
+            },
+          };
+        },
+        linkGuard: {
+          async checkReloadAllowed() {
+            if (failReload) {
+              throw new Error(`Boom with ${plantedSecret}`);
+            }
+          },
+        },
+        log: (...args) => console.log(...args),
+        warn: (...args) => console.warn(...args),
+        error: (...args) => console.error(...args),
+      });
+
+      try {
+        const addrs = await runtime.start();
+        const remoteBase = `http://127.0.0.1:${addrs.public.port}`;
+
+        // Seed a Production connection under the original clientId so client B triggers 409.
+        runtime.current.db
+          .prepare(
+            `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, plaid_client)
+             VALUES ('plaid', 'production', ?, ?, 'Canary Bank', 'origfp123456')`
+          )
+          .run(CANARIES.itemId, CANARIES.accessToken);
+
+        const login = async () => {
+          const r = await fetch(`${remoteBase}/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password }),
+          });
+          assert.equal(r.status, 200);
+          return r.headers.get('set-cookie').split(';')[0];
+        };
+
+        const staleCookie = await login();
+        clockMs += 20 * 60 * 1000;
+        const freshCookie = await login();
+
+        const post = async (reqPath, body, { cookie = freshCookie, label }) => {
+          const res = await fetch(`${remoteBase}${reqPath}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: cookie,
+            },
+            body: JSON.stringify(body),
+          });
+          const text = await res.text();
+          assertNoCanaries(text, { markers, label });
+          return { status: res.status, text };
+        };
+
+        // 1. 400 invalid secret, 400 bad client_id, and 400 client_id required for Sandbox
+        assert.equal(
+          (
+            await post(
+              '/api/setup/plaid/keys',
+              { clientId: plantedClientB, secret: `${plantedSecret}\x00x`, expect: 'production' },
+              { label: '400 invalid secret' }
+            )
+          ).status,
+          400
+        );
+        assert.equal(
+          (
+            await post(
+              '/api/setup/plaid/keys',
+              { clientId: `${plantedClientB}\x00x`, secret: plantedSecret, expect: 'production' },
+              { label: '400 bad client_id' }
+            )
+          ).status,
+          400
+        );
+        assert.equal(
+          (
+            await post(
+              '/api/setup/plaid/keys',
+              { clientId: '', secret: plantedSandbox, expect: 'sandbox' },
+              { label: '400 client_id required for sandbox' }
+            )
+          ).status,
+          400
+        );
+
+        // 2. Early 403 REAUTH_REQUIRED with planted secret (using 20-min-old session)
+        assert.equal(
+          (
+            await post(
+              '/api/setup/plaid/keys',
+              { clientId: plantedClientB, secret: plantedSecret, expect: 'production' },
+              { cookie: staleCookie, label: '403 REAUTH_REQUIRED' }
+            )
+          ).status,
+          403
+        );
+
+        // 3. Early 409 KEYS_BELONG_TO_ANOTHER_ACCOUNT with planted clientId B & secret
+        assert.equal(
+          (
+            await post(
+              '/api/setup/plaid/keys',
+              { clientId: plantedClientB, secret: plantedSecret, expect: 'production' },
+              { label: '409 KEYS_BELONG_TO_ANOTHER_ACCOUNT' }
+            )
+          ).status,
+          409
+        );
+
+        // 4. 422 SELF_TEST_FAILED from BOTH POST /api/setup/plaid/self-test and POST /api/setup/plaid/keys
+        failSelfTestRead = true;
+        assert.equal(
+          (await post('/api/setup/plaid/self-test', {}, { label: 'self-test 422 SELF_TEST_FAILED' })).status,
+          422
+        );
+        assert.equal(
+          (
+            await post(
+              '/api/setup/plaid/keys',
+              { clientId: 'client-canary-orig-1111', secret: plantedSandbox, expect: 'sandbox' },
+              { label: 'keys 422 SELF_TEST_FAILED' }
+            )
+          ).status,
+          422
+        );
+        failSelfTestRead = false;
+
+        // 5. 500 RELOAD_FAILED from BOTH POST /api/setup/plaid/keys and POST /api/setup/plaid/mode + rollback logs
+        failReload = true;
+        assert.equal(
+          (
+            await post(
+              '/api/setup/plaid/keys',
+              { clientId: plantedClientB, secret: plantedSecret, expect: 'production', confirm: 'REPLACE' },
+              { label: 'keys 500 RELOAD_FAILED' }
+            )
+          ).status,
+          500
+        );
+        assert.equal(
+          (await post('/api/setup/plaid/mode', { mode: 'sandbox' }, { label: 'mode 500 RELOAD_FAILED' })).status,
+          500
+        );
+        failReload = false;
+
+        // 6. Self-test 429 rate limit (1 attempt already used above; exhaust remaining 5 then hit 429)
+        let gotSelfTest429 = false;
+        for (let i = 0; i < 8; i++) {
+          const r = await post('/api/setup/plaid/self-test', {}, { label: `self-test 429 attempt ${i + 1}` });
+          if (r.status === 429) {
+            gotSelfTest429 = true;
+            break;
+          }
+        }
+        assert.equal(gotSelfTest429, true, 'must hit self-test 429 rate limit');
+
+        // 7. Keys 429 rate limit with planted secret
+        let gotKeys429 = false;
+        for (let i = 0; i < 8; i++) {
+          const r = await post(
+            '/api/setup/plaid/keys',
+            { clientId: 'client-canary-orig-1111', secret: plantedSandbox, expect: 'sandbox' },
+            { label: `keys 429 attempt ${i + 1}` }
+          );
+          if (r.status === 429) {
+            gotKeys429 = true;
+            break;
+          }
+        }
+        assert.equal(gotKeys429, true, 'must hit keys 429 rate limit');
+      } finally {
+        await runtime.stop();
+        runtime = null;
+      }
     });
 
     try {
-      const addrs = await runtime.start();
-      const remoteBase = `http://127.0.0.1:${addrs.public.port}`;
+      assertNoCanaries(logs.join('\n'), { markers, label: 'Part A edge-case error & rollback logs' });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
 
-      // Seed a Production connection under the original clientId so client B triggers 409.
-      runtime.current.db
-        .prepare(
-          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, plaid_client)
-           VALUES ('plaid', 'production', ?, ?, 'Canary Bank', 'origfp123456')`
-        )
-        .run(CANARIES.itemId, CANARIES.accessToken);
+  // Part B: fresh runtime covering client_id-required-for-Production 400, overlapped in-queue
+  // 403 REAUTH_REQUIRED, and overlapped in-queue 409 KEYS_BELONG_TO_ANOTHER_ACCOUNT.
+  {
+    const dir = mkTmpDir('pfd-canary-edge-b-');
+    let clockMs = Date.UTC(2026, 11, 4, 15, 0, 0);
+    let barrierMode = 'none';
+    let barrierArrivals = 0;
+    let releaseTwoBarrier = null;
+    let twoBarrierGate = null;
+    let holdSingleEntered = null;
+    let releaseSingleGate = null;
+    let singleGate = null;
+    let runtime = null;
 
-      const login = async () => {
-        const r = await fetch(`${remoteBase}/login`, {
+    t.after(async () => {
+      releaseTwoBarrier?.();
+      releaseSingleGate?.();
+      if (runtime) await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const { logs } = await captureLogs(async () => {
+      runtime = createRuntime({
+        env: {
+          PORT: '0',
+          HOST: '127.0.0.1',
+          WEB_PUBLIC_PORT: '0',
+          WEB_PUBLIC_URL: 'https://dash.example.com',
+          APP_PASSWORD: password,
+          SYNC_INTERVAL_HOURS: '0',
+          UPDATE_CHECK: 'false',
+        },
+        loadDotenv: false,
+        dataDir: dir,
+        now: () => clockMs,
+        plaidFactory: (cfg) => {
+          const base = createPlaidClient({ ...cfg, adapter: createSucceedingPlaidAdapter() });
+          return {
+            ...base,
+            async createLinkToken(opts) {
+              if (barrierMode === 'two') {
+                barrierArrivals++;
+                if (barrierArrivals >= 2) releaseTwoBarrier?.();
+                await twoBarrierGate;
+              } else if (barrierMode === 'single') {
+                barrierMode = 'none';
+                holdSingleEntered?.();
+                await singleGate;
+              }
+              return base.createLinkToken(opts);
+            },
+            async createSandboxPublicToken() {
+              return { publicToken: plantedSelfTestPublicToken };
+            },
+            async exchangePublicToken() {
+              return { accessToken: plantedSelfTestAccessToken, itemId: 'self-test-item-b' };
+            },
+            async getAccounts() {
+              return [];
+            },
+            async removeItem() {
+              return { removed: true };
+            },
+          };
+        },
+        log: (...args) => console.log(...args),
+        warn: (...args) => console.warn(...args),
+        error: (...args) => console.error(...args),
+      });
+
+      try {
+        const addrs = await runtime.start();
+        const remoteBase = `http://127.0.0.1:${addrs.public.port}`;
+
+        const login = async () => {
+          const r = await fetch(`${remoteBase}/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password }),
+          });
+          assert.equal(r.status, 200);
+          return r.headers.get('set-cookie').split(';')[0];
+        };
+
+        const staleCookie = await login();
+        clockMs += 20 * 60 * 1000;
+        const freshCookie = await login();
+
+        const post = async (reqPath, body, { cookie = freshCookie, label }) => {
+          const res = await fetch(`${remoteBase}${reqPath}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: cookie,
+            },
+            body: JSON.stringify(body),
+          });
+          const text = await res.text();
+          assertNoCanaries(text, { markers, label });
+          return { status: res.status, text };
+        };
+
+        // 1. 400 client_id required for Production (when no client_id is saved yet)
+        assert.equal(
+          (
+            await post(
+              '/api/setup/plaid/keys',
+              { clientId: '', secret: plantedSecret, expect: 'production' },
+              { label: '400 client_id required for production' }
+            )
+          ).status,
+          400
+        );
+
+        // 2. Overlapped in-queue 403 REAUTH_REQUIRED with planted secret & clientId
+        barrierArrivals = 0;
+        twoBarrierGate = new Promise((r) => {
+          releaseTwoBarrier = r;
+        });
+        barrierMode = 'two';
+        const [ovA, ovB] = await Promise.all([
+          post(
+            '/api/setup/plaid/keys',
+            { clientId: 'client-canary-orig-1111', secret: plantedSandbox, expect: 'sandbox' },
+            { cookie: staleCookie, label: 'overlapped in-queue 403 req A' }
+          ),
+          post(
+            '/api/setup/plaid/keys',
+            { clientId: plantedClientB, secret: plantedSandbox, expect: 'sandbox' },
+            { cookie: staleCookie, label: 'overlapped in-queue 403 req B' }
+          ),
+        ]);
+        barrierMode = 'none';
+        assert.deepEqual([ovA.status, ovB.status].sort((x, y) => x - y), [200, 403]);
+
+        // 3. Overlapped in-queue 409 KEYS_BELONG_TO_ANOTHER_ACCOUNT with planted clientId B & secret
+        singleGate = new Promise((r) => {
+          releaseSingleGate = r;
+        });
+        const enteredSingle = new Promise((r) => {
+          holdSingleEntered = r;
+        });
+        barrierMode = 'single';
+        const race409Promise = post(
+          '/api/setup/plaid/keys',
+          { clientId: plantedClientB, secret: plantedSecret, expect: 'production' },
+          { cookie: freshCookie, label: 'overlapped in-queue 409' }
+        );
+        await enteredSingle;
+        // Seed a Production bank under a different account while the save is inside verifyKeyPair.
+        runtime.current.db
+          .prepare(
+            `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, plaid_client)
+             VALUES ('plaid', 'production', ?, ?, 'Race Bank', 'origfp123456')`
+          )
+          .run(CANARIES.itemId, CANARIES.accessToken);
+        releaseSingleGate();
+        const race409Res = await race409Promise;
+        assert.equal(race409Res.status, 409);
+      } finally {
+        releaseTwoBarrier?.();
+        releaseSingleGate?.();
+        await runtime.stop();
+        runtime = null;
+      }
+    });
+
+    try {
+      assertNoCanaries(logs.join('\n'), { markers, label: 'Part B in-queue 403/409 logs' });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Part C: late-settling self-test access token cleaned up via removeItemQuietly must never appear in logs.
+  {
+    const dir = mkTmpDir('pfd-canary-edge-c-');
+    let lateRemoveDone = null;
+    let runtime = null;
+
+    t.after(async () => {
+      if (runtime) await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const { logs } = await captureLogs(async () => {
+      const store = createSettingsStore(dir);
+      store.update((s) => {
+        s.plaid.clientId = 'client-canary-orig-1111';
+        s.plaid.secrets.sandbox = plantedSandbox;
+      });
+
+      runtime = createRuntime({
+        env: {
+          PORT: '0',
+          HOST: '127.0.0.1',
+          SYNC_INTERVAL_HOURS: '0',
+          UPDATE_CHECK: 'false',
+        },
+        loadDotenv: false,
+        dataDir: dir,
+        selfTestTimeoutMs: 100,
+        plaidFactory: (cfg) => {
+          const base = createPlaidClient({ ...cfg, adapter: createSucceedingPlaidAdapter() });
+          return {
+            ...base,
+            async createSandboxPublicToken() {
+              return { publicToken: plantedSelfTestPublicToken };
+            },
+            async exchangePublicToken() {
+              await new Promise((r) => setTimeout(r, 200));
+              return { accessToken: plantedLateAccessToken, itemId: 'late-item-canary' };
+            },
+            async removeItem(tok) {
+              if (tok === plantedLateAccessToken) {
+                lateRemoveDone?.();
+                throw new Error(`late remove failed for ${tok}`);
+              }
+              return { removed: true };
+            },
+          };
+        },
+        log: (...args) => console.log(...args),
+        warn: (...args) => console.warn(...args),
+        error: (...args) => console.error(...args),
+      });
+
+      try {
+        const addrs = await runtime.start();
+        const base = `http://127.0.0.1:${addrs.main.port}`;
+        const lateRemovePromise = new Promise((r) => {
+          lateRemoveDone = r;
+        });
+        const res = await fetch(`${base}/api/setup/plaid/self-test`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password }),
-        });
-        assert.equal(r.status, 200);
-        return r.headers.get('set-cookie').split(';')[0];
-      };
-
-      const staleCookie = await login();
-      clockMs += 20 * 60 * 1000;
-      const freshCookie = await login();
-
-      const post = async (reqPath, body, { cookie = freshCookie, label }) => {
-        const res = await fetch(`${remoteBase}${reqPath}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Cookie: cookie,
-          },
-          body: JSON.stringify(body),
+          body: '{}',
         });
         const text = await res.text();
-        assertNoCanaries(text, { markers, label });
-        return { status: res.status, text };
-      };
-
-      // 1. 400 invalid input with planted secret & clientId
-      const r400 = await post(
-        '/api/setup/plaid/keys',
-        { clientId: plantedClientB, secret: `${plantedSecret}\x00x`, expect: 'production' },
-        { label: '400 invalid input' }
-      );
-      assert.equal(r400.status, 400);
-
-      // 2. 403 REAUTH_REQUIRED with planted secret (using 20-min-old session)
-      const r403 = await post(
-        '/api/setup/plaid/keys',
-        { clientId: plantedClientB, secret: plantedSecret, expect: 'production' },
-        { cookie: staleCookie, label: '403 REAUTH_REQUIRED' }
-      );
-      assert.equal(r403.status, 403);
-
-      // 3. 409 KEYS_BELONG_TO_ANOTHER_ACCOUNT with planted clientId B & secret
-      const r409 = await post(
-        '/api/setup/plaid/keys',
-        { clientId: plantedClientB, secret: plantedSecret, expect: 'production' },
-        { label: '409 KEYS_BELONG_TO_ANOTHER_ACCOUNT' }
-      );
-      assert.equal(r409.status, 409);
-
-      // 4. 422 SELF_TEST_FAILED with planted self-test accessToken
-      failSelfTestRead = true;
-      const r422 = await post('/api/setup/plaid/self-test', {}, { label: '422 SELF_TEST_FAILED' });
-      assert.equal(r422.status, 422);
-      failSelfTestRead = false;
-
-      // 5. 500 RELOAD_FAILED + rollback logs
-      failReload = true;
-      const r500 = await post('/api/setup/plaid/mode', { mode: 'sandbox' }, { label: '500 RELOAD_FAILED' });
-      assert.equal(r500.status, 500);
-      failReload = false;
-
-      // 6. 429 rate limit with planted secret (exhaust remaining key-check attempts, then hit 429)
-      let got429 = false;
-      for (let i = 0; i < 8; i++) {
-        const r = await post(
-          '/api/setup/plaid/keys',
-          { clientId: 'client-canary-orig-1111', secret: plantedSandbox, expect: 'sandbox' },
-          { label: `429 attempt ${i + 1}` }
-        );
-        if (r.status === 429) {
-          got429 = true;
-          break;
-        }
+        assert.equal(res.status, 422);
+        assertNoCanaries(text, { markers, label: 'late self-test timeout 422' });
+        await lateRemovePromise;
+        // Let any post-removeItem microtask / error logging settle before ending captureLogs.
+        await new Promise((r) => setTimeout(r, 40));
+      } finally {
+        await runtime.stop();
+        runtime = null;
       }
-      assert.equal(got429, true, 'must hit 429 rate limit');
-    } finally {
-      await runtime.stop();
-    }
-  });
+    });
 
-  try {
-    assertNoCanaries(logs.join('\n'), { markers, label: 'edge-case error & rollback logs' });
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    try {
+      assertNoCanaries(logs.join('\n'), { markers, label: 'Part C late removeItemQuietly logs' });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
