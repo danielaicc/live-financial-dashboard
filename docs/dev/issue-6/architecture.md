@@ -104,6 +104,11 @@ that would throw away saved keys.
   again. Never "restore it from a backup": backups do not hold this file.
 - `mode` and `plaid.linkMode` are checked when they are written, so a bad
   value is refused at once instead of stopping the next start.
+- A value the app does not know in `mode`, `plaid.plan` or `plaid.linkMode`
+  is also read as a damaged file. So adding a value to one of them changes
+  the file's format: it needs a new `version`, which an older dashboard
+  answers with "update the dashboard", not with "damaged, move it away".
+  `demo` (D4) avoids the question by never being saved.
 
 ### D2. The environment wins, and what it sets is read-only in the app
 
@@ -172,6 +177,9 @@ that want a settings file point at a temporary folder.
   real banks count as turned on. `demo` is still available.
 - With `DATABASE_PATH` set there is one database file, so in-app `sandbox`
   mode is not offered.
+- `demo` is never written to `settings.json`. It lasts until the user
+  leaves it or the dashboard restarts; the file keeps naming the mode to
+  go back to.
 
 ### D5. Settings take effect without a restart
 

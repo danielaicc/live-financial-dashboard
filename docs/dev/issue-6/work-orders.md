@@ -139,15 +139,28 @@ be split into two pull requests if each half passes on its own.
     A message may add one line "if that does not help, see …" that points
     at one section of a guide.
 - **Rules settled in review (2026-12-04):**
-  - **Stop never trusts a number alone.** `--stop` and `--status` act on
-    the recorded process only if the dashboard answers `/healthz` on the
-    recorded port, or the process is one the launcher can show is its
-    own. A record left by a crash or a restart of the computer is
-    deleted, not acted on. PR-03 puts a Stop button on this, so it must
-    never stop some other program.
+  - **Stop never trusts a number alone.** A record left by a crash or a
+    restart of the computer is deleted, not acted on. PR-03 puts a Stop
+    button on this, so it must never stop some other program.
+    - `--stop` signals a process only when the launcher can show that the
+      process is this dashboard. On macOS and Linux the proof is the
+      process's own command line naming this folder's `src/server.js` by
+      its **full path**. The file name on its own is not proof: most Node
+      projects have a `src/server.js`, and a second copy of the dashboard
+      in another folder has one too.
+    - An answer from `/healthz` shows that *a* dashboard is listening on
+      the recorded port. It does not show that the recorded process number
+      belongs to it (the dashboard may have been started another way since
+      the record was written). `--status` may rely on it. `--stop` may
+      not.
+    - Where the launcher has no proof (Windows, until PR-03), `--stop`
+      stops nothing and says so, with one thing to do.
   - **One start at a time.** A lock in the data folder covers installing
     and starting. A second start waits for the first, then opens the
-    browser.
+    browser. Taking over a lock left by a crash is one step that only one
+    starter can win (rename the old lock away, then create the new one),
+    never "delete, then try again": two starters that both see the old
+    lock must not both get through.
   - **The launcher reads `.env` the way the app does:** a note after a
     value (`PORT=3001  # note`) is not part of the value, and a `PORT`
     that is not a number is one clear problem.
@@ -187,6 +200,33 @@ be split into two pull requests if each half passes on its own.
   Dropbox, Google Drive): the warning says the database would be uploaded
   and how to move the folder. The macOS starter gives the same warning. Run the test suite on `windows-latest` and `macos-latest` in CI as
   well. `README.md`: the Windows steps in words, beside PR-02's.
+- **Stop needs proof on every system.** PR-02 proves which process is the
+  dashboard by reading its command line, which works on macOS and Linux
+  only. Use one proof that needs no system tool and is the same
+  everywhere:
+  - When the launcher starts the server it makes a random id for that
+    start and hands it over in an environment variable. The server returns
+    it from `/healthz` as `instance`. The launcher writes it into its
+    record beside the process number and the port.
+  - `--stop` asks `/healthz` on the recorded port. Only an answer that
+    carries the recorded id is proof: the process the launcher started is
+    still alive, so its number cannot have been given to another program.
+    Then, and only then, stop that process. Any other answer, or none:
+    stop nothing, clear the record if the process is gone, and say what
+    was found.
+  - The id is random, made fresh for each start, and means nothing. It is
+    not a secret and is not built from anything on the computer. When the
+    server is started without the launcher (Docker, a cloud host,
+    `npm start`), there is no id and `/healthz` leaves the field out.
+  - Windows ends a process at once, with no chance to close the database.
+    SQLite is built to survive that. Prove it: a test stops the server in
+    the middle of an import, then opens the database and runs its
+    integrity check.
+  - This may replace PR-02's command-line check on macOS and Linux, or sit
+    beside it. Either way there is one rule in one place, and a test for
+    each of: a record whose process is gone; a record whose number now
+    belongs to another program; a dashboard on the recorded port that was
+    started another way; another copy of the dashboard in another folder.
 - **The macOS service needs rework, not reuse.** `src/cli/service.js`
   today exits when there is no `.env`, and installs with `KeepAlive` on, so
   launchd restarts the app the moment anything stops it. It must work with
@@ -472,6 +512,17 @@ be split into two pull requests if each half passes on its own.
   into `src/`, and keep `demo/seed.js` as a one-line re-export so the demo
   build and `test/demo.test.js` are untouched. Sample data must never be
   written into the real database.
+- **Sample data is a visit, not a saved setting.** `demo` is never written
+  to `settings.json`: it lasts until **Exit sample data** or until the
+  dashboard restarts, and either way the user is back in the mode the file
+  names. The reason is going back a version: the settings file (PR-04)
+  treats a `mode` it does not know as a damaged file and tells the user to
+  move the file away, which would take the saved keys with it. A dashboard
+  from before this work order must never meet `"mode": "demo"`. The same
+  holds for any later work order: a new value for `mode`, `plaid.plan` or
+  `plaid.linkMode` is a change to the file's format and needs a new
+  `version`, which older dashboards answer with "update the dashboard"
+  instead of "damaged".
 - **Accept when:** a new user reaches a successful file import or the Plaid
   steps from the welcome screen; sample data can be entered and left with
   the real data unchanged; the welcome does not reappear once dismissed or
