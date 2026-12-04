@@ -259,6 +259,13 @@ Notes:
 - At most 6 key checks per 10 minutes for the whole app; beyond that, `429`
   with the wait time. This protects the user's Plaid account from a flood of
   bad attempts.
+- A key check is up to two requests to Plaid and has one time limit for
+  both. When the second runs out of time, the answer is what the first one
+  established (for example `KEYS_NOT_RECOGNISED` when the other
+  environment could not be asked in time). The page's wording must not
+  promise more than that.
+- Text fields that arrive as something else (an object, a list) are bad
+  input: `400 INVALID_INPUT`, never a `500`.
 - Different client_id while Production connections exist: refuse with
   `KEYS_BELONG_TO_ANOTHER_ACCOUNT` unless the body carries
   `confirm: "REPLACE"` (architecture D7). Same client_id with a new secret
@@ -328,6 +335,10 @@ nothing is written to any database:
 Whole test limited to 30 seconds, clean-up included: the answer always
 arrives within the limit, whatever Plaid does. Every Plaid request that
 setup makes (the key checks too) has its own time limit, so none can hang.
+Since PR-06 that holds for every Plaid request the app makes: the client
+gives each one 30 seconds unless the caller sets less. A sync request that
+runs out of time fails as `PLAID_UNREACHABLE` and runs again at the next
+sync.
 A test item that gets created is removed, also when it is created after
 the limit has passed. At most 6 self-tests per 10 minutes for the whole
 app, counted apart from key checks; beyond that, `429` with the wait time.
@@ -481,7 +492,20 @@ PR-08 and PR-09 (the Hosted Link spec has the detail):
   shaped the way Plaid sends it (type `RATE_LIMIT_EXCEEDED`, code
   `RATE_LIMIT`) gives `TRY_AGAIN_LATER`.
 - Two saves at once: one whose reload fails does not undo the other; a
-  link stored meanwhile keeps its count.
+  link stored meanwhile keeps its count. The second request is inside the
+  server before the first is released (acceptance rule 12); with the
+  queue taken out, the test fails.
+- The checks made at the moment of saving (a recent sign-in, another
+  account's keys) are tested with two requests that overlap, so that
+  removing the check inside the queue fails a test; and the `403` and
+  `409` given from there are searched by the canary.
+- The save callback is handed `mode` and the Plaid group only, tested
+  through the runtime.
+- A roll-back that itself fails: the answer does not say the settings were
+  restored. A first save's roll-back does not delete a settings file that
+  holds anything else.
+- `no-store` from the guards on each group of paths: `/api/setup/…`,
+  `/api/plaid/…` and `/api/backups`.
 - The self-test answers within its limit when a step never answers, and
   removes an item created after the limit passed.
 - An install with Production rows from before the count: `used` does not
@@ -492,7 +516,10 @@ PR-08 and PR-09 (the Hosted Link spec has the detail):
 - A different client_id saved with its Production secret clears
   `liveSince` and `plan`.
 - The canary reaches the answers most likely to echo: bad input that
-  carries the planted secret, `403 REAUTH_REQUIRED`, the `429`, another
-  account's `409`, `RELOAD_FAILED` and a failed self-test.
+  carries the planted secret (each `400` of the `keys` route, not one of
+  them), `403 REAUTH_REQUIRED`, the `429` of the key check and of the
+  self-test, another account's `409`, `RELOAD_FAILED` on the `keys` route,
+  a failed self-test (also when the keys were saved), and the log line
+  written when a late test item is removed.
 - With the setup routes absent, `/api/status` reports
   `capabilities.plaidSetup` as false and the demo build still passes.
