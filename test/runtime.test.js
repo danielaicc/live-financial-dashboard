@@ -1066,40 +1066,80 @@ test('PR-05 (D5, I6): a sign-out or sign-in whose body arrives after a DB switch
 
 // --- 14. SIGTERM stops real src/server.js within ~2s even with silent/half-sent connections (Item 5) ---
 
-test('PR-05 (D5): src/server.js exits within 2 seconds on SIGTERM even with an open silent connection and half-sent request', { timeout: 15_000 }, async () => {
+test('PR-05 (D5): src/server.js exits within 2 seconds on SIGTERM even with an open silent connection and half-sent request', { timeout: 15_000 }, async (t) => {
   const dir = mkTmpDir('pfd-sigterm-');
-  const tmpSrv = net.createServer();
-  await new Promise((resolve) => tmpSrv.listen(0, '127.0.0.1', resolve));
-  const port = tmpSrv.address().port;
-  await new Promise((resolve) => tmpSrv.close(resolve));
+  const instanceId = `sigterm-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
   const child = spawn(process.execPath, ['src/server.js'], {
     env: {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
       SystemRoot: process.env.SystemRoot,
-      PORT: String(port),
+      PORT: '0',
       HOST: '127.0.0.1',
+      DASHBOARD_INSTANCE_ID: instanceId,
       DATABASE_PATH: path.join(dir, 'finance-production.db'),
       SYNC_INTERVAL_HOURS: '0',
       UPDATE_CHECK: 'false',
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
 
   const sockets = [];
+  t.after(() => {
+    for (const s of sockets) s.destroy();
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Ignore if already exited.
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   try {
-    // Wait until /healthz answers.
+    // Read the actual bound port from the child's startup banner so there is no
+    // TOCTOU gap where another process can grab a pre-probed port.
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      stderrBuf += chunk;
+    });
+    const port = await new Promise((resolve, reject) => {
+      const onExit = (code, signal) => {
+        reject(new Error(`src/server.js exited before printing port (code=${code}, signal=${signal}): ${stderrBuf}`));
+      };
+      child.once('exit', onExit);
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        stdoutBuf += chunk;
+        const m = stdoutBuf.match(/running at http:\/\/localhost:(\d+)/);
+        if (m) {
+          child.off('exit', onExit);
+          resolve(Number(m[1]));
+        }
+      });
+    });
+
+    // Wait until /healthz answers AND proves it is the exact process this test started.
+    let verified = false;
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
       try {
         const res = await fetch(`http://127.0.0.1:${port}/healthz`);
-        if (res.ok) break;
+        if (res.ok) {
+          const body = await res.json();
+          if (body?.ok === true && body?.instance === instanceId) {
+            verified = true;
+            break;
+          }
+        }
       } catch {
         // Retry until ready.
       }
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 50));
     }
+    assert.equal(verified, true, 'must reach /healthz of the child process started by this test');
 
     // Open a silent spare connection (like a browser keeps open) and a half-sent request.
     const silent = net.connect(port, '127.0.0.1');
@@ -1953,5 +1993,136 @@ test('PR-06 review (Item 17): retire() throwing never rejects reload() and stop(
     releaseHttpSync?.();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- 24. Issue #57: scheduled sync (activeSyncs) and HTTP sync (getSyncInFlight) each independently count as work in progress ---
+
+test('PR-06 (#57): hasActiveWork independently keeps a retired generation open for activeSyncs alone and for getSyncInFlight alone', { timeout: 15_000 }, async (t) => {
+  // (a) activeSyncs alone (inFlight === 0, getSyncInFlight() === null) keeps retired gen open until tracked promise settles.
+  {
+    const dir = mkTmpDir('pfd-active-syncs-');
+    let releaseTracked;
+    const trackedGate = new Promise((r) => {
+      releaseTracked = r;
+    });
+    const runtime = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        PLAID_CLIENT_ID: 'env-client',
+        PLAID_SECRET: 'env-secret',
+        PLAID_ENV: 'sandbox',
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dir,
+      createPlaid: (cfg) => createFakePlaid({ env: cfg.env, enabled: cfg.enabled }),
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      releaseTracked?.();
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    try {
+      await runtime.start();
+      const gen = runtime.current;
+      assert.equal(gen.inFlight, 0);
+      assert.equal(gen.app.locals.getSyncInFlight(), null);
+
+      const tracked = gen.trackSync(trackedGate);
+      assert.equal(gen.hasActiveWork(), true, 'activeSyncs alone must make hasActiveWork() true');
+      gen.retire();
+      assert.equal(gen.closed, false, 'retired gen must stay open while activeSyncs is non-empty');
+
+      releaseTracked();
+      await tracked;
+      assert.equal(gen.hasActiveWork(), false);
+      assert.equal(gen.closed, true, 'retired gen must close once activeSyncs empties');
+    } finally {
+      releaseTracked?.();
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // (b) getSyncInFlight() alone (inFlight === 0, activeSyncs.size === 0) keeps retired gen open until syncInFlight finishes.
+  {
+    const dir = mkTmpDir('pfd-http-sync-only-');
+    let releaseSync;
+    const syncGate = new Promise((r) => {
+      releaseSync = r;
+    });
+    let syncEntered;
+    const syncEnteredPromise = new Promise((r) => {
+      syncEntered = r;
+    });
+    const runtime = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        PLAID_CLIENT_ID: 'env-client',
+        PLAID_SECRET: 'env-secret',
+        PLAID_ENV: 'sandbox',
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dir,
+      createPlaid: (cfg) => {
+        const fake = createFakePlaid({ env: cfg.env, enabled: cfg.enabled });
+        const origSync = fake.syncTransactions.bind(fake);
+        fake.syncTransactions = async (...args) => {
+          syncEntered?.();
+          await syncGate;
+          return origSync(...args);
+        };
+        return fake;
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      releaseSync?.();
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    try {
+      await runtime.start();
+      const gen = runtime.current;
+      gen.db
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
+           VALUES ('plaid', 'sandbox', 'item-sync-only', 'tok-sync-only', 'SyncOnly Bank')`
+        )
+        .run();
+
+      // Start app-level sync directly without an HTTP request (inFlight === 0) and without trackSync (activeSyncs.size === 0).
+      const syncPromise = gen.app.locals.runSyncAll();
+      await syncEnteredPromise;
+      assert.equal(gen.inFlight, 0);
+      assert.ok(gen.app.locals.getSyncInFlight(), 'getSyncInFlight() must be active');
+      assert.equal(gen.hasActiveWork(), true, 'getSyncInFlight() alone must make hasActiveWork() true');
+
+      gen.retire();
+      assert.equal(gen.closed, false, 'retired gen must stay open while getSyncInFlight() is active');
+
+      releaseSync();
+      await syncPromise;
+      assert.equal(gen.hasActiveWork(), false);
+      gen.maybeClose();
+      assert.equal(gen.closed, true, 'retired gen must close once syncInFlight finishes');
+    } finally {
+      releaseSync?.();
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });

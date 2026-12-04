@@ -701,12 +701,18 @@ function listJsFiles(dir) {
 }
 
 const IMPORT_RE =
-  /(?:\b(?:import|export)\s+[^'"`]*?\bfrom\s*['"`]([^'"`]+)['"`]|\bimport\s*\(\s*['"`]([^'"`]+)['"`]\s*\)|\brequire\s*\(\s*['"`]([^'"`]+)['"`]\s*\))/g;
+  /(?:\b(?:import|export)\s+[^;]*?\bfrom\s*['"`]([^'"`]+)['"`]|\bimport\s*\(\s*['"`]([^'"`]+)['"`]\s*\)|\brequire\s*\(\s*['"`]([^'"`]+)['"`]\s*\))/g;
+
+// Matches dynamic import(...) or require(...) with any expression argument,
+// including built-up string concatenations, template literals, or path.join calls.
+const DYNAMIC_CALL_RE = /\b(?:import|require)\s*\(([^)]+)\)/g;
+const STRING_LITERAL_RE = /['"`]([^'"`]+)['"`]/g;
 
 /**
  * Scans every JS file under `srcDir` and returns any unauthorized file that
  * imports ANY file under `src/settings/` (preventing re-export bypasses,
- * dynamic imports, or back-quoted paths) or directly references `settings.json`.
+ * multi-line imports, dynamic imports with built-up paths, or back-quoted paths)
+ * or directly references `settings.json`.
  * Allowed files (architecture D6 rule 1): `src/runtime.js`, `src/config.js`,
  * and anything inside `src/settings/`.
  */
@@ -719,22 +725,67 @@ function findSettingsBoundaryViolations(srcDir) {
   const settingsPrefix = settingsDir + path.sep;
   const violations = [];
 
+  const pointsIntoSettings = (fromFile, spec) => {
+    if (!spec || !spec.startsWith('.')) return false;
+    // Strip template interpolations after the prefix so `../settings/${x}` still resolves inside settings/.
+    const cleaned = spec.replace(/\$\{[^}]*\}/g, 'x');
+    const target = path.resolve(path.dirname(fromFile), cleaned);
+    return target === settingsDir || target.startsWith(settingsPrefix);
+  };
+
   for (const file of listJsFiles(srcDir)) {
     const abs = path.resolve(file);
     if (allowed.has(abs) || abs.startsWith(settingsPrefix)) continue;
     const text = fs.readFileSync(abs, 'utf8');
+    const rel = path.relative(srcDir, abs);
+    let flagged = false;
+
     for (const match of text.matchAll(IMPORT_RE)) {
       const spec = match[1] || match[2] || match[3];
-      if (!spec || !spec.startsWith('.')) continue;
-      // Strip template interpolations after the prefix so `../settings/${x}` still resolves inside settings/.
-      const cleaned = spec.replace(/\$\{[^}]*\}/g, 'x');
-      const target = path.resolve(path.dirname(abs), cleaned);
-      if (target === settingsDir || target.startsWith(settingsPrefix)) {
-        violations.push({ file: path.relative(srcDir, abs), specifier: spec });
+      if (pointsIntoSettings(abs, spec)) {
+        violations.push({ file: rel, specifier: spec });
+        flagged = true;
       }
     }
+
+    if (!flagged) {
+      // Catch dynamic import(...) / require(...) with built-up expressions like
+      // `import('../settings/' + name)` or `import(path.join('..', 'settings', 'store.js'))`,
+      // as well as multi-line string-concatenated specifiers.
+      for (const match of text.matchAll(DYNAMIC_CALL_RE)) {
+        const expr = match[1];
+        const parts = [...expr.matchAll(STRING_LITERAL_RE)].map((m) => m[1]);
+        const joined = parts.join('');
+        const pathJoined = parts.length ? path.join(...parts) : '';
+        if (
+          parts.some((p) => pointsIntoSettings(abs, p)) ||
+          pointsIntoSettings(abs, joined) ||
+          (pathJoined.startsWith('.') && pointsIntoSettings(abs, pathJoined))
+        ) {
+          violations.push({ file: rel, specifier: expr.trim() });
+          flagged = true;
+          break;
+        }
+      }
+    }
+
+    if (!flagged) {
+      // Also catch a built-up path stored in a variable before dynamic import(var),
+      // e.g. `const mod = '../settings/' + 'store.js'; import(mod);`.
+      const hasDynamicImport = /\b(?:import|require)\s*\(/.test(text);
+      if (hasDynamicImport) {
+        for (const m of text.matchAll(STRING_LITERAL_RE)) {
+          if (pointsIntoSettings(abs, m[1])) {
+            violations.push({ file: rel, specifier: m[1] });
+            flagged = true;
+            break;
+          }
+        }
+      }
+    }
+
     if (/['"`][^'"`]*settings\.json['"`]/.test(text)) {
-      violations.push({ file: path.relative(srcDir, abs), specifier: 'settings.json' });
+      violations.push({ file: rel, specifier: 'settings.json' });
     }
   }
   return violations;
@@ -743,21 +794,43 @@ function findSettingsBoundaryViolations(srcDir) {
 test('D6 import boundary (Invariant I3): no module outside runtime.js, config.js, and src/settings/ may import anything under src/settings/', () => {
   assert.deepEqual(findSettingsBoundaryViolations(SRC_DIR), []);
 
-  // Prove the check catches: direct store import, re-export inside src/settings/, and back-quoted import().
+  // Prove the check catches: direct store import, re-export inside src/settings/,
+  // back-quoted import(), multi-line import, and dynamic import() with built-up paths.
   const tmpSrc = mkTmpDir('pfd-boundary-');
   try {
     fs.mkdirSync(path.join(tmpSrc, 'settings'), { recursive: true });
     fs.mkdirSync(path.join(tmpSrc, 'services'), { recursive: true });
+    fs.mkdirSync(path.join(tmpSrc, 'plaid'), { recursive: true });
     fs.writeFileSync(path.join(tmpSrc, 'settings', 'store.js'), 'export const x = 1;\n');
     fs.writeFileSync(path.join(tmpSrc, 'settings', 'reexport.js'), "export { x } from './store.js';\n");
     fs.writeFileSync(path.join(tmpSrc, 'config.js'), "import { x } from './settings/store.js';\nexport default x;\n");
     fs.writeFileSync(path.join(tmpSrc, 'services', 'direct.js'), "import { x } from '../settings/store.js';\nexport default x;\n");
     fs.writeFileSync(path.join(tmpSrc, 'services', 'via-reexport.js'), "import { x } from '../settings/reexport.js';\nexport default x;\n");
     fs.writeFileSync(path.join(tmpSrc, 'services', 'backtick.js'), 'export const load = () => import(`../settings/store.js`);\n');
+    fs.writeFileSync(
+      path.join(tmpSrc, 'plaid', 'multiline.js'),
+      "import {\n  x,\n} from\n  '../settings/store.js';\nexport default x;\n"
+    );
+    fs.writeFileSync(
+      path.join(tmpSrc, 'plaid', 'built-concat.js'),
+      "export const load = (f) => import('../settings/' + f);\n"
+    );
+    fs.writeFileSync(
+      path.join(tmpSrc, 'plaid', 'built-var.js'),
+      "const base = '../settings/';\nexport const load = () => import(base + 'store.js');\n"
+    );
+    fs.writeFileSync(
+      path.join(tmpSrc, 'plaid', 'built-join.js'),
+      "import path from 'node:path';\nexport const load = () => import(path.join('..', 'settings', 'store.js'));\n"
+    );
 
     const violations = findSettingsBoundaryViolations(tmpSrc);
     const files = violations.map((v) => v.file).sort();
     assert.deepEqual(files, [
+      path.join('plaid', 'built-concat.js'),
+      path.join('plaid', 'built-join.js'),
+      path.join('plaid', 'built-var.js'),
+      path.join('plaid', 'multiline.js'),
       path.join('services', 'backtick.js'),
       path.join('services', 'direct.js'),
       path.join('services', 'via-reexport.js'),
