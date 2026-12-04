@@ -97,15 +97,25 @@ export function createPlaidClient({
     /**
      * Creates a Link token. With `accessToken` it opens Link in "update mode"
      * to repair an existing connection, which does NOT use a new connection.
+     * With `hosted` (`{ completionRedirectUri?, lifetimeSeconds }`), requests
+     * a Hosted Link address on the same token (hosted-link.md H1).
      */
-    async createLinkToken({ accessToken, addProducts, includeLiabilities = true, signal, timeoutMs: callTimeout } = {}) {
+    async createLinkToken({
+      accessToken,
+      addProducts,
+      includeLiabilities = true,
+      hosted,
+      omitRedirectUri = false,
+      signal,
+      timeoutMs: callTimeout,
+    } = {}) {
       const request = {
         user: { client_user_id: CLIENT_USER_ID },
         client_name: CLIENT_NAME,
         country_codes: countryCodes,
         language,
       };
-      if (redirectUri) request.redirect_uri = redirectUri;
+      if (redirectUri && !omitRedirectUri) request.redirect_uri = redirectUri;
       if (accessToken) {
         request.access_token = accessToken;
         // Update mode can also ask for permission to read more data (e.g.
@@ -117,8 +127,27 @@ export function createPlaidClient({
         // Ask up front for card APRs, statements and due dates too when enabled.
         if (includeLiabilities) request.additional_consented_products = ['liabilities'];
       }
+      if (hosted) {
+        const hostedLink = {};
+        if (hosted.completionRedirectUri) hostedLink.completion_redirect_uri = hosted.completionRedirectUri;
+        if (Number.isFinite(hosted.lifetimeSeconds) && hosted.lifetimeSeconds > 0) {
+          hostedLink.url_lifetime_seconds = Math.floor(hosted.lifetimeSeconds);
+        }
+        request.hosted_link = hostedLink;
+      }
       const data = await call(() => api.linkTokenCreate(request, reqOpts({ signal, timeoutMs: callTimeout })));
-      return { linkToken: data.link_token, expiration: data.expiration };
+      const out = { linkToken: data.link_token, expiration: data.expiration };
+      if (hosted && data.hosted_link_url) out.hostedLinkUrl = data.hosted_link_url;
+      return out;
+    },
+
+    /**
+     * Reads every attempt listed by Plaid for a Link token (`/link/token/get`),
+     * hiding Plaid's raw response shape (hosted-link.md).
+     */
+    async getLinkSession(linkToken, opts = {}) {
+      const data = await call(() => api.linkTokenGet({ link_token: linkToken }, reqOpts(opts)));
+      return parseLinkTokenGetResponse(data);
     },
 
     async exchangePublicToken(publicToken, opts = {}) {
@@ -196,6 +225,68 @@ export function createPlaidClient({
 }
 
 /**
+ * Parses a raw `/link/token/get` response into `{ started, results, lastFinishedAt, lastExit }`
+ * (hosted-link.md). Handles missing `link_sessions`, empty lists, multiple attempts,
+ * results listed before `finished_at`, results alongside `exit`, and deprecated `on_success`
+ * fallback when `results` is absent.
+ */
+export function parseLinkTokenGetResponse(data) {
+  const sessions = Array.isArray(data?.link_sessions) ? data.link_sessions : [];
+  const started = sessions.length > 0;
+  const results = [];
+  let bestFinishedMs = null;
+  let lastFinishedAt = null;
+  let lastExit = null;
+
+  for (const attempt of sessions) {
+    if (!attempt || typeof attempt !== 'object') continue;
+    const attemptId = typeof attempt.link_session_id === 'string' && attempt.link_session_id
+      ? attempt.link_session_id
+      : null;
+
+    const attemptResults = [];
+    if (attempt.results != null) {
+      const added = Array.isArray(attempt.results.item_add_results) ? attempt.results.item_add_results : [];
+      for (const item of added) {
+        if (typeof item?.public_token === 'string' && item.public_token) {
+          attemptResults.push({ attemptId, publicToken: item.public_token });
+        }
+      }
+    } else if (typeof attempt.on_success?.public_token === 'string' && attempt.on_success.public_token) {
+      attemptResults.push({ attemptId, publicToken: attempt.on_success.public_token });
+    }
+
+    for (const r of attemptResults) results.push(r);
+
+    const finishedAt = typeof attempt.finished_at === 'string' && attempt.finished_at ? attempt.finished_at : null;
+    if (finishedAt) {
+      const ms = Date.parse(finishedAt);
+      if (Number.isFinite(ms) && (bestFinishedMs === null || ms >= bestFinishedMs)) {
+        bestFinishedMs = ms;
+        lastFinishedAt = finishedAt;
+        // A result wins over an exit: an attempt that lists a result records no exit (H2).
+        if (attemptResults.length > 0) {
+          lastExit = null;
+        } else {
+          const ex = attempt.exit ?? (attempt.results == null ? attempt.on_exit : null);
+          if (ex && typeof ex === 'object') {
+            lastExit = {
+              at: finishedAt,
+              code: typeof ex.error?.error_code === 'string' && ex.error.error_code ? ex.error.error_code : null,
+              status: typeof ex.status === 'string' && ex.status ? ex.status : null,
+            };
+          } else {
+            lastExit = null;
+          }
+        }
+      }
+    }
+  }
+
+  return { started, results, lastFinishedAt, lastExit };
+}
+
+/**
  * Stands in for Plaid when no keys are set. The app then works from bank
  * files only; anything that needs Plaid explains how to turn it on.
  */
@@ -211,6 +302,7 @@ export function createDisabledPlaidClient(env = 'production') {
     env,
     enabled: false,
     createLinkToken: off,
+    getLinkSession: off,
     exchangePublicToken: off,
     createSandboxPublicToken: off,
     removeItem: off,

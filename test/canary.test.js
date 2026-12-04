@@ -188,6 +188,12 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       const seedParsed = readFile({ filename: 'seed.csv', content: seedCsv });
       const seedPlan = planImport(db, { accountId: fileAccountId, parsed: seedParsed });
       const seededImport = commitImport(db, { filename: 'seed.csv', content: seedCsv, parsed: seedParsed, plan: seedPlan });
+      const seededLinkSessionId = 'canary-link-session-1';
+      db.prepare(
+        `INSERT INTO link_sessions
+           (id, environment, kind, connection_id, add_products, link_token, hosted_url, public_token, status, created_at, expires_at)
+         VALUES (?, 'production', 'update', ?, '', ?, ?, ?, 'pending', '2026-12-04T12:00:00Z', '2099-01-01T00:00:00Z')`
+      ).run(seededLinkSessionId, connId, CANARIES.linkToken, CANARIES.hostedLinkUrl, CANARIES.publicToken);
 
       const base = `http://127.0.0.1:${addrs.main.port}`;
       const loginRes = await fetch(`${base}/login`, {
@@ -387,10 +393,41 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
           // PR-11 Diagnostics routes (2)
           'GET /api/diagnostics': { expectedStatus: 200 },
           'GET /api/diagnostics/bundle.txt': { expectedStatus: 200 },
+          // PR-08 Link session routes (6)
+          'POST /api/link/sessions': {
+            expectedStatus: 200,
+            body: { connectionId: connId },
+            failBody: { connectionId: 999999 },
+            allowInResponse: [CANARIES.linkToken, CANARIES.hostedLinkUrl],
+          },
+          'GET /api/link/sessions': { expectedStatus: 200 },
+          'GET /api/link/sessions/:id': {
+            expectedStatus: 200,
+            params: { id: seededLinkSessionId },
+            failParams: { id: 'nonexistent-session-id' },
+          },
+          'POST /api/link/sessions/:id/check': {
+            expectedStatus: 200,
+            params: { id: seededLinkSessionId },
+            body: {},
+            failParams: { id: 'nonexistent-session-id' },
+          },
+          'POST /api/link/sessions/:id/complete': {
+            expectedStatus: 200,
+            params: { id: seededLinkSessionId },
+            body: {},
+            failParams: { id: 'nonexistent-session-id' },
+          },
+          'POST /api/link/sessions/:id/cancel': {
+            expectedStatus: 200,
+            params: { id: seededLinkSessionId },
+            body: {},
+            failParams: { id: 'nonexistent-session-id' },
+          },
         },
       });
 
-      assert.equal(routeCount, 49, `expected all 49 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 55, `expected all 55 routes to succeed and be checked (got ${routeCount})`);
 
       // Confirm POST /api/link/exchange genuinely saved the exchanged access token & item id in SQLite.
       const savedConn = runtime.current.db

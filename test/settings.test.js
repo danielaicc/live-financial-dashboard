@@ -891,9 +891,18 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           'POST /api/backups': { body: {} },
           'GET /api/diagnostics': {},
           'GET /api/diagnostics/bundle.txt': {},
+          'POST /api/link/sessions': { body: { acknowledgedSlot: true }, failBody: {} },
+          'GET /api/link/sessions': {},
+          'GET /api/link/sessions/:id': { params: { id: 'canary-missing-id' } },
+          'POST /api/link/sessions/:id/check': { params: { id: 'canary-missing-id' }, body: {} },
+          'POST /api/link/sessions/:id/complete': {
+            params: { id: 'canary-missing-id' },
+            body: { publicToken: CANARIES.publicToken, attemptId: 'att-canary-1' },
+          },
+          'POST /api/link/sessions/:id/cancel': { params: { id: 'canary-missing-id' }, body: {} },
         },
       });
-      assert.equal(routeCount, 49, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 55, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }
