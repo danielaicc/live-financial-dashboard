@@ -19,11 +19,11 @@ import { displayName } from './accountSettings.js';
 // (same rule as services/reports.js).
 const NOT_CASH_FLOW_SQL = `COALESCE(t.category_primary, '') NOT IN ('TRANSFER_IN', 'TRANSFER_OUT')
   AND COALESCE(t.category_detailed, '') <> 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT'
-  AND NOT (t.category_primary = 'BANK_FEES' AND COALESCE(t.category_detailed, '') <> 'BANK_FEES_INTEREST_CHARGE'
-           AND UPPER(t.description) LIKE '%RETURN%' AND UPPER(t.description) NOT LIKE '%FEE%')
-  AND NOT (a.kind = 'liability' AND UPPER(t.description) LIKE 'RETURNED PAYMENT%')`;
+  AND NOT (COALESCE(t.category_primary, '') = 'BANK_FEES' AND COALESCE(t.category_detailed, '') <> 'BANK_FEES_INTEREST_CHARGE'
+           AND UPPER(COALESCE(t.description, '')) LIKE '%RETURN%' AND UPPER(COALESCE(t.description, '')) NOT LIKE '%FEE%')
+  AND NOT (a.kind = 'liability' AND UPPER(COALESCE(t.description, '')) LIKE 'RETURNED PAYMENT%')`;
 // Paychecks, interest, etc. Uncategorized money in also counts as income.
-const IS_INCOME_SQL = `(t.category_primary = 'INCOME' OR (t.category_primary IS NULL AND t.amount_cents > 0))`;
+const IS_INCOME_SQL = `(COALESCE(t.category_primary, '') = 'INCOME' OR (t.category_primary IS NULL AND t.amount_cents > 0))`;
 const VISIBLE_SQL = `a.is_hidden = 0 AND (a.connection_id IS NULL OR c.environment = @environment)`;
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -191,7 +191,13 @@ export function searchTransactions(
   if (from) where.push('t.date >= @from');
   if (to) where.push('t.date <= @to');
   if (accountId != null) where.push('t.account_id = @accountId');
-  if (category) where.push('(t.category_primary = @category OR t.category_detailed = @category)');
+  if (category) {
+    if (String(category).toUpperCase() === 'UNCATEGORIZED') {
+      where.push(`(t.category_primary IS NULL OR t.category_primary = 'UNCATEGORIZED')`);
+    } else {
+      where.push('(t.category_primary = @category OR t.category_detailed = @category)');
+    }
+  }
   if (text) where.push(`(t.description LIKE @text ESCAPE '\\' OR t.merchant_name LIKE @text ESCAPE '\\')`);
   // Amount filters apply to the size of the transaction, in or out.
   if (minAmountCents != null) where.push('ABS(t.amount_cents) >= @minAmountCents');
