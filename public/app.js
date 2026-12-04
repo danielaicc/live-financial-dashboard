@@ -204,11 +204,20 @@ if (skipLink) {
 $('ask-cancel')?.addEventListener('click', () => $('ask').close('cancel'));
 
 let activeAskCleanup = null;
+const heldConfirmKeys = new Set();
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') heldConfirmKeys.add(e.key);
+}, true);
+window.addEventListener('keyup', (e) => {
+  heldConfirmKeys.delete(e.key);
+}, true);
+window.addEventListener('blur', () => heldConfirmKeys.clear());
 
 function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
   activeAskCleanup?.();
   const dlg = $('ask');
   const opener = document.activeElement;
+  const waitingForRelease = new Set(heldConfirmKeys);
   $('ask-title').textContent = title;
   $('ask-text').textContent = text;
   $('ask-text').hidden = !text;
@@ -220,10 +229,30 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
   dlg.showModal();
   (dlg.querySelector('#ask-fields input') || $('ask-ok')).focus();
   return new Promise((resolve) => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      if (e.target === $('ask-cancel')) return;
+      if (e.repeat || waitingForRelease.has(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    const onKeyUp = (e) => {
+      waitingForRelease.delete(e.key);
+    };
+    const onBlur = () => {
+      waitingForRelease.clear();
+    };
+    const detach = () => {
+      dlg.removeEventListener('close', onClose);
+      dlg.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+    };
     const onClose = () => {
       // Ignore a stale queued 'close' event from a prior dialog close if a new dialog is already open.
       if (dlg.open) return;
-      dlg.removeEventListener('close', onClose);
+      detach();
       if (activeAskCleanup === cleanup) activeAskCleanup = null;
       if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
       if (dlg.returnValue !== 'ok') return resolve(null);
@@ -231,11 +260,14 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
       resolve(Object.fromEntries(fields.map((f) => [f.name, dlg.querySelector(`[name="${f.name}"]`).value])));
     };
     const cleanup = () => {
-      dlg.removeEventListener('close', onClose);
+      detach();
       resolve(null);
     };
     activeAskCleanup = cleanup;
     dlg.addEventListener('close', onClose);
+    dlg.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
   });
 }
 
