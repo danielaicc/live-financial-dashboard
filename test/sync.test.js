@@ -142,5 +142,12 @@ test('migrations are applied once and re-opening is safe', async () => {
   const db = openDatabase(':memory:');
   const { migrate } = await import('../src/db/index.js');
   migrate(db);
-  assert.deepEqual(db.prepare('SELECT name FROM schema_migrations').pluck().all(), ['001_initial.sql', '002_manual_entries.sql', '003_cards_and_interest.sql', '004_imports.sql', '005_file_accounts.sql']);
+  assert.deepEqual(db.prepare('SELECT name FROM schema_migrations').pluck().all(), [
+    '001_initial.sql',
+    '002_manual_entries.sql',
+    '003_cards_and_interest.sql',
+    '004_imports.sql',
+    '005_file_accounts.sql',
+    '006_connection_plaid_client.sql',
+  ]);
 });

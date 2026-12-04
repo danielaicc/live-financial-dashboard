@@ -4,10 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import { openDatabase } from '../src/db/index.js';
-import { createApp } from '../src/app.js';
-import { loadConfig } from '../src/config.js';
-import { createWebLogin } from '../src/webAuth.js';
+import { createRuntime } from '../src/runtime.js';
 import { createPlaidClient } from '../src/plaid/client.js';
 import { createSettingsStore } from '../src/settings/store.js';
 import { addFileAccount } from '../src/services/accounts.js';
@@ -99,7 +96,7 @@ test('Before PR-06: requireExpectedStatus enforces named expected statuses and r
   }
 });
 
-test('Before PR-06 (D6): full canary sweep over succeeding responses with succeeding Plaid stand-in and real IDs', async () => {
+test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses through createRuntime with real IDs and Plaid setup routes', async () => {
   const dir = mkTmpDir();
   try {
     const store = createSettingsStore(dir);
@@ -121,82 +118,78 @@ test('Before PR-06 (D6): full canary sweep over succeeding responses with succee
       };
     });
 
-    const config = loadConfig({ APP_PASSWORD: CANARIES.appPassword }, { loadDotenv: false, dataDir: dir });
-    const db = openDatabase(config.databasePath);
-
-    // Seed an existing Plaid connection with a planted access token.
-    const connId = Number(
-      db
-        .prepare(
-          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
-           VALUES ('plaid', 'production', 'item-existing-canary', ?, 'Existing Canary Bank')`
-        )
-        .run(CANARIES.accessToken).lastInsertRowid
-    );
-
-    // Seed real records so every GET / POST / update / delete / undo route succeeds cleanly.
-    const manualEntry = addManualEntry(db, {
-      type: 'loan',
-      date: '2026-12-01',
-      amount: 200,
-      counterparty: 'Alex',
-      description: 'Seeded loan',
+    const adapter = createSucceedingPlaidAdapter();
+    const runtime = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        REQUIRE_LOGIN: 'true',
+        APP_PASSWORD: CANARIES.appPassword,
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dir,
+      plaidFactory: (cfg) => createPlaidClient({ ...cfg, adapter }),
     });
-    const manualEntryWithRepayment = addRepayment(db, manualEntry.id, {
-      date: '2026-12-02',
-      amount: 50,
-      notes: 'Seeded repayment',
-    });
-    const seededRepaymentId = manualEntryWithRepayment.repayments[0].id;
-
-    const manualEntryToDelete = addManualEntry(db, {
-      type: 'gift',
-      date: '2026-12-01',
-      amount: 40,
-      counterparty: 'Sam',
-      description: 'Entry to delete in canary sweep',
-    });
-
-    const fileAccountId = addFileAccount(db, {
-      name: 'Canary Checking',
-      kind: 'checking',
-      institution: 'Canary Local Bank',
-    });
-    const fileAccountToDeleteId = addFileAccount(db, {
-      name: 'Delete Me Checking',
-      kind: 'checking',
-      institution: 'Canary Local Bank',
-    });
-
-    const group = saveGroup(db, { name: 'Canary Group', accountIds: [fileAccountId] });
-    const groupToDelete = saveGroup(db, { name: 'Delete Me Group', accountIds: [fileAccountId] });
-
-    const seedCsv = 'Date,Description,Amount\n2026-11-15,SEEDED COFFEE,-4.25\n';
-    const seedParsed = readFile({ filename: 'seed.csv', content: seedCsv });
-    const seedPlan = planImport(db, { accountId: fileAccountId, parsed: seedParsed });
-    const seededImport = commitImport(db, { filename: 'seed.csv', content: seedCsv, parsed: seedParsed, plan: seedPlan });
-
-    // Real createPlaidClient backed by a succeeding Plaid adapter carrying markers for
-    // link_token, hosted_link_url, access_token, and item_id.
-    const plaid = createPlaidClient({
-      ...config.plaid,
-      adapter: createSucceedingPlaidAdapter(),
-    });
-
-    const webLogin = createWebLogin({ db, password: config.web.password, always: true });
-    const app = createApp({
-      db,
-      plaid,
-      webLogin,
-      connectionLimit: config.plaid.connectionLimit,
-      allowedHosts: config.allowedHosts,
-    });
-    const server = await new Promise((resolve) => {
-      const s = app.listen(0, '127.0.0.1', () => resolve(s));
-    });
-    const base = `http://127.0.0.1:${server.address().port}`;
 
     try {
+      const addrs = await runtime.start();
+      const db = runtime.current.db;
+
+      // Seed an existing Plaid connection with a planted access token.
+      const connId = Number(
+        db
+          .prepare(
+            `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
+             VALUES ('plaid', 'production', 'item-existing-canary', ?, 'Existing Canary Bank')`
+          )
+          .run(CANARIES.accessToken).lastInsertRowid
+      );
+
+      // Seed real records so every GET / POST / update / delete / undo route succeeds cleanly.
+      const manualEntry = addManualEntry(db, {
+        type: 'loan',
+        date: '2026-12-01',
+        amount: 200,
+        counterparty: 'Alex',
+        description: 'Seeded loan',
+      });
+      const manualEntryWithRepayment = addRepayment(db, manualEntry.id, {
+        date: '2026-12-02',
+        amount: 50,
+        notes: 'Seeded repayment',
+      });
+      const seededRepaymentId = manualEntryWithRepayment.repayments[0].id;
+
+      const manualEntryToDelete = addManualEntry(db, {
+        type: 'gift',
+        date: '2026-12-01',
+        amount: 40,
+        counterparty: 'Sam',
+        description: 'Entry to delete in canary sweep',
+      });
+
+      const fileAccountId = addFileAccount(db, {
+        name: 'Canary Checking',
+        kind: 'checking',
+        institution: 'Canary Local Bank',
+      });
+      const fileAccountToDeleteId = addFileAccount(db, {
+        name: 'Delete Me Checking',
+        kind: 'checking',
+        institution: 'Canary Local Bank',
+      });
+
+      const group = saveGroup(db, { name: 'Canary Group', accountIds: [fileAccountId] });
+      const groupToDelete = saveGroup(db, { name: 'Delete Me Group', accountIds: [fileAccountId] });
+
+      const seedCsv = 'Date,Description,Amount\n2026-11-15,SEEDED COFFEE,-4.25\n';
+      const seedParsed = readFile({ filename: 'seed.csv', content: seedCsv });
+      const seedPlan = planImport(db, { accountId: fileAccountId, parsed: seedParsed });
+      const seededImport = commitImport(db, { filename: 'seed.csv', content: seedCsv, parsed: seedParsed, plan: seedPlan });
+
+      const base = `http://127.0.0.1:${addrs.main.port}`;
       const loginRes = await fetch(`${base}/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -221,7 +214,7 @@ test('Before PR-06 (D6): full canary sweep over succeeding responses with succee
 
       // Every single registered route is given valid inputs and its exact expected 2xx status.
       const { routeCount } = await runFullCanarySweep({
-        app,
+        app: runtime.current.app,
         base,
         cookie,
         markers,
@@ -356,20 +349,54 @@ test('Before PR-06 (D6): full canary sweep over succeeding responses with succee
             params: { id: seededImport.batch_id },
             body: {},
           },
+          // PR-06 Plaid setup routes (all 10)
+          'GET /api/setup/plaid': { expectedStatus: 200 },
+          'GET /api/plaid/help/:code': { expectedStatus: 200, params: { code: 'ITEM_LOGIN_REQUIRED' } },
+          'POST /api/backups': { expectedStatus: 200, body: {} },
+          'POST /api/setup/plaid/advanced': {
+            expectedStatus: 200,
+            body: { linkMode: 'hosted', redirectUri: 'https://dash.example.com/' },
+            failBody: { redirectUri: 'http://insecure.example.com/' },
+          },
+          'POST /api/setup/plaid/plan': {
+            expectedStatus: 200,
+            body: { plan: 'trial' },
+            failBody: { plan: 'bogus' },
+          },
+          'POST /api/setup/plaid/keys': {
+            expectedStatus: 200,
+            body: { clientId: 'client-canary-9999', secret: CANARIES.plaidSandboxSecret, expect: 'sandbox' },
+            failBody: { expect: 'invalid' },
+          },
+          'POST /api/setup/plaid/self-test': { expectedStatus: 200, body: {} },
+          'POST /api/setup/plaid/go-live': {
+            expectedStatus: 200,
+            body: { plan: 'trial', backup: 'made', understoodLifetimeLimit: true },
+            failBody: { plan: 'trial', backup: 'made', understoodLifetimeLimit: false },
+          },
+          'POST /api/setup/plaid/mode': {
+            expectedStatus: 200,
+            body: { mode: 'real' },
+            failBody: { mode: 'invalid' },
+          },
+          'POST /api/setup/plaid/remove': {
+            expectedStatus: 200,
+            body: { which: 'sandbox', confirm: true },
+            failBody: { which: 'sandbox', confirm: false },
+          },
         },
       });
 
-      assert.equal(routeCount, 37, `expected all 37 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 47, `expected all 47 routes to succeed and be checked (got ${routeCount})`);
 
       // Confirm POST /api/link/exchange genuinely saved the exchanged access token & item id in SQLite.
-      const savedConn = db
+      const savedConn = runtime.current.db
         .prepare('SELECT access_token, provider_item_id FROM connections WHERE provider_item_id = ?')
         .get(CANARIES.itemId);
       assert.equal(savedConn?.access_token, CANARIES.exchangedAccessToken);
       assert.equal(savedConn?.provider_item_id, CANARIES.itemId);
     } finally {
-      server.close();
-      db.close();
+      await runtime.stop();
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

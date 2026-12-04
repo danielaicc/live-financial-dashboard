@@ -10,6 +10,7 @@
  */
 import { listAccounts } from './queries.js';
 import { listConnections } from './connections.js';
+import { explainPlaidError } from '../plaid/errors.js';
 import { localDate } from './sync.js';
 import { displayName } from './accountSettings.js';
 
@@ -291,15 +292,22 @@ export function balanceHistory(db, environment, { days = 90, accountId, today = 
 
 /** How fresh the data is and whether any bank connection needs attention. */
 export function dataStatus(db, environment) {
-  const connections = listConnections(db, environment).map((c) => ({
-    id: c.id,
-    institution: c.institution_name,
-    status: c.status,
-    needs_attention: c.status !== 'active',
-    last_error: c.last_error_code ? `${c.last_error_code}: ${c.last_error_message ?? ''}`.trim() : null,
-    last_synced_at: c.last_synced_at,
-    account_count: c.account_count,
-  }));
+  const connections = listConnections(db, environment).map((c) => {
+    const errorHelp = c.status !== 'active' && c.last_error_code
+      ? explainPlaidError(c.last_error_code, { message: c.last_error_message })
+      : null;
+    return {
+      id: c.id,
+      institution: c.institution_name,
+      status: c.status,
+      status_text: c.status === 'active' ? 'Working' : errorHelp?.title ?? 'Connection error',
+      needs_attention: c.status !== 'active',
+      last_error: c.last_error_code ? `${c.last_error_code}: ${c.last_error_message ?? ''}`.trim() : null,
+      error_help: errorHelp,
+      last_synced_at: c.last_synced_at,
+      account_count: c.account_count,
+    };
+  });
   const range = db
     .prepare(
       `SELECT MIN(t.date) AS first_date, MAX(t.date) AS last_date, COUNT(*) AS transaction_count

@@ -11,6 +11,7 @@ import { listAccounts } from './queries.js';
 import { listConnections } from './connections.js';
 import { localDate } from './sync.js';
 import { LIABILITIES_STATUS_TEXT } from './liabilities.js';
+import { explainPlaidError } from '../plaid/errors.js';
 import { displayName, listGroups } from './accountSettings.js';
 import {
   assertDate,
@@ -145,12 +146,22 @@ export function listConnectionsWithLiabilities(db, environment) {
   const extra = new Map(
     db.prepare('SELECT id, liabilities_status, liabilities_error, liabilities_updated_at FROM connections').all().map((r) => [r.id, r])
   );
-  return listConnections(db, environment).map((c) => ({
-    ...c,
-    liabilities_status: extra.get(c.id)?.liabilities_status ?? null,
-    liabilities_status_text: LIABILITIES_STATUS_TEXT[extra.get(c.id)?.liabilities_status] ?? null,
-    liabilities_updated_at: extra.get(c.id)?.liabilities_updated_at ?? null,
-  }));
+  return listConnections(db, environment).map((c) => {
+    const errorHelp = c.status !== 'active' && c.last_error_code
+      ? explainPlaidError(c.last_error_code, { message: c.last_error_message })
+      : null;
+    const statusText = c.status === 'active'
+      ? 'Working'
+      : errorHelp?.title || (c.status === 'needs_reauth' ? 'The bank needs you to sign in again' : 'Connection error');
+    return {
+      ...c,
+      status_text: statusText,
+      error_help: errorHelp,
+      liabilities_status: extra.get(c.id)?.liabilities_status ?? null,
+      liabilities_status_text: LIABILITIES_STATUS_TEXT[extra.get(c.id)?.liabilities_status] ?? null,
+      liabilities_updated_at: extra.get(c.id)?.liabilities_updated_at ?? null,
+    };
+  });
 }
 
 // --- Filters ----------------------------------------------------------------

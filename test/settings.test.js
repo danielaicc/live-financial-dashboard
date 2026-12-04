@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
+import { createRuntime } from '../src/runtime.js';
 import { loadConfig } from '../src/config.js';
 import { createWebLogin, requireRecentSignIn } from '../src/webAuth.js';
 import { PlaidApiError, createPlaidClient } from '../src/plaid/client.js';
@@ -768,7 +769,7 @@ test('D6 import boundary (Invariant I3): no module outside runtime.js, config.js
 
 // --- D6 / Invariant I1: Full canary sweep over every registered route --------
 
-test('D6 canary test (Invariant I1): every registered route exercised signed out, signed in, and failing with real Plaid client and planted settings.json', async () => {
+test('D6 canary test (Invariant I1): every registered route exercised signed out, signed in, and failing through createRuntime with real Plaid client and planted settings.json', async () => {
   const dir = mkTmpDir('pfd-canary-');
   try {
     // Plant real settings.json with both Plaid secrets and password hash/salt.
@@ -791,51 +792,55 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
       };
     });
 
-    // Build config and app the way src/server.js builds it, using APP_PASSWORD for sign-in
-    // while keeping both Plaid secrets from settings.json and planting access tokens in SQLite.
-    const config = loadConfig({ APP_PASSWORD: CANARIES.appPassword }, { loadDotenv: false, dataDir: dir });
-    assert.equal(config.plaid.enabled, true);
-    assert.equal(config.plaid.secret, CANARIES.plaidProductionSecret);
-
-    const db = openDatabase(config.databasePath);
-    const connId = db
-      .prepare(
-        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
-         VALUES ('plaid', 'production', 'item-canary', ?, 'Canary Bank')`
-      )
-      .run(CANARIES.accessToken).lastInsertRowid;
-
     // Real createPlaidClient with only the network adapter replaced by one that rejects
     // with a raw axios/SDK-style error carrying PLAID-SECRET in its headers.
-    const plaid = createPlaidClient({
-      ...config.plaid,
-      adapter: async (reqConfig) => {
-        const rawErr = new Error(
-          `Network error while sending secret=${reqConfig.headers['PLAID-SECRET']}`
-        );
-        rawErr.config = reqConfig;
-        rawErr.response = {
-          status: 500,
-          config: reqConfig,
-          data: {
-            error_code: 'INTERNAL_SERVER_ERROR',
-            error_message: 'Plaid failed',
-            error_type: 'API_ERROR',
-            request_id: 'req-canary-1',
-          },
-        };
-        throw rawErr;
-      },
-    });
+    const failingAdapter = async (reqConfig) => {
+      const rawErr = new Error(
+        `Network error while sending secret=${reqConfig.headers['PLAID-SECRET']}`
+      );
+      rawErr.config = reqConfig;
+      rawErr.response = {
+        status: 500,
+        config: reqConfig,
+        data: {
+          error_code: 'INTERNAL_SERVER_ERROR',
+          error_message: 'Plaid failed',
+          error_type: 'API_ERROR',
+          request_id: 'req-canary-1',
+        },
+      };
+      throw rawErr;
+    };
 
-    const webLogin = createWebLogin({ db, password: config.web.password, always: true });
-    const app = createApp({ db, plaid, webLogin, connectionLimit: config.plaid.connectionLimit, allowedHosts: config.allowedHosts });
-    const server = await new Promise((resolve) => {
-      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    // Build through createRuntime the way src/server.js does (D6), so every
+    // optional route group (including PR-06 Plaid setup routes) is mounted and swept.
+    const runtime = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        REQUIRE_LOGIN: 'true',
+        APP_PASSWORD: CANARIES.appPassword,
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dir,
+      plaidFactory: (cfg) => createPlaidClient({ ...cfg, adapter: failingAdapter }),
     });
-    const base = `http://127.0.0.1:${server.address().port}`;
 
     try {
+      const addrs = await runtime.start();
+      assert.equal(runtime.current.config.plaid.enabled, true);
+      assert.equal(runtime.current.config.plaid.secret, CANARIES.plaidProductionSecret);
+
+      const connId = runtime.current.db
+        .prepare(
+          `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
+           VALUES ('plaid', 'production', 'item-canary', ?, 'Canary Bank')`
+        )
+        .run(CANARIES.accessToken).lastInsertRowid;
+
+      const base = `http://127.0.0.1:${addrs.main.port}`;
       const loginRes = await fetch(`${base}/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -845,7 +850,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
       const cookie = loginRes.headers.get('set-cookie').split(';')[0];
 
       const { routeCount } = await runFullCanarySweep({
-        app,
+        app: runtime.current.app,
         base,
         cookie,
         markers: [
@@ -855,6 +860,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           CANARIES.passwordHash,
           CANARIES.passwordSalt,
           CANARIES.accessToken,
+          CANARIES.publicToken,
         ],
         routeCases: {
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
@@ -862,12 +868,32 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           'POST /api/link/repaired': { body: { connectionId: Number(connId) } },
           'GET /api/ui-settings/:key': { params: { key: 'overview-layout' } },
           'POST /api/ui-settings/:key': { params: { key: 'overview-layout' }, body: { value: { a: 1 } } },
+          'GET /api/plaid/help/:code': { params: { code: 'ITEM_LOGIN_REQUIRED' } },
+          'POST /api/setup/plaid/keys': {
+            body: { clientId: 'client-canary-9999', secret: CANARIES.plaidSandboxSecret, expect: 'sandbox' },
+            failBody: { expect: 'invalid' },
+          },
+          'POST /api/setup/plaid/self-test': { body: {} },
+          'POST /api/setup/plaid/plan': { body: { plan: 'trial' }, failBody: { plan: 'bogus' } },
+          'POST /api/setup/plaid/go-live': {
+            body: { plan: 'trial', backup: 'made', understoodLifetimeLimit: true },
+            failBody: { plan: 'trial', backup: 'made', understoodLifetimeLimit: false },
+          },
+          'POST /api/setup/plaid/mode': { body: { mode: 'real' }, failBody: { mode: 'invalid' } },
+          'POST /api/setup/plaid/remove': {
+            body: { which: 'sandbox', confirm: true },
+            failBody: { which: 'sandbox', confirm: false },
+          },
+          'POST /api/setup/plaid/advanced': {
+            body: { linkMode: 'auto', redirectUri: null },
+            failBody: { redirectUri: 'http://not-https.example.com' },
+          },
+          'POST /api/backups': { body: {} },
         },
       });
-      assert.equal(routeCount, 37, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 47, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
-      server.close();
-      db.close();
+      await runtime.stop();
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

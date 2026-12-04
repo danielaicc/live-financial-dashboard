@@ -24,17 +24,24 @@
  *      sync, re-arms follow-up syncs, and notifies the link-session service.
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { openDatabase } from './db/index.js';
+import { backupDatabase, openDatabase } from './db/index.js';
 import { createPlaidClient } from './plaid/client.js';
+import { createPlaidSetupRoutes, createPlaidSetupService } from './plaid/setup.js';
+import {
+  backfillConnectionPlaidClient,
+  otherAccountProductionConnections,
+  productionConnectionsUsed,
+} from './services/connections.js';
 import { createApp } from './app.js';
 import { createMcpHttpApp } from './mcp/http.js';
 import { createLoginRateLimiter, createWebLogin } from './webAuth.js';
 import { createUpdateChecker, readPackageInfo } from './updates.js';
-import { createSettingsStore } from './settings/store.js';
+import { clientFingerprint, createSettingsStore } from './settings/store.js';
 import { resolveConfig } from './settings/resolve.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -256,6 +263,7 @@ export function createRuntime({
   dataDir,
   openDb = openDatabase,
   createPlaid = createPlaidClient,
+  plaidFactory = createPlaid,
   createMcpApp = createMcpHttpApp,
   createRouteGroups,
   linkGuard,
@@ -267,6 +275,7 @@ export function createRuntime({
   syncInitialDelayMs = DEFAULT_SYNC_INITIAL_DELAY_MS,
   listenerCloseGraceMs = DEFAULT_LISTENER_CLOSE_GRACE_MS,
   stopConnectionGraceMs = DEFAULT_STOP_CONNECTION_GRACE_MS,
+  selfTestTimeoutMs,
   log = console.log,
   warn = console.warn,
   error = console.error,
@@ -283,6 +292,10 @@ export function createRuntime({
 
   const store = createSettingsStore(resolvedDataDir);
   const rateLimiter = createLoginRateLimiter({ now });
+  const envObservedProducts = {
+    sandbox: { transactions: 'unknown', liabilities: 'unknown' },
+    production: { transactions: 'unknown', liabilities: 'unknown' },
+  };
 
   let nextGenId = 1;
   let current = null;
@@ -364,6 +377,186 @@ export function createRuntime({
     const settings = store.read();
     return resolveConfig(env, settings, { rootDir, dataDir: resolvedDataDir });
   }
+
+  function productionDbPath() {
+    return env.DATABASE_PATH
+      ? path.resolve(rootDir, env.DATABASE_PATH)
+      : path.join(resolvedDataDir, 'finance-production.db');
+  }
+
+  function withProductionDb(fn, fallback) {
+    const prodPath = productionDbPath();
+    if (current && !current.closed && normalizeDbKey(current.config.databasePath) === normalizeDbKey(prodPath)) {
+      return fn(current.db);
+    }
+    if (prodPath !== ':memory:' && fs.existsSync(prodPath)) {
+      const tmpDb = openDb(prodPath);
+      try {
+        return fn(tmpDb);
+      } finally {
+        tmpDb.close();
+      }
+    }
+    return fallback;
+  }
+
+  function getProductionConnectionsUsedFor(targetConfig, targetDb = null) {
+    const fp = clientFingerprint(targetConfig.plaid.clientId);
+    const counterVal = fp ? (store.read().counters.productionConnections[fp] ?? 0) : 0;
+    const prodPath = productionDbPath();
+    const dbCount =
+      targetDb && normalizeDbKey(targetConfig.databasePath) === normalizeDbKey(prodPath)
+        ? productionConnectionsUsed(targetDb, fp)
+        : withProductionDb((pdb) => productionConnectionsUsed(pdb, fp), 0);
+    return Math.max(counterVal, dbCount);
+  }
+
+  async function mutateSettingsAndReload(mutateFn, reloadOpts = {}) {
+    const existed = fs.existsSync(store.path);
+    const rawBefore = existed ? fs.readFileSync(store.path) : null;
+    store.update(mutateFn);
+    try {
+      return await reload(reloadOpts);
+    } catch (err) {
+      // Restore the exact prior settings file if reload failed (plaid-wizard.md).
+      try {
+        if (existed && rawBefore !== null) {
+          fs.writeFileSync(store.path, rawBefore, { mode: 0o600 });
+        } else {
+          fs.rmSync(store.path, { force: true });
+        }
+      } catch {
+        // Ignore rollback write failure; original error still propagates.
+      }
+      throw err;
+    }
+  }
+
+  const plaidSetup = createPlaidSetupService({
+    now,
+    selfTestTimeoutMs,
+    getSnapshot() {
+      const cfg = current ? current.config : resolveCurrentConfig();
+      const pub = store.publicView();
+      const envManaged = cfg.sources.plaid === 'environment';
+      const hasAnyAppKey = Boolean(
+        pub.plaid.hasClientId || pub.plaid.keys.sandbox.saved || pub.plaid.keys.production.saved
+      );
+      const managedBy = envManaged ? 'environment' : hasAnyAppKey ? 'app' : 'none';
+      const lockedReason = envManaged
+        ? cfg.cloudHost
+          ? `Your keys are set in ${cfg.cloudHost}'s environment settings.`
+          : 'Your keys are set in your .env file.'
+        : null;
+      return {
+        managedBy,
+        lockedReason,
+        mode: cfg.mode,
+        plaidEnabled: cfg.plaid.enabled,
+        clientIdHint: envManaged
+          ? cfg.plaid.clientId
+            ? cfg.plaid.clientId.slice(-4)
+            : null
+          : pub.plaid.clientIdHint,
+        keys: envManaged
+          ? {
+              sandbox: { saved: cfg.plaid.env === 'sandbox', verifiedAt: null },
+              production: { saved: cfg.plaid.env === 'production', verifiedAt: null },
+            }
+          : pub.plaid.keys,
+        products: envManaged
+          ? {
+              sandbox: { ...envObservedProducts.sandbox },
+              production: { ...envObservedProducts.production },
+            }
+          : pub.plaid.products,
+        plan: envManaged ? null : pub.plaid.plan,
+        liveSince: envManaged ? null : pub.plaid.liveSince,
+        connectionsUsed: getProductionConnectionsUsedFor(cfg, current && !current.closed ? current.db : null),
+        connectionLimit: cfg.plaid.connectionLimit,
+        databasePathForced: Boolean(env.DATABASE_PATH),
+        advanced: {
+          linkMode: cfg.plaid.linkMode,
+          linkModeManagedBy: cfg.sources.linkMode,
+          redirectUri: cfg.plaid.redirectUri ?? null,
+          redirectUriManagedBy: cfg.sources.redirectUri,
+          redirectUriToRegister: cfg.knownHttpsUrl ? `${cfg.knownHttpsUrl}/` : null,
+        },
+      };
+    },
+    inspectKeysState({ candidateClientId, expect }) {
+      const s = store.read();
+      const savedClientId = s.plaid.clientId;
+      const slotOccupied = Boolean(s.plaid.secrets[expect]);
+      const clientChanged = Boolean(savedClientId && candidateClientId && savedClientId !== candidateClientId);
+      const newFp = candidateClientId ? clientFingerprint(candidateClientId) : null;
+      const sameAsSaved = Boolean(savedClientId && candidateClientId && savedClientId === candidateClientId);
+      const hasOtherAccountProductionConnections =
+        !sameAsSaved && newFp
+          ? withProductionDb(
+              (pdb) => otherAccountProductionConnections(pdb, newFp, { includeUnassigned: clientChanged }) > 0,
+              false
+            )
+          : false;
+      return {
+        hasSavedClientId: Boolean(savedClientId),
+        slotOccupied,
+        clientChanged,
+        hasOtherAccountProductionConnections,
+      };
+    },
+    resolveEffectiveClientId() {
+      return store.read().plaid.clientId || null;
+    },
+    createTempPlaidClient({ clientId, secret, env: plaidEnv }) {
+      const cfg = current ? current.config : resolveCurrentConfig();
+      return plaidFactory({
+        enabled: true,
+        clientId,
+        secret,
+        env: plaidEnv,
+        countryCodes: cfg.plaid.countryCodes,
+        language: cfg.plaid.language,
+      });
+    },
+    createSavedSandboxClient() {
+      const s = store.read();
+      if (!s.plaid.clientId || !s.plaid.secrets.sandbox) return null;
+      const cfg = current ? current.config : resolveCurrentConfig();
+      return plaidFactory({
+        enabled: true,
+        clientId: s.plaid.clientId,
+        secret: s.plaid.secrets.sandbox,
+        env: 'sandbox',
+        countryCodes: cfg.plaid.countryCodes,
+        language: cfg.plaid.language,
+      });
+    },
+    mutateAndReload: mutateSettingsAndReload,
+    markSandboxVerified(iso) {
+      store.update((s) => {
+        s.plaid.verifiedAt.sandbox = iso;
+      });
+    },
+    createManualBackup() {
+      if (!current || current.closed || current.config.databasePath === ':memory:') {
+        return {
+          ok: false,
+          statusCode: 400,
+          body: { ok: false, error: 'Cannot back up an in-memory database.' },
+        };
+      }
+      const file = backupDatabase(current.db, current.config.databasePath, 'manual', { manual: true });
+      return {
+        ok: true,
+        body: {
+          ok: true,
+          filename: path.basename(file),
+          createdAt: new Date(now()).toISOString(),
+        },
+      };
+    },
+  });
 
   function dispatchWeb(req, res, { isPublicListener = false } = {}) {
     req.isPublicListener = isPublicListener;
@@ -648,7 +841,12 @@ export function createRuntime({
     };
 
     try {
-      plaid = createPlaid(config.plaid);
+      const fp = clientFingerprint(config.plaid.clientId);
+      if (config.plaid.enabled && fp) {
+        backfillConnectionPlaidClient(db, config.plaid.env, fp);
+      }
+
+      plaid = plaidFactory(config.plaid);
       gen.plaid = plaid;
 
       if (config.web.enabled || config.web.loginOnMainPort) {
@@ -670,6 +868,7 @@ export function createRuntime({
 
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
       // never the settings store, the resolved configuration, or the runtime.
+      const builtInRoutes = [createPlaidSetupRoutes({ plaidSetup, webLogin })];
       const extra = createRouteGroups
         ? createRouteGroups({
             db,
@@ -677,7 +876,7 @@ export function createRuntime({
             webLogin,
             mode: config.mode,
             reload: (opts) => reload(opts),
-            services: {},
+            services: { plaidSetup },
           }) || {}
         : {};
 
@@ -687,10 +886,40 @@ export function createRuntime({
         version: pkg.version,
         plaid,
         webLogin,
+        mode: config.mode,
+        clientFingerprint: fp,
         connectionLimit: config.plaid.connectionLimit,
+        getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
+        onProductionConnectionStored: ({ isNew }) => {
+          if (!fp) return;
+          const dbCount = productionConnectionsUsed(db, fp);
+          store.update((s) => {
+            const prev = s.counters.productionConnections[fp] ?? 0;
+            s.counters.productionConnections[fp] = Math.max(isNew ? prev + 1 : prev, dbCount);
+          });
+        },
+        onTrialLimitReached: () => {
+          if (!fp || config.plaid.connectionLimit <= 0) return;
+          store.update((s) => {
+            const prev = s.counters.productionConnections[fp] ?? 0;
+            s.counters.productionConnections[fp] = Math.max(prev, config.plaid.connectionLimit);
+          });
+        },
+        onLiabilitiesProductStatus: (envName, state) => {
+          if (envName !== 'sandbox' && envName !== 'production') return;
+          if (config.sources.plaid === 'environment') {
+            envObservedProducts[envName].liabilities = state;
+            return;
+          }
+          const cur = store.read();
+          if (cur.plaid.products[envName].liabilities === state) return;
+          store.update((s) => {
+            s.plaid.products[envName].liabilities = state;
+          });
+        },
         allowedHosts: config.allowedHosts,
-        routes: extra.routes || [],
-        capabilities: extra.capabilities || {},
+        routes: [...builtInRoutes, ...(extra.routes || [])],
+        capabilities: { plaidSetup: true, ...(extra.capabilities || {}) },
         afterLink: (connectionId) => {
           if (gen.retired) return;
           const dbKey = normalizeDbKey(gen.config.databasePath);

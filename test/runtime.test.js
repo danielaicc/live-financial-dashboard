@@ -1588,7 +1588,7 @@ test('PR-05 leftover: a failure after the swap never rejects reload(), still clo
     runtime.store.update((s) => {
       s.web.publicUrl = 'https://remote.example.com';
       s.plaid.clientId = 'app-client';
-      s.plaid.sandboxSecret = 'app-sandbox-secret';
+      s.plaid.secrets.sandbox = 'app-sandbox-secret';
     });
     const addrs = await runtime.start();
     const oldPubPort = addrs.public.port;

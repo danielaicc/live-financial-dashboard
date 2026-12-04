@@ -142,9 +142,30 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
   web.passwordHash = passwordHash;
   web.hasPassword = hasPassword;
 
+  const cloudHttpsUrl = (() => {
+    const renderUrl = (env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+    if (renderUrl) {
+      try {
+        const u = new URL(renderUrl);
+        if (u.protocol === 'https:') return `${u.origin}`;
+      } catch {
+        // Ignore malformed cloud URL.
+      }
+    }
+    const renderHost = (env.RENDER_EXTERNAL_HOSTNAME || '').trim();
+    if (renderHost) return `https://${renderHost}`;
+    const railwayDomain = (env.RAILWAY_PUBLIC_DOMAIN || '').trim();
+    if (railwayDomain) return `https://${railwayDomain}`;
+    const flyApp = (env.FLY_APP_NAME || '').trim();
+    if (flyApp) return `https://${flyApp}.fly.dev`;
+    return null;
+  })();
+  const knownHttpsUrl = web.publicUrl || cloudHttpsUrl || null;
+
   return {
     mode,
     dataDir: effectiveDataDir,
+    knownHttpsUrl,
     sources: {
       plaid: plaidFromEnv ? 'environment' : 'app',
       password: passwordFromEnv ? 'environment' : 'app',

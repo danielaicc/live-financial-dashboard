@@ -20,6 +20,7 @@ export const REAUTH_ERROR_CODES = new Set([
   'INVALID_CREDENTIALS',
   'INVALID_MFA',
   'USER_SETUP_REQUIRED',
+  'NO_ACCOUNTS',
 ]);
 
 const CLIENT_NAME = 'Personal Finance Dashboard';
@@ -76,7 +77,7 @@ export function createPlaidClient({ enabled = true, clientId, secret, env, redir
      * Creates a Link token. With `accessToken` it opens Link in "update mode"
      * to repair an existing connection, which does NOT use a new connection.
      */
-    async createLinkToken({ accessToken, addProducts } = {}) {
+    async createLinkToken({ accessToken, addProducts, includeLiabilities = true } = {}) {
       const request = {
         user: { client_user_id: CLIENT_USER_ID },
         client_name: CLIENT_NAME,
@@ -92,8 +93,8 @@ export function createPlaidClient({ enabled = true, clientId, secret, env, redir
       } else {
         request.products = ['transactions'];
         request.transactions = { days_requested: DAYS_OF_HISTORY };
-        // Ask up front for card APRs, statements and due dates too.
-        request.additional_consented_products = ['liabilities'];
+        // Ask up front for card APRs, statements and due dates too when enabled.
+        if (includeLiabilities) request.additional_consented_products = ['liabilities'];
       }
       const data = await call(() => api.linkTokenCreate(request));
       return { linkToken: data.link_token, expiration: data.expiration };
@@ -102,6 +103,21 @@ export function createPlaidClient({ enabled = true, clientId, secret, env, redir
     async exchangePublicToken(publicToken) {
       const data = await call(() => api.itemPublicTokenExchange({ public_token: publicToken }));
       return { accessToken: data.access_token, itemId: data.item_id };
+    },
+
+    async createSandboxPublicToken(institutionId, products = ['transactions']) {
+      const data = await call(() =>
+        api.sandboxPublicTokenCreate({
+          institution_id: institutionId,
+          initial_products: products,
+        })
+      );
+      return { publicToken: data.public_token };
+    },
+
+    async removeItem(accessToken) {
+      await call(() => api.itemRemove({ access_token: accessToken }));
+      return { removed: true };
     },
 
     async getInstitution(accessToken) {
@@ -172,6 +188,8 @@ export function createDisabledPlaidClient(env = 'production') {
     enabled: false,
     createLinkToken: off,
     exchangePublicToken: off,
+    createSandboxPublicToken: off,
+    removeItem: off,
     getInstitution: off,
     getAccounts: off,
     getLiabilities: off,
