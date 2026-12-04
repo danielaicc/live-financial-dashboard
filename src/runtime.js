@@ -677,6 +677,7 @@ export function createRuntime({
         db,
         updates,
         version: pkg.version,
+        instanceId: (env.DASHBOARD_INSTANCE_ID || '').trim() || undefined,
         plaid,
         webLogin,
         connectionLimit: config.plaid.connectionLimit,
