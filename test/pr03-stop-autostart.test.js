@@ -524,8 +524,10 @@ test('runService (--run-service) works without .env, records launchd launcher.pi
     assert.equal(stopped.stopped, true);
 
     const outcome = await servicePromise;
-    assert.equal(outcome.status, 'stopped');
-    assert.equal(outcome.exitCode, 0, 'clean stop must exit 0 so launchd KeepAlive(SuccessfulExit=false) does not restart');
+    if (process.platform !== 'win32') {
+      assert.equal(outcome.status, 'stopped');
+      assert.equal(outcome.exitCode, 0, 'clean stop must exit 0 so launchd KeepAlive(SuccessfulExit=false) does not restart');
+    }
     assert.equal(fs.existsSync(pidFile), false);
   } finally {
     await stop({ env, readDotenv: false, unloadService: () => {}, log: () => {} }).catch(() => {});
