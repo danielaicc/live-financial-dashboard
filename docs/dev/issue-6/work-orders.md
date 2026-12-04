@@ -431,9 +431,15 @@ be split into two pull requests if each half passes on its own.
     hanging the run; `stop()` that does not wait for a running reload
     fails a test.
 
+- **After the round-2 review:** the behaviours that work but that no test
+  holds yet are listed in issue #57. They go into one test-only pull
+  request right after PR-06 merges. PR-07 may start meanwhile and does not
+  merge before it.
+
 ## PR-07 · Plaid setup wizard on screen, and the Plaid guide
 
-- **Gate:** Architect · **Size:** L · **Depends on:** PR-06
+- **Gate:** Architect · **Size:** L · **Depends on:** PR-06, and the
+  test-only follow-up to it (issue #57) before it merges
 - **Spec:** [plaid-wizard.md](plaid-wizard.md) (The steps the user sees,
   The paid plan path, Documentation)
 - **Change:** the seven steps on Banks & sync; practice-mode banner; usage
@@ -591,6 +597,8 @@ be split into two pull requests if each half passes on its own.
   secrets, a made-up access token, account names, a merchant and an amount
   planted in the database; the bundle is plain text a person can read
   before sending.
+- **Merged.** Small follow-ups from its review (tests, one missing code,
+  two page messages) are in issue #54, to do after PR-06.
 
 ## PR-12 · Download a backup, and restore one without losing banks
 
