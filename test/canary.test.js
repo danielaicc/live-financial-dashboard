@@ -118,7 +118,16 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       };
     });
 
-    const adapter = createSucceedingPlaidAdapter();
+    let failExchange500 = false;
+    const baseAdapter = createSucceedingPlaidAdapter();
+    const adapter = async (reqConfig) => {
+      if (failExchange500 && String(reqConfig.url || '').includes('/item/public_token/exchange')) {
+        const err = new Error('Simulated temporary exchange outage');
+        err.response = { status: 500, data: { error_type: 'API_ERROR', error_code: 'INTERNAL_SERVER_ERROR', error_message: 'temporary outage' } };
+        throw err;
+      }
+      return baseAdapter(reqConfig);
+    };
     const runtime = createRuntime({
       env: {
         PORT: '0',
@@ -435,6 +444,55 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         .get(CANARIES.itemId);
       assert.equal(savedConn?.access_token, CANARIES.exchangedAccessToken);
       assert.equal(savedConn?.provider_item_id, CANARIES.itemId);
+
+      // PR-08: also sweep status, check, complete, and cancel on a `new` session
+      // that actively holds a `public_token` (pending, saving: true) so leaking
+      // public_token from describeRow turns the canary red on all four routes.
+      failExchange500 = true;
+      const savingSessionId = 'canary-saving-new-session';
+      runtime.current.db
+        .prepare(
+          `INSERT INTO link_sessions
+             (id, environment, kind, attempt_id, link_token, hosted_url, public_token, status, created_at, expires_at)
+           VALUES (?, 'production', 'new', 'att-canary-saving', ?, ?, ?, 'pending', '2026-12-04T12:00:00Z', '2099-01-01T00:00:00Z')`
+        )
+        .run(savingSessionId, CANARIES.linkToken, CANARIES.hostedLinkUrl, CANARIES.publicToken);
+
+      // Re-sign-in because runFullCanarySweep exercises POST /logout.
+      const freshLogin = await fetch(`${base}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: CANARIES.appPassword }),
+      });
+      assert.equal(freshLogin.status, 200);
+      const freshCookie = freshLogin.headers.get('set-cookie').split(';')[0];
+
+      const savingChecks = [
+        { method: 'GET', path: `/api/link/sessions/${savingSessionId}` },
+        { method: 'POST', path: `/api/link/sessions/${savingSessionId}/check`, body: {} },
+        { method: 'POST', path: `/api/link/sessions/${savingSessionId}/complete`, body: { publicToken: CANARIES.publicToken, attemptId: 'att-canary-saving' } },
+        { method: 'POST', path: `/api/link/sessions/${savingSessionId}/cancel`, body: {} },
+      ];
+      for (const reqSpec of savingChecks) {
+        const res = await fetch(`${base}${reqSpec.path}`, {
+          method: reqSpec.method,
+          headers: {
+            cookie: freshCookie,
+            ...(reqSpec.body ? { 'content-type': 'application/json' } : {}),
+          },
+          body: reqSpec.body ? JSON.stringify(reqSpec.body) : undefined,
+        });
+        const text = await res.text();
+        assert.equal(res.status, 200, `${reqSpec.method} ${reqSpec.path} should return 200`);
+        assertNoCanaries(text, `${reqSpec.method} ${reqSpec.path} body`, markers);
+        assertNoCanaries(JSON.stringify(Object.fromEntries(res.headers.entries())), `${reqSpec.method} ${reqSpec.path} headers`, markers);
+        const parsed = JSON.parse(text);
+        assert.equal(parsed.saving, true, `${reqSpec.method} ${reqSpec.path} must see saving: true while public_token is present`);
+      }
+      const stillHolding = runtime.current.db
+        .prepare('SELECT public_token FROM link_sessions WHERE id = ?')
+        .get(savingSessionId);
+      assert.equal(stillHolding?.public_token, CANARIES.publicToken, 'public_token must still be on the row throughout the four-route sweep');
     } finally {
       await runtime.stop();
     }

@@ -16,6 +16,7 @@ import {
   REUSE_MIN_REMAINING_MS,
   SESSION_LIFETIME_SECONDS,
   SLOW_POLL_INTERVAL_MS,
+  checkReloadAllowedForLinkSessions,
   countPendingNewProductionSessions,
   createLinkSessionRoutes,
   createLinkSessionsService,
@@ -1081,7 +1082,11 @@ test('PR-08 (D5 + runtime): LINK_IN_PROGRESS matrix, reload waits for exchange &
     warn: () => {},
     error: () => {},
   });
+  let releaseInFlightExchange = null;
   t.after(async () => {
+    fakeAcct.state.onExchangePublicToken = null;
+    releaseInFlightExchange?.();
+    releaseInFlightExchange = null;
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -1161,7 +1166,6 @@ test('PR-08 (D5 + runtime): LINK_IN_PROGRESS matrix, reload waits for exchange &
   const rotatedSecret = 'fake-production-secret-rotated-3333';
   const oldGen = runtime.current;
   const oldLinkSessions = oldGen.linkSessions;
-  let releaseInFlightExchange;
   let exchangeEnteredResolve;
   const exchangeEntered = new Promise((r) => {
     exchangeEnteredResolve = r;
@@ -1274,3 +1278,539 @@ test('PR-08 (D5 + runtime): LINK_IN_PROGRESS matrix, reload waits for exchange &
     label: 'logs',
   });
 });
+
+// --- 13. D5 / I15: in-flight createLinkToken cannot slip a real-bank session past reload's check ---
+
+test('PR-08 (D5 / I15): an in-flight createLinkToken held alongside a sync cannot slip a real-bank session past a mode switch leaving real mode', { timeout: 15_000 }, async (t) => {
+  const dir = mkTmpDir('pfd-pr08-create-race-');
+  const clock = makeClock(BASE_TIME);
+  const fakeAcct = createFakePlaidAccount({
+    clientId: 'client-create-race-1111',
+    sandboxSecret: CANARIES.plaidSandboxSecret,
+    productionSecret: CANARIES.plaidProductionSecret,
+  });
+
+  let holdSync = false;
+  let syncEnteredResolve = null;
+  const syncEntered = new Promise((r) => {
+    syncEnteredResolve = r;
+  });
+  let releaseSync = null;
+
+  let holdCreate = false;
+  let createEnteredResolve = null;
+  const createEntered = new Promise((r) => {
+    createEnteredResolve = r;
+  });
+  let releaseCreate = null;
+
+  const wrappedFactory = (cfg) => {
+    const inner = fakeAcct.factory(cfg);
+    const origSync = inner.syncTransactions.bind(inner);
+    const origCreate = inner.createLinkToken.bind(inner);
+    inner.syncTransactions = async (...args) => {
+      if (holdSync) {
+        holdSync = false;
+        syncEnteredResolve?.();
+        await new Promise((r) => {
+          releaseSync = r;
+        });
+      }
+      return origSync(...args);
+    };
+    inner.createLinkToken = async (...args) => {
+      if (holdCreate) {
+        holdCreate = false;
+        createEnteredResolve?.();
+        await new Promise((r) => {
+          releaseCreate = r;
+        });
+      }
+      return origCreate(...args);
+    };
+    return inner;
+  };
+
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    plaidFactory: wrappedFactory,
+    now: clock.now,
+    autoPollLinkSessions: false,
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+
+  t.after(async () => {
+    holdSync = false;
+    holdCreate = false;
+    releaseCreate?.();
+    releaseSync?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  runtime.store.update((s) => {
+    s.mode = 'real';
+    s.plaid.clientId = fakeAcct.account.clientId;
+    s.plaid.secrets.sandbox = fakeAcct.account.sandboxSecret;
+    s.plaid.secrets.production = fakeAcct.account.productionSecret;
+    s.plaid.verifiedAt.sandbox = clock.iso();
+    s.plaid.verifiedAt.production = clock.iso();
+    s.plaid.plan = 'trial';
+    s.plaid.liveSince = clock.iso();
+  });
+
+  const addrs = await runtime.start();
+  const base = `http://127.0.0.1:${addrs.main.port}`;
+
+  // Seed one active production connection so POST /api/sync enters syncTransactions.
+  runtime.current.db
+    .prepare(
+      `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status)
+       VALUES ('plaid', 'production', 'item-sync-hold', 'tok-sync-hold', 'Hold Bank', 'active')`
+    )
+    .run();
+
+  const postJson = async (p, body) => {
+    const r = await fetch(`${base}${p}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+
+  // 1. Start a sync and hold it inside Plaid.
+  holdSync = true;
+  const syncPromise = postJson('/api/sync', {});
+  await syncEntered;
+
+  // 2. Start POST /api/link/sessions and hold it inside Plaid's createLinkToken.
+  holdCreate = true;
+  const createPromise = postJson('/api/link/sessions', { acknowledgedSlot: true });
+  await createEntered;
+
+  // 3. Request leaving real mode while BOTH sync and createLinkToken are in flight.
+  const modeSwitchPromise = postJson('/api/setup/plaid/mode', { mode: 'sandbox' });
+  await new Promise((r) => setTimeout(r, 40));
+
+  // 4. Release createLinkToken first, then release the sync.
+  releaseCreate();
+  const createRes = await createPromise;
+  assert.equal(createRes.status, 200);
+  assert.ok(createRes.body.sessionId);
+
+  releaseSync();
+  const [syncRes, modeRes] = await Promise.all([syncPromise, modeSwitchPromise]);
+  assert.equal(syncRes.status, 200);
+  assert.equal(modeRes.status, 409, 'mode switch leaving real mode must be refused after in-flight create completes');
+  assert.equal(modeRes.body.code, 'LINK_IN_PROGRESS');
+  assert.equal(runtime.current.config.mode, 'real', 'app must remain in real mode rather than stranding a pending session');
+  assert.equal(countPendingNewProductionSessions(runtime.current.db), 1);
+});
+
+// --- 14. D5: background exchange promises never reject unhandled and log only error types ---
+
+test('PR-08 (D5): background exchange promises never produce unhandled rejections on stop or closed DB, and log only error type', { timeout: 15_000 }, async (t) => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  // Part A: runtime.stop() while an exchange is in flight.
+  const dir = mkTmpDir('pfd-pr08-stop-exch-');
+  const clock = makeClock(BASE_TIME);
+  const fakeAcct = createFakePlaidAccount({
+    clientId: 'client-stop-exch-1111',
+    sandboxSecret: CANARIES.plaidSandboxSecret,
+    productionSecret: CANARIES.plaidProductionSecret,
+  });
+  let releaseExch = null;
+  let exchEnteredResolve = null;
+  const exchEntered = new Promise((r) => {
+    exchEnteredResolve = r;
+  });
+  const loggedLines = [];
+
+  fakeAcct.state.onExchangePublicToken = async () => {
+    exchEnteredResolve?.();
+    await new Promise((r) => {
+      releaseExch = r;
+    });
+  };
+
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    plaidFactory: fakeAcct.factory,
+    now: clock.now,
+    autoPollLinkSessions: false,
+    log: () => {},
+    warn: () => {},
+    error: (...args) => loggedLines.push(args.join(' ')),
+  });
+  t.after(async () => {
+    fakeAcct.state.onExchangePublicToken = null;
+    releaseExch?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  runtime.store.update((s) => {
+    s.mode = 'real';
+    s.plaid.clientId = fakeAcct.account.clientId;
+    s.plaid.secrets.sandbox = fakeAcct.account.sandboxSecret;
+    s.plaid.secrets.production = fakeAcct.account.productionSecret;
+    s.plaid.verifiedAt.sandbox = clock.iso();
+    s.plaid.verifiedAt.production = clock.iso();
+    s.plaid.plan = 'trial';
+    s.plaid.liveSince = clock.iso();
+  });
+
+  await runtime.start();
+  const created = await runtime.current.linkSessions.createSession({ acknowledgedSlot: true });
+  assert.equal(created.statusCode, 200);
+  fakeAcct.hosted.addResult(created.body.linkToken, {
+    attemptId: 'att-stop-1',
+    publicToken: 'pt-stop-1',
+    finishedAt: clock.iso(),
+  });
+
+  const tickP = runtime.current.linkSessions.tick({ force: true });
+  await exchEntered;
+  const stopP = runtime.stop();
+  await new Promise((r) => setTimeout(r, 30));
+  releaseExch();
+  await Promise.all([tickP, stopP]);
+
+  // Part B: direct closed-DB throw inside runExchangeForRow (never rejects unhandled; logs ONLY error type, not message!).
+  const dbB = openDatabase(':memory:');
+  const secretErrMsg = 'CANARY_DB_CLOSED_SECRET_DETAIL_99999';
+  let releaseB = null;
+  let enteredBResolve = null;
+  const enteredB = new Promise((r) => {
+    enteredBResolve = r;
+  });
+  const plaidB = {
+    env: 'production',
+    enabled: true,
+    async exchangePublicToken() {
+      enteredBResolve?.();
+      await new Promise((r) => {
+        releaseB = r;
+      });
+      return { itemId: 'item-closed-db', accessToken: 'tok-closed-db' };
+    },
+    async getLinkSession() {
+      return { results: [], updates: [] };
+    },
+  };
+  const serviceErrors = [];
+  const svcB = createLinkSessionsService({
+    db: dbB,
+    plaid: plaidB,
+    environment: 'production',
+    now: clock.now,
+    autoPoll: false,
+    error: (...args) => serviceErrors.push(args.join(' ')),
+  });
+  t.after(() => {
+    releaseB?.();
+    svcB.retire();
+    try {
+      dbB.close();
+    } catch {
+      // Already closed.
+    }
+  });
+
+  dbB
+    .prepare(
+      `INSERT INTO link_sessions
+         (id, environment, kind, attempt_id, public_token, status, created_at, expires_at)
+       VALUES ('sess-closed-db', 'production', 'new', 'att-closed', 'pt-closed', 'pending', ?, ?)`
+    )
+    .run(clock.iso(), new Date(clock.now() + 30 * MIN).toISOString());
+
+  const retryP = svcB.tick({ force: true });
+  await enteredB;
+  // Close DB while exchange is in flight WITHOUT retiring, so saveTransaction throws a TypeError with a message.
+  dbB.close();
+  // Also make db.transaction throw a custom message on another check if needed; native SQLite throws TypeError("The database connection is not open").
+  releaseB();
+  await retryP.catch(() => {});
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(unhandled.length, 0, `expected 0 unhandled rejections, got: ${unhandled.map(String).join('; ')}`);
+  assert.ok(serviceErrors.some((line) => line.includes('TypeError')), `expected error type logged, got: ${serviceErrors.join(' | ')}`);
+  for (const line of serviceErrors) {
+    assert.doesNotMatch(line, /not open/i, 'error log must only log the error type, never the error message');
+    assert.doesNotMatch(line, new RegExp(secretErrMsg));
+  }
+});
+
+// --- 15. Runtime onEnterMode() on start() AND on mode switch back to real, plus plaid_client & H6 update guard ---
+
+test('PR-08 (I8 + H6 runtime): start() and mode switch invoke onEnterMode() to save pending results with plaid_client fingerprint, and update rows are never exchanged', { timeout: 15_000 }, async (t) => {
+  const dir = mkTmpDir('pfd-pr08-onenter-');
+  const clock = makeClock(BASE_TIME);
+  const fakeAcct = createFakePlaidAccount({
+    clientId: 'client-onenter-5555',
+    sandboxSecret: CANARIES.plaidSandboxSecret,
+    productionSecret: CANARIES.plaidProductionSecret,
+  });
+
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    plaidFactory: fakeAcct.factory,
+    now: clock.now,
+    autoPollLinkSessions: false,
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  runtime.store.update((s) => {
+    s.mode = 'real';
+    s.plaid.clientId = fakeAcct.account.clientId;
+    s.plaid.secrets.sandbox = fakeAcct.account.sandboxSecret;
+    s.plaid.secrets.production = fakeAcct.account.productionSecret;
+    s.plaid.verifiedAt.sandbox = clock.iso();
+    s.plaid.verifiedAt.production = clock.iso();
+    s.plaid.plan = 'trial';
+    s.plaid.liveSince = clock.iso();
+  });
+
+  // Seed finance-production.db BEFORE runtime.start():
+  // 1) a pending `new` session holding a public_token (must be saved by start()'s onEnterMode)
+  // 2) a made-up `update` session holding a public_token (must NEVER be exchanged per H6)
+  const prodDbPath = path.join(dir, 'finance-production.db');
+  const seedDb = openDatabase(prodDbPath);
+  const expIso = new Date(clock.now() + 30 * MIN).toISOString();
+  seedDb
+    .prepare(
+      `INSERT INTO link_sessions
+         (id, environment, kind, attempt_id, public_token, status, created_at, expires_at)
+       VALUES ('sess-on-start', 'production', 'new', 'att-on-start', 'pt-on-start', 'pending', ?, ?)`
+    )
+    .run(clock.iso(), expIso);
+  seedDb
+    .prepare(
+      `INSERT INTO link_sessions
+         (id, environment, kind, attempt_id, public_token, status, created_at, expires_at)
+       VALUES ('sess-update-no-exch', 'production', 'update', 'att-upd', 'pt-update-never-exchange', 'pending', ?, ?)`
+    )
+    .run(clock.iso(), expIso);
+  seedDb.close();
+
+  const addrs = await runtime.start();
+  const base = `http://127.0.0.1:${addrs.main.port}`;
+
+  // 1. Verify runtime.start() ran initialGen.linkSessions.onEnterMode() and saved the bank with plaid_client!
+  const startRow = runtime.current.db.prepare('SELECT * FROM link_sessions WHERE id = ?').get('sess-on-start');
+  assert.equal(startRow.status, 'linked', 'runtime.start() must run onEnterMode() and save pending public_token');
+  assert.ok(startRow.result_connection_id);
+  const startConn = runtime.current.db
+    .prepare('SELECT id, plaid_client FROM connections WHERE id = ?')
+    .get(startRow.result_connection_id);
+  assert.match(String(startConn?.plaid_client || ''), /^[0-9a-f]{12}$/, 'connection saved via session must record plaid_client fingerprint');
+
+  // Verify H6: update session with a public_token was NEVER exchanged!
+  const exchangedTokens = fakeAcct.state.calls
+    .filter(([fn]) => fn === 'exchangePublicToken')
+    .map(([, args]) => args.publicToken);
+  assert.ok(exchangedTokens.includes('pt-on-start'));
+  assert.ok(!exchangedTokens.includes('pt-update-never-exchange'), 'update sessions must never be exchanged (H6)');
+
+  // 2. Switch to sandbox, seed a second pending `new` session in finance-production.db, then switch back to real!
+  const toSandbox = await fetch(`${base}/api/setup/plaid/mode`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'sandbox' }),
+  });
+  assert.equal(toSandbox.status, 200);
+
+  const seedDb2 = openDatabase(prodDbPath);
+  seedDb2
+    .prepare(
+      `INSERT INTO link_sessions
+         (id, environment, kind, attempt_id, public_token, status, created_at, expires_at)
+       VALUES ('sess-on-reenter', 'production', 'new', 'att-on-reenter', 'pt-on-reenter', 'pending', ?, ?)`
+    )
+    .run(clock.iso(), expIso);
+  seedDb2.close();
+
+  const backToReal = await fetch(`${base}/api/setup/plaid/mode`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'real' }),
+  });
+  assert.equal(backToReal.status, 200);
+
+  const reenterRow = runtime.current.db.prepare('SELECT * FROM link_sessions WHERE id = ?').get('sess-on-reenter');
+  assert.equal(reenterRow.status, 'linked', 'switching mode back to real must run nextGen.linkSessions.onEnterMode()');
+  assert.ok(reenterRow.result_connection_id);
+  const reenterConn = runtime.current.db
+    .prepare('SELECT id, plaid_client FROM connections WHERE id = ?')
+    .get(reenterRow.result_connection_id);
+  assert.equal(reenterConn?.plaid_client, startConn.plaid_client);
+});
+
+// --- 16. Boundary precision: 1-min expiry grace, 30-min retry halves, pre-guard 401/415 no-store, client_id check ---
+
+test('PR-08 (boundaries & headers): 1-min expiry grace, both halves of 30-min retry window, pre-guard 401/415 no-store, and checkReloadAllowed client_id refusal', { timeout: 15_000 }, async (t) => {
+  // 1. 1-minute expiry grace (expires_at + 30s stays pending; expires_at + 61s becomes expired).
+  const hGrace = createHarness();
+  t.after(() => {
+    hGrace.service.retire();
+    hGrace.db.close();
+  });
+  const sGrace = await hGrace.service.createSession({ acknowledgedSlot: true });
+  assert.equal(sGrace.statusCode, 200);
+  hGrace.clock.advance(SESSION_LIFETIME_SECONDS * 1000 + 30_000);
+  await hGrace.service.tick({ force: true });
+  assert.equal(
+    hGrace.service.getSessionStatus(sGrace.body.sessionId).status,
+    'pending',
+    'session must stay pending during the 1-minute grace window after expires_at'
+  );
+  hGrace.clock.advance(31_000);
+  await hGrace.service.tick({ force: true });
+  assert.equal(
+    hGrace.service.getSessionStatus(sGrace.body.sessionId).status,
+    'expired',
+    'session must expire once expires_at + EXPIRY_GRACE_MS has elapsed'
+  );
+
+  // 2. Both halves of the 30-minute retry window independently.
+  const retryAcct = createFakePlaidAccount({
+    clientId: 'client-retry-win-1111',
+    sandboxSecret: 'sb-retry-1111',
+    productionSecret: 'pr-retry-1111',
+  });
+  const hRetry = createHarness({
+    plaid: retryAcct.factory({ env: 'production', clientId: 'client-retry-win-1111', secret: 'pr-retry-1111' }),
+  });
+  t.after(() => {
+    hRetry.service.retire();
+    hRetry.db.close();
+  });
+  const sEarly = await hRetry.service.createSession({ acknowledgedSlot: true });
+  retryAcct.hosted.addResult(sEarly.body.linkToken, {
+    attemptId: 'att-retry-early',
+    publicToken: 'pt-retry-early',
+    finishedAt: hRetry.clock.iso(),
+  });
+  retryAcct.state.onExchangePublicToken = async () => {
+    throw new PlaidApiError('INTERNAL_SERVER_ERROR', 'temporary outage', 'API_ERROR', 'req-500-early');
+  };
+  // Advance to expires_at + 10 min (inside 30-min retry window) -> stays pending with saving: true!
+  hRetry.clock.advance(SESSION_LIFETIME_SECONDS * 1000 + 10 * MIN);
+  await hRetry.service.tick({ force: true });
+  const earlyMid = hRetry.service.getSessionStatus(sEarly.body.sessionId);
+  assert.equal(earlyMid.status, 'pending');
+  assert.equal(earlyMid.saving, true);
+
+  // Now clear outage (still inside 30-min window) -> retries and links!
+  retryAcct.state.onExchangePublicToken = null;
+  await hRetry.service.tick({ force: true });
+  assert.equal(hRetry.service.getSessionStatus(sEarly.body.sessionId).status, 'linked');
+
+  // Second session: advance past expires_at + 31 min (outside 30-min retry window) -> fails LINK_NOT_SAVED!
+  const sLate = await hRetry.service.createSession({ acknowledgedSlot: true });
+  retryAcct.hosted.addResult(sLate.body.linkToken, {
+    attemptId: 'att-retry-late',
+    publicToken: 'pt-retry-late',
+    finishedAt: hRetry.clock.iso(),
+  });
+  retryAcct.state.onExchangePublicToken = async () => {
+    throw new PlaidApiError('INTERNAL_SERVER_ERROR', 'temporary outage', 'API_ERROR', 'req-500-late');
+  };
+  hRetry.clock.advance(SESSION_LIFETIME_SECONDS * 1000 + LATE_SAVE_WINDOW_MS + MIN);
+  await hRetry.service.tick({ force: true });
+  const lateRow = hRetry.db.prepare('SELECT status, error_code, public_token, link_token FROM link_sessions WHERE id = ?').get(sLate.body.sessionId);
+  assert.equal(lateRow.status, 'failed');
+  assert.equal(lateRow.error_code, 'LINK_NOT_SAVED');
+  assert.equal(lateRow.public_token, null);
+  assert.equal(lateRow.link_token, null);
+
+  // 3. Direct unit check of checkReloadAllowedForLinkSessions refusing a different client_id.
+  const dbCheck = openDatabase(':memory:');
+  t.after(() => dbCheck.close());
+  dbCheck
+    .prepare(
+      `INSERT INTO link_sessions (id, environment, kind, status, created_at, expires_at)
+       VALUES ('sess-client-check', 'production', 'new', 'pending', ?, ?)`
+    )
+    .run(new Date(BASE_TIME).toISOString(), new Date(BASE_TIME + 30 * MIN).toISOString());
+  assert.throws(
+    () =>
+      checkReloadAllowedForLinkSessions(
+        dbCheck,
+        { mode: 'real', plaid: { clientId: 'client-aaa', secret: 'sec-1' } },
+        { mode: 'real', plaid: { clientId: 'client-bbb', secret: 'sec-2' } }
+      ),
+    (err) => err.code === 'LINK_IN_PROGRESS'
+  );
+  // Same clientId with rotated secret is allowed.
+  assert.doesNotThrow(() =>
+    checkReloadAllowedForLinkSessions(
+      dbCheck,
+      { mode: 'real', plaid: { clientId: 'client-aaa', secret: 'sec-1' } },
+      { mode: 'real', plaid: { clientId: 'client-aaa', secret: 'sec-2' } }
+    )
+  );
+
+  // 4. Cache-Control: no-store on pre-guard 401 and 415 responses to /api/link/sessions.
+  const dirPub = mkTmpDir('pfd-pr08-nostore-');
+  const rtPub = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      WEB_PUBLIC_PORT: '0',
+      WEB_PUBLIC_URL: 'https://dash.example.com',
+      APP_PASSWORD: 'nostore-test-password-1234',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dirPub,
+    plaidFactory: createFakePlaidAccount().factory,
+    autoPollLinkSessions: false,
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    await rtPub.stop();
+    fs.rmSync(dirPub, { recursive: true, force: true });
+  });
+  const pubAddrs = await rtPub.start();
+  const pubBase = `http://127.0.0.1:${pubAddrs.public.port}`;
+  const mainBase = `http://127.0.0.1:${pubAddrs.main.port}`;
+
+  // Pre-guard 401 (unauthenticated GET on public port)
+  const res401 = await fetch(`${pubBase}/api/link/sessions`);
+  assert.equal(res401.status, 401);
+  assert.equal(res401.headers.get('cache-control'), 'no-store');
+
+  // Pre-guard 415 (wrong Content-Type POST on local port)
+  const res415 = await fetch(`${mainBase}/api/link/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: 'not-json',
+  });
+  assert.equal(res415.status, 415);
+  assert.equal(res415.headers.get('cache-control'), 'no-store');
+});
+

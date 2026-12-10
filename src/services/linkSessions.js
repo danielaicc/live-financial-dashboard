@@ -210,6 +210,7 @@ export function createLinkSessionsService({
 
   const inFlightChecks = new Map(); // sessionId -> Promise
   const inFlightExchanges = new Set(); // Promise
+  const inFlightCreates = new Set(); // Promise
   const lastPolledAtMs = new Map(); // sessionId -> ms
   const lastManualCheckAtMs = new Map(); // sessionId -> ms
   const lastSyncedFinishBySession = new Map(); // sessionId -> finished_at string
@@ -386,7 +387,8 @@ export function createLinkSessionsService({
         .catch((err) => logErr('poll tick failed', err))
         .finally(() => {
           if (!retired && !paused) scheduleNextPoll();
-        });
+        })
+        .catch((err) => logErr('schedule poll failed', err));
     }, delay);
   }
 
@@ -446,156 +448,170 @@ export function createLinkSessionsService({
    */
   function runExchangeForRow(rowId, publicToken) {
     const p = (async () => {
-      const row = db.prepare('SELECT * FROM link_sessions WHERE id = ?').get(rowId);
-      if (!row || row.status !== 'exchanging') return;
-
-      let exchanged;
       try {
-        exchanged = await plaid.exchangePublicToken(publicToken);
-      } catch (err) {
-        const expMs = parseTimeMs(row.expires_at);
-        const pastWindow = Number.isFinite(expMs) && now() >= expMs + LATE_SAVE_WINDOW_MS;
+        if (retired) return;
+        const row = db.prepare('SELECT * FROM link_sessions WHERE id = ?').get(rowId);
+        if (!row || row.status !== 'exchanging') return;
 
-        if (err instanceof PlaidApiError && err.code === 'INVALID_PUBLIC_TOKEN') {
+        let exchanged;
+        try {
+          exchanged = await plaid.exchangePublicToken(publicToken);
+        } catch (err) {
+          if (retired) return;
+          const expMs = parseTimeMs(row.expires_at);
+          const pastWindow = Number.isFinite(expMs) && now() >= expMs + LATE_SAVE_WINDOW_MS;
+
+          if (err instanceof PlaidApiError && err.code === 'INVALID_PUBLIC_TOKEN') {
+            markRowFailedFromExchanging(row, {
+              code: 'LINK_NOT_SAVED',
+              message: explainPlaidError('LINK_NOT_SAVED').action,
+              countAsLost: true,
+            });
+            return;
+          }
+
+          if (isRetryableExchangeError(err)) {
+            if (pastWindow) {
+              markRowFailedFromExchanging(row, {
+                code: 'LINK_NOT_SAVED',
+                message: explainPlaidError('LINK_NOT_SAVED').action,
+                countAsLost: true,
+                clearLinkToken: true,
+              });
+            } else {
+              // Step 4: keep attempt_id and public_token and return to pending.
+              db.prepare(
+                `UPDATE link_sessions
+                    SET status = 'pending'
+                  WHERE id = ? AND status = 'exchanging'`
+              ).run(row.id);
+            }
+            return;
+          }
+
+          // Step 6: terminal exchange error from Plaid.
+          if (err instanceof PlaidApiError && err.code === 'TRIAL_CONNECTION_LIMIT') {
+            try {
+              onTrialLimitReached?.();
+            } catch (e) {
+              logErr('trial limit callback failed', e);
+            }
+          }
+          const errCode = err instanceof PlaidApiError ? err.code : 'PLAID_ERROR';
+          const help = explainPlaidError(errCode, { message: err?.message, type: err?.type });
           markRowFailedFromExchanging(row, {
-            code: 'LINK_NOT_SAVED',
-            message: explainPlaidError('LINK_NOT_SAVED').action,
+            code: errCode,
+            message: help.action,
             countAsLost: true,
           });
           return;
         }
 
-        if (isRetryableExchangeError(err)) {
-          if (pastWindow) {
-            markRowFailedFromExchanging(row, {
-              code: 'LINK_NOT_SAVED',
-              message: explainPlaidError('LINK_NOT_SAVED').action,
-              countAsLost: true,
-              clearLinkToken: true,
-            });
-          } else {
-            // Step 4: keep attempt_id and public_token and return to pending.
-            db.prepare(
+        if (retired) return;
+
+        // Step 3: write the connection row and mark the session `linked` in ONE
+        // database transaction (H2 step 3 & H5).
+        const saveTransaction = db.transaction(() => {
+          const cur = db.prepare('SELECT status FROM link_sessions WHERE id = ?').get(row.id);
+          if (!cur || cur.status !== 'exchanging') return null;
+
+          const existed = Boolean(
+            db.prepare(`SELECT 1 FROM connections WHERE provider = 'plaid' AND provider_item_id = ?`).get(exchanged.itemId)
+          );
+          const connRow = db
+            .prepare(
+              `INSERT INTO connections (provider, environment, provider_item_id, access_token, plaid_client)
+               VALUES ('plaid', ?, ?, ?, ?)
+               ON CONFLICT (provider, provider_item_id) DO UPDATE SET
+                 access_token = excluded.access_token,
+                 status = 'active',
+                 plaid_client = COALESCE(excluded.plaid_client, connections.plaid_client)
+               RETURNING id`
+            )
+            .get(row.environment, exchanged.itemId, exchanged.accessToken, clientFingerprint ?? null);
+
+          const updated = db
+            .prepare(
               `UPDATE link_sessions
-                  SET status = 'pending'
+                  SET status = 'linked',
+                      result_connection_id = ?,
+                      hosted_url = NULL,
+                      public_token = NULL,
+                      error_code = NULL,
+                      error_message = NULL,
+                      finished_at = ?
                 WHERE id = ? AND status = 'exchanging'`
-            ).run(row.id);
+            )
+            .run(connRow.id, new Date(now()).toISOString(), row.id);
+
+          if (updated.changes !== 1) {
+            throw new Error('Link session left exchanging state unexpectedly.');
+          }
+          return { connectionId: connRow.id, isNew: !existed };
+        });
+
+        let saved;
+        try {
+          saved = saveTransaction();
+        } catch (err) {
+          logErr('save transaction failed', err);
+          if (!retired) {
+            try {
+              markRowFailedFromExchanging(row, {
+                code: 'LINK_NOT_SAVED',
+                message: explainPlaidError('LINK_NOT_SAVED').action,
+                countAsLost: true,
+              });
+            } catch (markErr) {
+              logErr('mark failed after save error', markErr);
+            }
           }
           return;
         }
+        if (!saved) return;
 
-        // Step 6: terminal exchange error from Plaid.
-        if (err instanceof PlaidApiError && err.code === 'TRIAL_CONNECTION_LIMIT') {
+        if (row.environment === 'production') {
           try {
-            onTrialLimitReached?.();
-          } catch (e) {
-            logErr('trial limit callback failed', e);
-          }
-        }
-        const errCode = err instanceof PlaidApiError ? err.code : 'PLAID_ERROR';
-        const help = explainPlaidError(errCode, { message: err?.message, type: err?.type });
-        markRowFailedFromExchanging(row, {
-          code: errCode,
-          message: help.action,
-          countAsLost: true,
-        });
-        return;
-      }
-
-      // Step 3: write the connection row and mark the session `linked` in ONE
-      // database transaction (H2 step 3 & H5).
-      const saveTransaction = db.transaction(() => {
-        const cur = db.prepare('SELECT status FROM link_sessions WHERE id = ?').get(row.id);
-        if (!cur || cur.status !== 'exchanging') return null;
-
-        const existed = Boolean(
-          db.prepare(`SELECT 1 FROM connections WHERE provider = 'plaid' AND provider_item_id = ?`).get(exchanged.itemId)
-        );
-        const connRow = db
-          .prepare(
-            `INSERT INTO connections (provider, environment, provider_item_id, access_token, plaid_client)
-             VALUES ('plaid', ?, ?, ?, ?)
-             ON CONFLICT (provider, provider_item_id) DO UPDATE SET
-               access_token = excluded.access_token,
-               status = 'active',
-               plaid_client = COALESCE(excluded.plaid_client, connections.plaid_client)
-             RETURNING id`
-          )
-          .get(row.environment, exchanged.itemId, exchanged.accessToken, clientFingerprint ?? null);
-
-        const updated = db
-          .prepare(
-            `UPDATE link_sessions
-                SET status = 'linked',
-                    result_connection_id = ?,
-                    hosted_url = NULL,
-                    public_token = NULL,
-                    error_code = NULL,
-                    error_message = NULL,
-                    finished_at = ?
-              WHERE id = ? AND status = 'exchanging'`
-          )
-          .run(connRow.id, new Date(now()).toISOString(), row.id);
-
-        if (updated.changes !== 1) {
-          throw new Error('Link session left exchanging state unexpectedly.');
-        }
-        return { connectionId: connRow.id, isNew: !existed };
-      });
-
-      let saved;
-      try {
-        saved = saveTransaction();
-      } catch (err) {
-        logErr('save transaction failed', err);
-        markRowFailedFromExchanging(row, {
-          code: 'LINK_NOT_SAVED',
-          message: explainPlaidError('LINK_NOT_SAVED').action,
-          countAsLost: true,
-        });
-        return;
-      }
-      if (!saved) return;
-
-      if (row.environment === 'production') {
-        try {
-          onProductionConnectionStored?.({ id: saved.connectionId, isNew: saved.isNew });
-        } catch (err) {
-          logErr('production counter callback failed', err);
-        }
-      }
-
-      if (retired) return;
-
-      // Fill institution name and run initial sync. A sync failure never undoes the link (H2 step 3).
-      const postSync = (async () => {
-        try {
-          await fillInstitutionInfo(db, plaid, saved.connectionId, exchanged.accessToken);
-        } catch {
-          // Ignored per H5.
-        }
-        if (retired) return;
-        try {
-          const syncRes = await syncConnection(db, plaid, saved.connectionId, { now: new Date(now()) });
-          lastSyncSummaryBySession.set(row.id, sanitizeSyncResult(syncRes));
-        } catch (err) {
-          logErr('post-link sync failed', err);
-        }
-        if (!retired) {
-          try {
-            afterLink(saved.connectionId);
+            onProductionConnectionStored?.({ id: saved.connectionId, isNew: saved.isNew });
           } catch (err) {
-            logErr('afterLink failed', err);
+            logErr('production counter callback failed', err);
           }
         }
-      })();
-      await trackSync(postSync);
+
+        if (retired) return;
+
+        // Fill institution name and run initial sync. A sync failure never undoes the link (H2 step 3).
+        const postSync = (async () => {
+          try {
+            await fillInstitutionInfo(db, plaid, saved.connectionId, exchanged.accessToken);
+          } catch {
+            // Ignored per H5.
+          }
+          if (retired) return;
+          try {
+            const syncRes = await syncConnection(db, plaid, saved.connectionId, { now: new Date(now()) });
+            lastSyncSummaryBySession.set(row.id, sanitizeSyncResult(syncRes));
+          } catch (err) {
+            logErr('post-link sync failed', err);
+          }
+          if (!retired) {
+            try {
+              afterLink(saved.connectionId);
+            } catch (err) {
+              logErr('afterLink failed', err);
+            }
+          }
+        })();
+        await trackSync(postSync);
+      } catch (err) {
+        logErr('exchange failed', err);
+      }
     })();
 
     inFlightExchanges.add(p);
     p.finally(() => {
       inFlightExchanges.delete(p);
-    });
+    }).catch(() => {});
     return p;
   }
 
@@ -603,7 +619,7 @@ export function createLinkSessionsService({
    * Retries a row that is `pending` and already holds a `public_token` (step 4).
    */
   async function retryPendingExchange(row) {
-    if (retired || !row || row.status !== 'pending' || !row.public_token) return;
+    if (retired || !row || row.kind !== 'new' || row.status !== 'pending' || !row.public_token) return;
     const expMs = parseTimeMs(row.expires_at);
     if (Number.isFinite(expMs) && now() >= expMs + LATE_SAVE_WINDOW_MS) {
       markPendingWithTokenLost(row);
@@ -691,6 +707,7 @@ export function createLinkSessionsService({
       }
 
       // 3. Further result: gets its own row with `origin_id = session.id`.
+      if (paused) return null;
       const childId = generateSessionId();
       db.prepare(
         `INSERT INTO link_sessions
@@ -916,7 +933,13 @@ export function createLinkSessionsService({
       return getSessionRow(sessionId);
     })().finally(() => {
       inFlightChecks.delete(sessionId);
-      if (!retired && !paused) scheduleNextPoll();
+      if (!retired && !paused) {
+        try {
+          scheduleNextPoll();
+        } catch (err) {
+          logErr('schedule poll failed', err);
+        }
+      }
     });
 
     inFlightChecks.set(sessionId, run);
@@ -1133,7 +1156,7 @@ export function createLinkSessionsService({
     return run;
   }
 
-  async function doCreateSession({ connectionId, addProducts, acknowledgedSlot, requestBaseUrl } = {}) {
+  async function doCreateSession(args = {}) {
     if (retired) {
       return { statusCode: 503, body: { error: 'Service is reloading; try again.' } };
     }
@@ -1144,6 +1167,15 @@ export function createLinkSessionsService({
       }
     }
 
+    const work = runCreateSession(args);
+    inFlightCreates.add(work);
+    work.finally(() => {
+      inFlightCreates.delete(work);
+    }).catch(() => {});
+    return work;
+  }
+
+  async function runCreateSession({ connectionId, addProducts, acknowledgedSlot, requestBaseUrl } = {}) {
     const isUpdate = connectionId !== undefined && connectionId !== null && connectionId !== '';
     let conn = null;
     let normalizedProducts = { ok: true, list: [], text: '' };
@@ -1281,7 +1313,7 @@ export function createLinkSessionsService({
     let tokenResult;
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (paused || retired) {
+      if (retired) {
         return { statusCode: 503, body: { error: 'Service is reloading; try again.' } };
       }
       try {
@@ -1362,7 +1394,7 @@ export function createLinkSessionsService({
       expiresAtIso
     );
 
-    scheduleNextPoll();
+    if (!paused && !retired) scheduleNextPoll();
 
     return {
       statusCode: 200,
@@ -1494,14 +1526,34 @@ export function createLinkSessionsService({
     });
   }
 
-  async function waitForInFlightExchange() {
-    while (inFlightExchanges.size > 0) {
-      await Promise.allSettled([...inFlightExchanges]);
+  async function waitForInFlightExchange(maxWaitMs = Infinity) {
+    const deadline = Number.isFinite(maxWaitMs) ? Date.now() + maxWaitMs : Infinity;
+    while (inFlightExchanges.size > 0 || inFlightCreates.size > 0 || inFlightChecks.size > 0) {
+      const pending = Promise.allSettled([
+        ...inFlightExchanges,
+        ...inFlightCreates,
+        ...inFlightChecks.values(),
+      ]);
+      if (!Number.isFinite(deadline)) {
+        await pending;
+      } else {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        let timer;
+        await Promise.race([
+          pending,
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, remaining);
+            timer.unref?.();
+          }),
+        ]);
+        clearTimeout(timer);
+      }
     }
   }
 
   function hasActiveWork() {
-    return inFlightExchanges.size > 0 || inFlightChecks.size > 0;
+    return inFlightExchanges.size > 0 || inFlightCreates.size > 0 || inFlightChecks.size > 0;
   }
 
   function retire() {

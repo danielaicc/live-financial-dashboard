@@ -1626,9 +1626,13 @@ export function createRuntime({
     if (current) {
       const gen = current;
       current = null;
-      gen.linkSessions?.retire?.();
+      gen.linkSessions?.pauseLinkWork?.();
       gen.cancelAllTimers();
-      await gen.waitForActiveSyncs(DEFAULT_STOP_SYNC_WAIT_MS);
+      await Promise.all([
+        gen.linkSessions?.waitForInFlightExchange?.(DEFAULT_STOP_SYNC_WAIT_MS),
+        gen.waitForActiveSyncs(DEFAULT_STOP_SYNC_WAIT_MS),
+      ]);
+      gen.linkSessions?.retire?.();
       gen.closeDbNow();
     }
     for (const old of [...retiredGenerations]) {
