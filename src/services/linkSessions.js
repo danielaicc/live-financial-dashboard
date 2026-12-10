@@ -502,7 +502,7 @@ export function createLinkSessionsService({
           markRowFailedFromExchanging(row, {
             code: errCode,
             message: help.action,
-            countAsLost: true,
+            countAsLost: errCode !== 'TRIAL_CONNECTION_LIMIT',
           });
           return;
         }

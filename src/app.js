@@ -1,14 +1,9 @@
 import path from 'node:path';
 import express from 'express';
 import { ROOT_DIR } from './config.js';
-import {
-  addPlaidConnection,
-  getConnection,
-  listConnections,
-  productionConnectionsUsed,
-} from './services/connections.js';
+import { productionConnectionsUsed } from './services/connections.js';
 import { cashSummary, listAccounts, listTransactions } from './services/queries.js';
-import { syncAll, syncConnection } from './services/sync.js';
+import { syncAll } from './services/sync.js';
 import {
   ManualEntryError,
   addManualEntry,
@@ -21,7 +16,7 @@ import {
   updateManualEntry,
 } from './services/manualEntries.js';
 import { PlaidApiError } from './plaid/client.js';
-import { explainPlaidError, parseInvalidProducts } from './plaid/errors.js';
+import { explainPlaidError } from './plaid/errors.js';
 import {
   SettingsError,
   deleteGroup,
@@ -104,10 +99,9 @@ function isAllowedOrigin(originHeader, hostHeader, publicHostnames) {
 
 /**
  * Builds the web app. `plaid` is the client from plaid/client.js (or a fake
- * in tests). `afterLink` lets the server schedule a follow-up sync.
- * `connectionLimit` is how many real Plaid bank logins your plan allows for
- * life (10 on the free Trial plan); 0 means no limit. `updates` is the
- * checker from updates.js; without it the app never looks for new versions.
+ * in tests). `connectionLimit` is how many real Plaid bank logins your plan
+ * allows for life (10 on the free Trial plan); 0 means no limit. `updates` is
+ * the checker from updates.js; without it the app never looks for new versions.
  * `routes` is an optional list of route-group registrars handed in by the
  * runtime (architecture D12), and `capabilities` declares which optional
  * groups are active.
@@ -116,15 +110,12 @@ export function createApp({
   db,
   plaid,
   allowedHosts = [],
-  afterLink = () => {},
   webLogin,
   connectionLimit = 0,
   mode,
+  linkMode = 'auto',
   clientFingerprint = null,
   getProductionConnectionsUsed,
-  onProductionConnectionStored,
-  onTrialLimitReached,
-  onLiabilitiesProductStatus,
   updates,
   version,
   instanceId,
@@ -246,101 +237,13 @@ export function createApp({
       environment: env,
       mode: appMode,
       plaidEnabled,
+      linkMode: linkMode || 'auto',
       connections: listConnectionsWithLiabilities(db, env),
       productionConnectionsUsed: getUsedConnections(),
       connectionLimit,
       syncing: Boolean(syncInFlight),
       capabilities: capFlags,
     });
-  });
-
-  // Step 1 of linking: get a Link token. With connectionId, opens Link in
-  // update mode to fix a connection that needs a fresh bank login.
-  app.post('/api/link/token', async (req, res, next) => {
-    try {
-      const { connectionId, addProducts } = req.body ?? {};
-      let accessToken;
-      if (connectionId != null) {
-        const conn = getConnection(db, Number(connectionId));
-        if (!conn || conn.environment !== env) return res.status(404).json({ error: 'Connection not found.' });
-        accessToken = conn.access_token;
-      } else if (env === 'production' && connectionLimit > 0 && getUsedConnections() >= connectionLimit) {
-        return res.status(409).json({
-          error: `All ${connectionLimit} Plaid connections on your plan are used. See docs/PLAID.md for options.`,
-          code: 'TRIAL_CONNECTION_LIMIT',
-          help: explainPlaidError('TRIAL_CONNECTION_LIMIT'),
-        });
-      }
-      // Only "liabilities" (card APRs and statements) may be added this way.
-      const extra = accessToken && Array.isArray(addProducts) ? addProducts.filter((p) => p === 'liabilities') : [];
-      if (accessToken) {
-        return res.json(await plaid.createLinkToken({ accessToken, ...(extra.length ? { addProducts: extra } : {}) }));
-      }
-
-      // New connection: ask for Liabilities first; if Plaid refuses only
-      // Liabilities, retry once without it and record the status so turning
-      // Liabilities on later heals by itself (plaid-wizard.md).
-      try {
-        const token = await plaid.createLinkToken({});
-        onLiabilitiesProductStatus?.(env, 'ok');
-        return res.json(token);
-      } catch (err) {
-        if (err instanceof PlaidApiError && err.code === 'INVALID_PRODUCT') {
-          const missing = parseInvalidProducts(err.message);
-          if (missing.length === 1 && missing[0] === 'liabilities') {
-            const token = await plaid.createLinkToken({ includeLiabilities: false });
-            onLiabilitiesProductStatus?.(env, 'missing');
-            return res.json(token);
-          }
-        }
-        if (err instanceof PlaidApiError && err.code === 'TRIAL_CONNECTION_LIMIT') {
-          onTrialLimitReached?.();
-        }
-        throw err;
-      }
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Step 2 of linking: Link succeeded in the browser; save the connection and sync it.
-  app.post('/api/link/exchange', async (req, res, next) => {
-    try {
-      const { publicToken } = req.body ?? {};
-      if (typeof publicToken !== 'string' || !publicToken) {
-        return res.status(400).json({ error: 'publicToken is required.' });
-      }
-      let connectionId;
-      try {
-        connectionId = await addPlaidConnection(db, plaid, publicToken, {
-          plaidClient: clientFingerprint,
-          onStored: ({ isNew }) => {
-            if (env === 'production') onProductionConnectionStored?.({ isNew });
-          },
-        });
-      } catch (err) {
-        if (err instanceof PlaidApiError && err.code === 'TRIAL_CONNECTION_LIMIT') {
-          onTrialLimitReached?.();
-        }
-        throw err;
-      }
-      const result = await syncConnection(db, plaid, connectionId);
-      afterLink(connectionId);
-      res.json({ connectionId, sync: result });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // After an update-mode Link finishes, the connection works again: re-sync it.
-  app.post('/api/link/repaired', async (req, res, next) => {
-    try {
-      const conn = getConnection(db, Number(req.body?.connectionId));
-      if (!conn || conn.environment !== env) return res.status(404).json({ error: 'Connection not found.' });
-      res.json({ sync: await syncConnection(db, plaid, conn.id, { forceLiabilities: true }) });
-    } catch (err) {
-      next(err);
-    }
   });
 
   // Which version is installed, and whether a newer release is out.

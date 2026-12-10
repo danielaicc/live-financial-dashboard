@@ -32,15 +32,22 @@ test('addPlaidConnection stores the connection before fetching the bank name, an
   assert.equal(saved.institution_name, null);
 });
 
-test('exchange route stores and syncs a connection when getInstitution fails, and the next sync fills in the bank name', async () => {
+test('link session complete route stores and syncs a connection when getInstitution fails, and the next sync fills in the bank name', async () => {
+  const { createLinkSessionRoutes, createLinkSessionsService } = await import('../src/services/linkSessions.js');
   const db = openDatabase(':memory:');
   const plaid = createFakePlaid({ env: 'sandbox' });
   plaid.pages.set(null, { added: [txn('t-h5')], nextCursor: 'c1', hasMore: false });
-  // Fail both the lookup during addPlaidConnection and the lookup during the initial sync
+  // Fail both the lookup during fillInstitutionInfo and the lookup during the initial sync
   // so the connection starts with no bank name, then succeeds on the following sync.
   plaid.errors.getInstitution = [plaidError('PLAID_UNREACHABLE'), plaidError('PLAID_UNREACHABLE')];
 
-  const app = createApp({ db, plaid });
+  const linkSessions = createLinkSessionsService({ db, plaid, environment: 'sandbox', autoPoll: false, error: () => {} });
+  const app = createApp({
+    db,
+    plaid,
+    routes: [createLinkSessionRoutes({ linkSessions })],
+    capabilities: { linkSessions: true },
+  });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -53,7 +60,14 @@ test('exchange route stores and syncs a connection when getInstitution fails, an
     });
 
   try {
-    const exRes = await post('/api/link/exchange', { publicToken: 'public-h5-route' });
+    const sessRes = await post('/api/link/sessions', {});
+    assert.equal(sessRes.status, 200);
+    const { sessionId } = await sessRes.json();
+
+    const exRes = await post(`/api/link/sessions/${sessionId}/complete`, {
+      publicToken: 'public-h5-route',
+      attemptId: 'att-h5-route',
+    });
     assert.equal(exRes.status, 200);
     const ex = await exRes.json();
     assert.ok(ex.connectionId);
@@ -79,6 +93,7 @@ test('exchange route stores and syncs a connection when getInstitution fails, an
     const callsAfter = plaid.calls.filter((c) => c[0] === 'getInstitution').length;
     assert.equal(callsAfter, callsBefore);
   } finally {
+    linkSessions.retire();
     server.close();
   }
 });

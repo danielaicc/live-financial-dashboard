@@ -10,9 +10,10 @@ import { adaptDatabase } from './sqlite-adapter.js';
 const base = new URL('.', document.currentScript.src);
 const realFetch = window.fetch.bind(window);
 
+const DEMO_LINK_MESSAGE = "Linking a real bank is turned off in this demo. In your own copy, this opens your bank's sign-in.";
 // A pretend bank link: "Sync now" finds nothing new, and linking is turned off.
 const noLinking = async () => {
-  throw new PlaidApiError('DEMO', 'Linking a real bank is turned off in this demo. In your own copy, this opens your bank\'s sign-in.');
+  throw new PlaidApiError('DEMO', DEMO_LINK_MESSAGE);
 };
 const demoPlaid = {
   env: 'sandbox',
@@ -24,13 +25,20 @@ const demoPlaid = {
   syncTransactions: async (accessToken, cursor) => ({ added: [], modified: [], removed: [], nextCursor: cursor ?? 'demo', hasMore: false }),
 };
 
+const demoLinkRoutes = (app) => {
+  app.post('/api/link/sessions', (req, res) => {
+    res.status(502).json({ error: DEMO_LINK_MESSAGE, code: 'DEMO' });
+  });
+  app.get('/api/link/sessions', (req, res) => res.json({ recent: [] }));
+};
+
 const ready = (async () => {
   const SQL = await window.initSqlJs({ locateFile: (file) => new URL(file, base).href });
   const raw = new SQL.Database();
   for (const sql of migrations) raw.exec(sql);
   const db = adaptDatabase(raw);
   seedDemo(db, { environment: demoPlaid.env });
-  return createApp({ db, plaid: demoPlaid });
+  return createApp({ db, plaid: demoPlaid, routes: [demoLinkRoutes] });
 })();
 
 const isApi = (url) => url.origin === location.origin && (url.pathname.startsWith('/api/') || url.pathname === '/logout');

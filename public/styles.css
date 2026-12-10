@@ -705,4 +705,24 @@ table.stack td > .tag { align-self: flex-start; }
 .conn-help { margin-top: 4px; font-size: 13px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
 .conn-help a { color: var(--accent-text); }
 
-
+/* Hosted Link dialog, return page, and wizard Advanced section (Issue #6, PR-09) */
+.link-dlg { width: min(480px, calc(100vw - 32px)); }
+.link-dlg-wrap { padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.link-dlg h2 { margin: 0; font-size: 17px; }
+.link-dlg-body { display: grid; gap: 10px; font-size: 14px; line-height: 1.5; }
+.link-dlg-body p { margin: 0; }
+.link-dlg-actions-col { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.link-dlg .actions { justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.link-dlg-offer { padding: 10px 12px; border-radius: var(--r-sm, 10px); border: 1px solid var(--accent); background: var(--accent-soft); display: grid; gap: 8px; font-size: 13.5px; }
+.link-dlg-recent { display: grid; gap: 6px; }
+.link-dlg-recent ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.link-done-card h1 { font-size: 1.5rem; margin: 0 0 8px; }
+.link-done-card p { margin: 0 0 8px; font-size: 14.5px; line-height: 1.5; }
+.link-done-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.wizard-advanced { margin-top: 12px; }
+.wizard-advanced-body { display: grid; gap: 14px; margin-top: 10px; font-size: 14px; line-height: 1.5; }
+.wizard-advanced-block { display: grid; gap: 8px; }
+.wizard-advanced-block h3 { margin: 0; font-size: 14.5px; font-weight: 600; }
+.wizard-advanced-block p { margin: 0; }
+.redirect-code-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.redirect-code-row code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; padding: 4px 8px; border-radius: 6px; background: var(--surface-2, var(--bg)); border: 1px solid var(--line); word-break: break-all; }
