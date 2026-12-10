@@ -402,9 +402,11 @@ test('PR-10: remote change enforces D9 step-up + current password + shared rate 
     error: () => {},
   });
 
+  let runtime2 = null;
   t.after(async () => {
+    await runtime2?.stop();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -566,7 +568,7 @@ test('PR-10: remote change enforces D9 step-up + current password + shared rate 
   fs.copyFileSync(oldProdCopy, prodDbPath);
   store.update((s) => ({ ...s, mode: 'real' }));
 
-  const runtime2 = createRuntime({
+  runtime2 = createRuntime({
     env: {
       PORT: '0',
       HOST: '127.0.0.1',
@@ -585,9 +587,6 @@ test('PR-10: remote change enforces D9 step-up + current password + shared rate 
     log: () => {},
     warn: () => {},
     error: () => {},
-  });
-  t.after(async () => {
-    await runtime2.stop();
   });
 
   await runtime2.start();
