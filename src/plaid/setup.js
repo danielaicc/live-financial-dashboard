@@ -184,6 +184,7 @@ export function createPlaidSetupService({
         redirectUri: snap.advanced.redirectUri,
         redirectUriManagedBy: snap.advanced.redirectUriManagedBy,
         redirectUriToRegister: snap.advanced.redirectUriToRegister,
+        ...(snap.advanced.redirectUriRejected ? { redirectUriRejected: true } : {}),
       },
       nextStep,
       links: { ...PLAID_LINKS },

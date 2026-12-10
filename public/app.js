@@ -1597,6 +1597,7 @@ const wizardUi = {
   manageOpen: false,
   sbManageOpen: false,
   prManageOpen: false,
+  advancedOpen: false,
   focusTargetId: null,
 };
 
@@ -1875,6 +1876,8 @@ function renderPlaidWizard(setup) {
   if (livePrManage) wizardUi.prManageOpen = livePrManage.open;
   const liveManage = host.querySelector('#wiz-manage-details');
   if (liveManage) wizardUi.manageOpen = liveManage.open;
+  const liveAdvanced = host.querySelector('#wiz-advanced-details');
+  if (liveAdvanced) wizardUi.advancedOpen = liveAdvanced.open;
   const prevFocusId = host.contains(document.activeElement) && document.activeElement?.id ? document.activeElement.id : null;
   const links = setup.links || {};
 
@@ -1893,6 +1896,116 @@ function renderPlaidWizard(setup) {
     }
   };
 
+  // Advanced section (hosted-link.md H7): how Plaid opens + optional redirect address.
+  const buildAdvancedSection = () => {
+    const adv = setup.advanced || {};
+    const linkMode = adv.linkMode || 'auto';
+    const linkModeEnv = adv.linkModeManagedBy === 'environment';
+    const redirectEnv = adv.redirectUriManagedBy === 'environment';
+    const redirectToRegister = adv.redirectUriToRegister || null;
+    const savedRedirect = adv.redirectUri || null;
+    const redirectRejected = Boolean(adv.redirectUriRejected);
+
+    const modeSelect = h('select', {
+      id: 'wiz-link-mode',
+      disabled: linkModeEnv,
+      onchange: async () => {
+        const nextMode = modeSelect.value;
+        modeSelect.disabled = true;
+        try {
+          await api('/api/setup/plaid/advanced', { linkMode: nextMode });
+          wizardUi.focusTargetId = 'wiz-link-mode';
+          await renderSettings();
+          showMessage('Saved how Plaid opens.');
+        } catch (err) {
+          modeSelect.disabled = linkModeEnv;
+          modeSelect.value = linkMode;
+          showMessage(formatHelpMessage(err), true);
+        }
+      },
+    },
+      h('option', { value: 'auto', text: 'Automatic (new tab on phones, in this page on desktop)' }),
+      h('option', { value: 'hosted', text: 'Always open Plaid in a new tab' }),
+      h('option', { value: 'embedded', text: 'Always open Plaid in this page' }));
+    modeSelect.value = linkMode;
+
+    const blocks = [
+      h('div', { class: 'wizard-advanced-block' },
+        h('h3', { text: 'How Plaid opens' }),
+        h('p', { class: 'muted', text: 'By default, Plaid opens in a new tab on phones, tablets, in-app browsers and plain http addresses, and in this page on desktop.' }),
+        h('label', { class: 'field' }, 'Open Plaid', modeSelect),
+        linkModeEnv ? h('p', { class: 'muted', id: 'wiz-link-mode-env', text: 'Managed by PLAID_LINK_MODE in your environment.' }) : null),
+    ];
+
+    if (redirectToRegister || savedRedirect) {
+      const displayUri = redirectToRegister || savedRedirect;
+      const apiLink = safeHttpsLink(links.api || 'https://dashboard.plaid.com/developers/api', 'Plaid API settings');
+      const copyBtn = h('button', {
+        type: 'button',
+        class: 'ghost small',
+        id: 'wiz-redirect-copy',
+        text: 'Copy',
+        onclick: async () => {
+          const ok = await copyText(displayUri);
+          showMessage(ok ? 'Redirect address copied.' : 'Could not copy automatically.', !ok);
+        },
+      });
+      const toggle = h('input', {
+        type: 'checkbox',
+        id: 'wiz-redirect-toggle',
+        checked: Boolean(savedRedirect),
+        disabled: redirectEnv,
+        onchange: async () => {
+          const wantOn = toggle.checked;
+          toggle.disabled = true;
+          try {
+            await api('/api/setup/plaid/advanced', { redirectUri: wantOn ? displayUri : null });
+            wizardUi.focusTargetId = 'wiz-redirect-toggle';
+            await renderSettings();
+            showMessage(wantOn ? 'Redirect address enabled.' : 'Redirect address turned off.');
+          } catch (err) {
+            toggle.disabled = redirectEnv;
+            toggle.checked = Boolean(savedRedirect);
+            showMessage(formatHelpMessage(err), true);
+          }
+        },
+      });
+
+      blocks.push(
+        h('div', { class: 'wizard-advanced-block', id: 'wiz-redirect-block' },
+          h('h3', { text: 'Redirect address (optional)' }),
+          h('p', { class: 'muted' },
+            'Not needed by default. Only add this under Allowed redirect URIs on your ',
+            apiLink || 'Plaid API settings page',
+            ' if you want in-page bank sign-in over https:'),
+          h('div', { class: 'redirect-code-row' },
+            h('code', { id: 'wiz-redirect-value', text: displayUri }),
+            copyBtn),
+          h('label', { class: 'wizard-checkbox' }, toggle, h('span', { text: 'I have added it' })),
+          redirectEnv ? h('p', { class: 'muted', id: 'wiz-redirect-env', text: 'Managed by PLAID_REDIRECT_URI in your environment.' }) : null,
+          redirectRejected
+            ? renderHelpBox({
+                title: 'Redirect address is not registered at Plaid',
+                action: 'Plaid rejected this redirect address, so linking opened in a new tab instead. Add the exact address above under Allowed redirect URIs at Plaid, or turn off "I have added it".',
+                link: links.api || 'https://dashboard.plaid.com/developers/api',
+              }, { id: 'wiz-redirect-rejected' })
+            : null)
+      );
+    }
+
+    const advDetails = h('details', {
+      class: 'disclosure wizard-advanced',
+      id: 'wiz-advanced-details',
+      open: (wizardUi.advancedOpen || redirectRejected) ? true : undefined,
+    },
+      h('summary', { text: 'Advanced' }),
+      h('div', { class: 'wizard-advanced-body' }, ...blocks));
+    advDetails.ontoggle = () => {
+      wizardUi.advancedOpen = advDetails.open;
+    };
+    return advDetails;
+  };
+
   // Environment-managed keys: read-only summary, zero input fields (D2).
   if (setup.managedBy === 'environment') {
     const prodStatus = (envObj) =>
@@ -1906,6 +2019,7 @@ function renderPlaidWizard(setup) {
         class: 'muted',
         text: `${setup.clientIdHint ? `client_id ending in ••••${setup.clientIdHint} · ` : ''}${setup.keys?.production?.saved ? 'Production' : 'Sandbox'} · ${prodStatus(setup.products?.[setup.keys?.production?.saved ? 'production' : 'sandbox'])}`,
       }),
+      buildAdvancedSection(),
     ];
     host.replaceChildren(...items);
     restoreFocus();
@@ -2350,14 +2464,16 @@ function renderPlaidWizard(setup) {
         status.mode === 'sandbox'
           ? h('button', { type: 'button', class: 'primary small', id: 'wiz-done-exit-practice', text: 'Back to my real data', onclick: (e) => busy(e.currentTarget, () => { wizardUi.focusTargetId = 'wiz-done-try-practice'; return switchPlaidMode('real'); }) })
           : h('button', { type: 'button', class: 'ghost small', id: 'wiz-done-try-practice', text: 'Try practice mode', onclick: (e) => busy(e.currentTarget, () => { wizardUi.focusTargetId = 'wiz-done-exit-practice'; return switchPlaidMode('sandbox'); }) })),
-      details
+      details,
+      buildAdvancedSection()
     );
   } else {
     host.replaceChildren(
       h('div', { class: 'wizard-head' },
         h('h2', { text: 'Set up automatic bank syncing (Plaid)' }),
         h('span', { class: 'muted', text: 'Optional · works alongside bank files' })),
-      stepsList
+      stepsList,
+      buildAdvancedSection()
     );
   }
   restoreFocus();
@@ -2656,30 +2772,686 @@ async function syncNow(button) {
 $('sync-btn').onclick = (e) => syncNow(e.currentTarget);
 $('link-btn').onclick = () => openLink();
 
+// ---------------------------------------------------------------------------
+// Linking banks via link sessions and Hosted Link (hosted-link.md H2, H3, H4, H7)
+
+const PENDING_COMPLETE_KEY = 'pfdPendingLinkComplete';
+const LINK_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000];
+const LINK_POLL_INTERVAL_MS = 3000;
+
+function isLoopbackHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+}
+
+function isKnownInAppBrowser(ua) {
+  return /\b(FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|LinkedInApp|Twitter|BytedanceWebview|Musical_ly|Snapchat|Slack|GSA\/|CriOS.*WebView)\b|;\s*wv\)/i.test(ua);
+}
+
+function isMobileOrTablet(ua, nav, win) {
+  if (nav?.userAgentData?.mobile === true) return true;
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua)) return true;
+  if (/Macintosh/i.test(ua) && (nav?.maxTouchPoints || 0) > 1) return true;
+  if (typeof win?.matchMedia === 'function' && win.matchMedia('(pointer: coarse)').matches && (win.innerWidth || 1024) <= 1024) {
+    return true;
+  }
+  return false;
+}
+
+function isStandaloneDisplay(nav, win) {
+  if (nav?.standalone === true) return true;
+  if (typeof win?.matchMedia === 'function') {
+    if (win.matchMedia('(display-mode: standalone)').matches) return true;
+    if (win.matchMedia('(display-mode: fullscreen)').matches) return true;
+  }
+  return false;
+}
+
+/**
+ * Decides whether to open Plaid in a new tab ('hosted') or in this page
+ * ('embedded') according to hosted-link.md H3.
+ */
+function chooseLinkWay({
+  linkMode = plaidSetupStatus?.advanced?.linkMode || status?.linkMode || 'auto',
+  loc = location,
+  nav = navigator,
+  win = window,
+} = {}) {
+  if (linkMode === 'hosted') return 'hosted';
+  if (linkMode === 'embedded') return 'embedded';
+  const ua = String(nav?.userAgent || '');
+  if (isMobileOrTablet(ua, nav, win)) return 'hosted';
+  if (isStandaloneDisplay(nav, win)) return 'hosted';
+  if (isKnownInAppBrowser(ua)) return 'hosted';
+  if (loc?.protocol === 'http:' && !isLoopbackHost(loc.hostname)) return 'hosted';
+  return 'embedded';
+}
+
+function safeHostedUrl(url) {
+  if (typeof url !== 'string') return null;
+  return /^https?:\/\//i.test(url) ? url : null;
+}
+
+function readPendingComplete() {
+  try {
+    const raw = sessionStorage.getItem(PENDING_COMPLETE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.sessionId !== 'string' || !parsed.sessionId) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writePendingComplete(entry) {
+  try {
+    sessionStorage.setItem(PENDING_COMPLETE_KEY, JSON.stringify(entry));
+  } catch {
+    // Private browsing or disabled storage: in-memory retry loop still runs.
+  }
+}
+
+function clearPendingComplete() {
+  try {
+    sessionStorage.removeItem(PENDING_COMPLETE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function formatLinkSuccessMessage(res) {
+  const s = res?.sync;
+  if (s) {
+    const apr = s.liabilities?.status === 'ok' ? ' Interest rates are on.' : '';
+    return s.ok
+      ? `Linked: ${s.accounts} accounts, ${s.added} new transactions.${apr} Older history can take a few minutes; it syncs again on its own.`
+      : `Linked, but the sync failed: ${s.error || 'Try Sync now.'}`;
+  }
+  return res?.status === 'repaired' ? 'Bank reconnected.' : 'Bank linked.';
+}
+
+function formatSessionFailureMessage(res) {
+  if (res?.help?.title && res?.help?.action) return `${res.help.title} ${res.help.action}`;
+  if (res?.help?.title) return res.help.title;
+  if (res?.status === 'expired') return 'This link session expired before finishing.';
+  return res?.error || 'Could not finish linking your bank.';
+}
+
+function formatLastExitMessage(lastExit) {
+  if (!lastExit) return 'You left Plaid before finishing. Use Open Plaid again to try again.';
+  if (lastExit.help?.title && lastExit.help?.action) return `${lastExit.help.title} ${lastExit.help.action}`;
+  if (lastExit.help?.title) return lastExit.help.title;
+  return 'You left Plaid before finishing. Use Open Plaid again to try again.';
+}
+
+// Active link dialog state & clean-up helpers.
+let activeLinkCleanup = null;
+let linkDialogOpener = null;
+
+function stopActiveLinkUi() {
+  if (activeLinkCleanup) {
+    const fn = activeLinkCleanup;
+    activeLinkCleanup = null;
+    fn();
+  }
+}
+
+function closeLinkDialog({ restoreFocus = true, keepOpener = false } = {}) {
+  stopActiveLinkUi();
+  const dlg = $('link-dlg');
+  if (!dlg) return;
+  const opener = linkDialogOpener;
+  if (!keepOpener) linkDialogOpener = null;
+  if (dlg.open) dlg.close();
+  if (
+    restoreFocus &&
+    opener &&
+    opener.isConnected &&
+    typeof opener.focus === 'function' &&
+    (!document.activeElement || document.activeElement === document.body || dlg.contains(document.activeElement))
+  ) {
+    opener.focus();
+  }
+}
+
+function renderLinkDialog({ title, bodyNodes = [], actionNodes = [], onCancel = null, focusId = null }) {
+  const dlg = $('link-dlg');
+  if (!dlg) return;
+  if (!dlg.open && (!linkDialogOpener || !linkDialogOpener.isConnected)) {
+    linkDialogOpener = document.activeElement;
+  }
+  $('link-dlg-title').textContent = title;
+  $('link-dlg-body').replaceChildren(...bodyNodes.filter(Boolean));
+  $('link-dlg-actions').replaceChildren(...actionNodes.filter(Boolean));
+
+  const onDialogCancel = (e) => {
+    e.preventDefault();
+    if (onCancel) onCancel();
+    else closeLinkDialog();
+  };
+  dlg.oncancel = onDialogCancel;
+
+  if (!dlg.open) dlg.showModal();
+
+  const focusTarget = (focusId && document.getElementById(focusId)) || dlg.querySelector('a, button:not(:disabled)');
+  focusTarget?.focus();
+}
+
+function sendSessionCancel(sessionId) {
+  if (!sessionId) return;
+  fetch(`/api/link/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  }).catch(() => {});
+}
+
+async function finishLinkAndRefresh(sessionStatus) {
+  cache.clear();
+  try {
+    await loadStatus();
+    await loadMeta();
+    await route();
+  } catch {
+    // Best-effort refresh; still show outcome message.
+  }
+  if (sessionStatus?.status === 'linked' || sessionStatus?.status === 'repaired') {
+    showMessage(formatLinkSuccessMessage(sessionStatus), sessionStatus.sync?.ok === false);
+  } else {
+    showMessage(formatSessionFailureMessage(sessionStatus), true);
+  }
+}
+
+/**
+ * Shows the Waiting state for a Hosted Link session, polling every 3s while
+ * visible and immediately when the tab becomes visible again (H4).
+ */
+function showHostedWaitingStep(session) {
+  stopActiveLinkUi();
+  const safeUrl = safeHostedUrl(session.url);
+  const statusEl = h('p', { id: 'link-wait-status', text: 'Finish in the Plaid tab. This page updates by itself.' });
+  const noteEl = h('div', { id: 'link-wait-note', hidden: true });
+
+  let stopped = false;
+  let pollTimer = null;
+  let pollInFlight = false;
+
+  const stopPolling = () => {
+    stopped = true;
+    if (pollTimer != null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    document.removeEventListener('visibilitychange', onVisibility);
+  };
+
+  const applyStatus = async (data) => {
+    if (stopped || !data || typeof data !== 'object') return;
+    if (data.status === 'linked' || data.status === 'repaired') {
+      closeLinkDialog();
+      localStorage.removeItem('plaidLink');
+      await finishLinkAndRefresh(data);
+      return;
+    }
+    if (data.status === 'failed' || data.status === 'expired') {
+      closeLinkDialog();
+      localStorage.removeItem('plaidLink');
+      await finishLinkAndRefresh(data);
+      return;
+    }
+    if (data.status === 'exchanging' || data.saving === true) {
+      statusEl.textContent = 'Saving your bank…';
+      noteEl.hidden = true;
+      noteEl.replaceChildren();
+      return;
+    }
+    if (data.status === 'pending' && data.lastExit) {
+      statusEl.textContent = 'Finish in the Plaid tab. This page updates by itself.';
+      noteEl.hidden = false;
+      noteEl.replaceChildren(
+        h('div', { class: 'wizard-help info', role: 'status' },
+          h('strong', { text: data.lastExit.help?.title || 'Not finished yet' }),
+          h('span', { text: formatLastExitMessage(data.lastExit) }))
+      );
+    }
+  };
+
+  const schedulePoll = () => {
+    if (stopped) return;
+    if (pollTimer != null) clearTimeout(pollTimer);
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      if (!stopped && document.visibilityState === 'visible') {
+        pollOnce();
+      } else {
+        schedulePoll();
+      }
+    }, LINK_POLL_INTERVAL_MS);
+  };
+
+  const pollOnce = async () => {
+    if (stopped || pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const data = await request(`/api/link/sessions/${encodeURIComponent(session.sessionId)}`);
+      await applyStatus(data);
+    } catch {
+      // Transient error: keep waiting and retry on next poll.
+    } finally {
+      pollInFlight = false;
+      if (!stopped) schedulePoll();
+    }
+  };
+
+  const onVisibility = () => {
+    if (!stopped && document.visibilityState === 'visible') {
+      pollOnce();
+    }
+  };
+
+  const cancelWaiting = () => {
+    stopPolling();
+    sendSessionCancel(session.sessionId);
+    closeLinkDialog();
+    showMessage('Stopped waiting. If you finish in the Plaid tab anyway, your bank will still be saved.');
+  };
+
+  const checkBtn = h('button', {
+    type: 'button',
+    id: 'link-check-btn',
+    class: 'primary',
+    text: 'Check now',
+    onclick: () => busy(checkBtn, async () => {
+      try {
+        const data = await request(`/api/link/sessions/${encodeURIComponent(session.sessionId)}/check`, {});
+        await applyStatus(data);
+      } catch (err) {
+        showMessage(formatHelpMessage(err), true);
+      }
+    }),
+  });
+  const cancelBtn = h('button', {
+    type: 'button',
+    id: 'link-cancel-btn',
+    class: 'ghost',
+    text: 'Cancel',
+    onclick: cancelWaiting,
+  });
+
+  const bodyNodes = [
+    statusEl,
+    noteEl,
+    safeUrl
+      ? h('div', { class: 'link-dlg-actions-col' },
+          h('a', { id: 'link-reopen-tab', class: 'button ghost small', href: safeUrl, target: '_blank', rel: 'noopener', text: 'Open Plaid again' }))
+      : null,
+  ];
+
+  renderLinkDialog({
+    title: session.connectionId != null ? 'Waiting for bank sign-in' : 'Waiting for Plaid',
+    bodyNodes,
+    actionNodes: [cancelBtn, checkBtn],
+    onCancel: cancelWaiting,
+    focusId: 'link-check-btn',
+  });
+
+  activeLinkCleanup = stopPolling;
+  document.addEventListener('visibilitychange', onVisibility);
+  schedulePoll();
+}
+
+/**
+ * Step 3 (hosted): shows a single real `<a target="_blank" rel="noopener">`
+ * button (never `window.open` after an await, H4). Clicking it opens Plaid in
+ * a new tab and immediately moves the dialog into the Waiting state.
+ */
+function showHostedOpenStep(session, { title, message, linkLabel = 'Open Plaid', allowTryInPage = false, note = null } = {}) {
+  stopActiveLinkUi();
+  const safeUrl = safeHostedUrl(session.url);
+  if (!safeUrl) {
+    showMessage('Could not get a Hosted Link address from Plaid. Try again.', true);
+    return;
+  }
+
+  const openLinkEl = h('a', {
+    id: 'link-open-tab',
+    class: 'button primary',
+    href: safeUrl,
+    target: '_blank',
+    rel: 'noopener',
+    text: linkLabel,
+    onclick: () => {
+      // Let the native <a target="_blank" rel="noopener"> open without pop-up
+      // blocking, then switch this dialog to the waiting & polling step.
+      setTimeout(() => showHostedWaitingStep(session), 0);
+    },
+  });
+
+  const cancelStep = () => {
+    sendSessionCancel(session.sessionId);
+    closeLinkDialog();
+  };
+
+  const actionNodes = [
+    h('button', { type: 'button', id: 'link-cancel-btn', class: 'ghost', text: 'Cancel', onclick: cancelStep }),
+  ];
+  if (allowTryInPage) {
+    actionNodes.push(
+      h('button', {
+        type: 'button',
+        id: 'link-try-again-btn',
+        class: 'ghost',
+        text: 'Try again in this page',
+        onclick: () => {
+          closeLinkDialog({ restoreFocus: false, keepOpener: true });
+          startEmbeddedLink(session);
+        },
+      })
+    );
+  }
+  actionNodes.push(openLinkEl);
+
+  const bodyNodes = [
+    note ? renderHelpBox(note, { isInfo: true, id: 'link-open-note' }) : null,
+    h('p', { id: 'link-open-message', text: message || 'Click below to sign in at your bank in a new tab. Come back here when you finish.' }),
+  ];
+
+  renderLinkDialog({
+    title: title || (session.connectionId != null ? 'Reconnect in a new tab' : 'Open Plaid in a new tab'),
+    bodyNodes,
+    actionNodes,
+    onCancel: cancelStep,
+    focusId: 'link-open-tab',
+  });
+}
+
+/**
+ * Polls a session (or further-result row) that is still being saved on the
+ * server after `.../complete` answered with `saving: true` or `exchanging` (H2).
+ */
+async function followSavingSession(sessionId) {
+  showMessage('Saving your bank…');
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, LINK_POLL_INTERVAL_MS));
+    try {
+      const data = await request(`/api/link/sessions/${encodeURIComponent(sessionId)}`);
+      if (data.status === 'linked' || data.status === 'repaired' || data.status === 'failed' || data.status === 'expired') {
+        await finishLinkAndRefresh(data);
+        return;
+      }
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 404) return;
+      // Network error while server is saving: keep polling while page is open.
+    }
+  }
+}
+
+let activeCompleteDelivery = null;
+
+/**
+ * Sturdy in-page completion delivery (hosted-link.md H2):
+ * - Keeps { sessionId, kind, publicToken, attemptId } in sessionStorage and
+ *   memory until the server answers.
+ * - Retries with growing waits (2, 4, 8 seconds, then every 15s) for as long
+ *   as the page is open.
+ * - On 401, preserves sessionStorage and sends the user to sign in so `boot()`
+ *   resumes delivery automatically after sign-in.
+ */
+async function deliverPendingLinkComplete(entry) {
+  if (!entry || !entry.sessionId) return;
+  writePendingComplete(entry);
+
+  // Deduplicate concurrent delivery attempts for the same session/attempt.
+  const deliveryKey = `${entry.sessionId}:${entry.attemptId || entry.kind || ''}`;
+  if (activeCompleteDelivery === deliveryKey) return;
+  activeCompleteDelivery = deliveryKey;
+
+  showMessage('Done in Plaid. Saving your bank…');
+
+  let attempt = 0;
+  try {
+    for (;;) {
+      let res;
+      try {
+        res = await fetch(`/api/link/sessions/${encodeURIComponent(entry.sessionId)}/complete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            entry.kind === 'new'
+              ? { publicToken: entry.publicToken, attemptId: entry.attemptId }
+              : {}
+          ),
+        });
+      } catch {
+        // Network unreachable: keep entry in sessionStorage and retry with growing waits.
+        const waitMs = LINK_RETRY_DELAYS_MS[Math.min(attempt, LINK_RETRY_DELAYS_MS.length - 1)];
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        continue;
+      }
+
+      if (res.status === 401) {
+        // Keep entry in sessionStorage so boot() resumes right after sign-in!
+        location.replace('/login.html');
+        return;
+      }
+
+      if (res.status >= 500) {
+        // Temporary server error or reload: keep entry in sessionStorage and retry.
+        const waitMs = LINK_RETRY_DELAYS_MS[Math.min(attempt, LINK_RETRY_DELAYS_MS.length - 1)];
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        continue;
+      }
+
+      // Server gave a definitive answer: remove from sessionStorage immediately.
+      clearPendingComplete();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showMessage(formatHelpMessage({ data, message: data.error }), true);
+        await loadMeta().catch(() => {});
+        route();
+        return;
+      }
+
+      const followId = data.sessionId || entry.sessionId;
+      if (data.status === 'linked' || data.status === 'repaired') {
+        await finishLinkAndRefresh(data);
+        return;
+      }
+      if (data.status === 'exchanging' || data.saving === true) {
+        await followSavingSession(followId);
+        return;
+      }
+      if (data.status === 'failed' || data.status === 'expired') {
+        await finishLinkAndRefresh(data);
+        return;
+      }
+      // Update session still pending (e.g. bank still needs sign-in after sync):
+      await loadStatus().catch(() => {});
+      await loadMeta().catch(() => {});
+      route();
+      showMessage(data.sync?.error || 'The bank still needs you to sign in again.', true);
+      return;
+    }
+  } finally {
+    if (activeCompleteDelivery === deliveryKey) activeCompleteDelivery = null;
+  }
+}
+
+/**
+ * Agreement dialog for a new real bank (hosted-link.md H4):
+ * - Fetches recent failed sessions from the last 24h and shows them.
+ * - Offers Reconnect first if any connection needs sign-in.
+ * - Shows lifetime connection count warning.
+ * - Offers the H3-chosen main button AND the smaller alternative; both send
+ *   `acknowledgedSlot: true`. Nothing is created at Plaid until agreed.
+ */
+async function showRealBankAgreementDialog() {
+  let recent = [];
+  if (status?.capabilities?.linkSessions) {
+    try {
+      const r = await request('/api/link/sessions');
+      if (Array.isArray(r?.recent)) recent = r.recent;
+    } catch {
+      recent = [];
+    }
+  }
+
+  const preferredWay = chooseLinkWay();
+  const altWay = preferredWay === 'hosted' ? 'embedded' : 'hosted';
+  const needsReauth = (status.connections || []).filter((c) => c.status === 'needs_reauth');
+  const linked = (status.connections || []).map((c) => c.institution_name).filter(Boolean);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (choice) => {
+      if (settled) return;
+      settled = true;
+      closeLinkDialog({ restoreFocus: !choice, keepOpener: Boolean(choice) });
+      resolve(choice);
+    };
+
+    const bodyNodes = [];
+
+    if (recent.length > 0) {
+      bodyNodes.push(
+        h('div', { class: 'wizard-help link-dlg-recent', id: 'link-recent-failures', role: 'alert' },
+          h('strong', { text: recent.length === 1 ? 'A recent bank link did not finish' : 'Recent bank links did not finish' }),
+          h('ul', {}, recent.map((item) => {
+            const title = item.help?.title || item.code || 'Link failed';
+            const action = item.help?.action ? ` — ${item.help.action}` : '';
+            return h('li', { text: `${title}${action}` });
+          })))
+      );
+    }
+
+    if (needsReauth.length > 0) {
+      bodyNodes.push(
+        h('div', { class: 'link-dlg-offer', id: 'link-reconnect-offer' },
+          h('strong', { text: 'Need to sign in to an existing bank again?' }),
+          h('p', { text: 'Adding the same bank again would use a new lifetime connection. Reconnect instead — it does not use a new connection.' }),
+          h('div', { class: 'link-dlg-actions-col' }, needsReauth.map((conn) =>
+            h('button', {
+              type: 'button',
+              class: 'primary small',
+              'data-reconnect-id': String(conn.id),
+              text: `Reconnect ${conn.institution_name || 'bank'}`,
+              onclick: () => finish({ action: 'reconnect', connectionId: conn.id }),
+            })
+          )))
+      );
+    }
+
+    const nextSlot = (status.productionConnectionsUsed || 0) + 1;
+    const countText = status.connectionLimit
+      ? `This will use ${nextSlot} of your ${status.connectionLimit} lifetime connections (${status.productionConnectionsUsed} used so far). Removing a connection does not give the slot back.`
+      : 'Depending on your Plaid plan, each linked bank may count toward a limit or a fee.';
+    bodyNodes.push(h('p', { id: 'link-slot-warning', text: countText }));
+    if (linked.length) {
+      bodyNodes.push(h('p', { class: 'muted', text: `Already linked: ${linked.join(', ')}.` }));
+    }
+    bodyNodes.push(h('p', { class: 'muted', text: 'One login can include several accounts, like checking and a credit card at the same bank.' }));
+
+    const cancelBtn = h('button', {
+      type: 'button',
+      id: 'link-cancel-btn',
+      class: 'ghost',
+      text: 'Cancel',
+      onclick: () => finish(null),
+    });
+    const altBtn = h('button', {
+      type: 'button',
+      id: 'link-alt-btn',
+      class: 'ghost small',
+      text: altWay === 'hosted' ? 'Open Plaid in a new tab instead' : 'Open Plaid in this page instead',
+      onclick: () => finish({ action: 'link', way: altWay }),
+    });
+    const mainBtn = h('button', {
+      type: 'button',
+      id: 'link-go-btn',
+      class: 'primary',
+      text: preferredWay === 'hosted' ? 'Continue (opens in a new tab)' : 'Continue to Plaid',
+      onclick: () => finish({ action: 'link', way: preferredWay }),
+    });
+
+    renderLinkDialog({
+      title: 'Link a real bank login?',
+      bodyNodes,
+      actionNodes: [cancelBtn, altBtn, mainBtn],
+      onCancel: () => finish(null),
+      focusId: needsReauth.length ? null : 'link-go-btn',
+    });
+  });
+}
+
 // Opens Plaid Link. With connectionId it repairs that connection (or, with
 // addProducts, asks it for an extra permission) instead of adding one.
 async function openLink(connectionId, { addProducts } = {}) {
+  const dlg = $('link-dlg');
+  if (document.activeElement && document.activeElement !== document.body && (!dlg || !dlg.contains(document.activeElement))) {
+    linkDialogOpener = document.activeElement;
+  }
   const repairing = connectionId != null;
-  if (!repairing && status.environment === 'production') {
-    const linked = status.connections.map((c) => c.institution_name).filter(Boolean);
-    const ok = await ask({
-      title: 'Link a real bank login?',
-      text: (status.connectionLimit
-        ? `This uses 1 of your ${status.connectionLimit} lifetime Plaid connections (${status.productionConnectionsUsed} used so far). `
-        : 'Depending on your Plaid plan, each linked bank may count toward a limit or a fee. ') +
-        (linked.length ? `Already linked: ${linked.join(', ')}. ` : '') +
-        'One login can include several accounts, like checking and a credit card at the same bank.',
-      ok: 'Continue to Plaid',
-    });
-    if (!ok) return;
+  const isRealNew = !repairing && status.environment === 'production' && status.mode !== 'sandbox';
+  let chosenWay = chooseLinkWay();
+  let acknowledgedSlot = false;
+
+  if (isRealNew) {
+    const choice = await showRealBankAgreementDialog();
+    if (!choice) return;
+    if (choice.action === 'reconnect') {
+      return openLink(choice.connectionId);
+    }
+    chosenWay = choice.way;
+    acknowledgedSlot = true;
   }
 
   try {
-    showMessage('Opening Plaid…');
-    const body = repairing ? { connectionId, ...(addProducts ? { addProducts } : {}) } : {};
-    const { linkToken } = await api('/api/link/token', body);
-    localStorage.setItem('plaidLink', JSON.stringify({ linkToken, connectionId: connectionId ?? null }));
-    await startLink(linkToken, connectionId ?? null);
+    showMessage('Preparing Plaid…');
+    const body = repairing
+      ? { connectionId, ...(addProducts ? { addProducts } : {}) }
+      : (acknowledgedSlot ? { acknowledgedSlot: true } : {});
+    const created = await api('/api/link/sessions', body);
+    const session = {
+      sessionId: created.sessionId,
+      expiresAt: created.expiresAt,
+      linkToken: created.linkToken,
+      url: created.url,
+      connectionId: connectionId ?? null,
+      redirectUriRejected: Boolean(created.redirectUriRejected),
+    };
+
+    // H7: if Plaid rejected the saved redirect address, force new-tab Hosted Link
+    // and refresh the wizard so the rejection warning appears immediately.
+    if (session.redirectUriRejected) {
+      chosenWay = 'hosted';
+      cache.delete('/api/setup/plaid');
+      if (parseHash().view === 'settings') {
+        renderSettings().catch(() => {});
+      }
+    }
+
+    if (chosenWay === 'hosted') {
+      showHostedOpenStep(session, {
+        note: session.redirectUriRejected
+          ? {
+              title: 'Redirect address is not registered at Plaid',
+              action: 'Plaid rejected your saved redirect address, so this link will open in a new tab instead.',
+            }
+          : null,
+      });
+      return;
+    }
+
+    localStorage.setItem('plaidLink', JSON.stringify({
+      sessionId: session.sessionId,
+      linkToken: session.linkToken,
+      url: session.url,
+      connectionId: session.connectionId,
+    }));
+    await startEmbeddedLink(session);
   } catch (err) {
     showMessage(formatHelpMessage(err), true);
   }
@@ -2702,34 +3474,101 @@ function loadPlaidScript() {
   return plaidScript;
 }
 
-async function startLink(linkToken, connectionId, receivedRedirectUri) {
-  await loadPlaidScript();
+async function startEmbeddedLink(session, { receivedRedirectUri } = {}) {
+  try {
+    await loadPlaidScript();
+  } catch (err) {
+    // H3: script load failed -> offer the same session in a new tab.
+    if (safeHostedUrl(session.url)) {
+      showHostedOpenStep(session, {
+        title: 'Could not load Plaid in this page',
+        message: 'Check your internet connection or ad blocker, or open Plaid in a new tab instead.',
+        linkLabel: 'Open Plaid in a new tab instead',
+      });
+    } else {
+      showMessage(err.message, true);
+    }
+    return;
+  }
+
+  let openedOauth = false;
+  let oauthFailed = false;
+  let succeeded = false;
+  let fallbackShown = false;
+
+  const offerFallback = ({ title, message, allowTryInPage = false }) => {
+    if (fallbackShown || succeeded) return;
+    fallbackShown = true;
+    if (safeHostedUrl(session.url)) {
+      showHostedOpenStep(session, {
+        title,
+        message,
+        linkLabel: 'Open Plaid in a new tab instead',
+        allowTryInPage,
+      });
+    } else {
+      showMessage(message, true);
+    }
+  };
+
   const handler = Plaid.create({
-    token: linkToken,
+    token: session.linkToken,
     receivedRedirectUri,
-    onSuccess: async (publicToken) => {
-      try {
-        showMessage('Done in Plaid. Pulling the latest data…');
-        const result = connectionId != null
-          ? await api('/api/link/repaired', { connectionId })
-          : await api('/api/link/exchange', { publicToken });
-        const s = result.sync;
-        const apr = s.liabilities?.status === 'ok' ? ' Interest rates are on.' : '';
-        showMessage(s.ok
-          ? `Linked: ${s.accounts} accounts, ${s.added} new transactions.${apr} Older history can take a few minutes; it syncs again on its own.`
-          : `Linked, but the sync failed: ${s.error}`, !s.ok);
-      } catch (err) {
-        showMessage(formatHelpMessage(err), true);
-      } finally {
-        localStorage.removeItem('plaidLink');
-        if (receivedRedirectUri) history.replaceState(null, '', '/#/settings');
-        await loadMeta();
-        route();
+    onEvent: (eventName) => {
+      if (eventName === 'OPEN_OAUTH') openedOauth = true;
+      if (eventName === 'HANDOFF') succeeded = true;
+      if (eventName === 'FAIL_OAUTH') {
+        oauthFailed = true;
+        offerFallback({
+          title: 'Bank sign-in window could not open',
+          message: "Your browser may have blocked the bank's sign-in window.",
+        });
+      }
+      if (eventName === 'CLOSE_OAUTH' && openedOauth && !succeeded) {
+        oauthFailed = true;
+      }
+    },
+    onSuccess: (publicToken, metadata) => {
+      succeeded = true;
+      localStorage.removeItem('plaidLink');
+      if (receivedRedirectUri) history.replaceState(null, '', '/#/settings');
+      if (session.connectionId != null) {
+        deliverPendingLinkComplete({ sessionId: session.sessionId, kind: 'update' });
+      } else {
+        const attemptId = metadata?.link_session_id || '';
+        deliverPendingLinkComplete({
+          sessionId: session.sessionId,
+          kind: 'new',
+          publicToken,
+          attemptId,
+        });
       }
     },
     onExit: (err) => {
       localStorage.removeItem('plaidLink');
-      if (err) showMessage(`Plaid closed: ${err.display_message || err.error_message || err.error_code}`, true);
+      if (succeeded) return;
+      if (oauthFailed || openedOauth) {
+        offerFallback({
+          title: 'Bank sign-in window could not open',
+          message: "Your browser may have blocked the bank's sign-in window.",
+        });
+        return;
+      }
+      if (err) {
+        const detail = err.display_message || err.error_message || err.error_code || 'Plaid closed before finishing.';
+        offerFallback({
+          title: 'Plaid closed before finishing',
+          message: `${detail} You can open Plaid in a new tab instead using the same link session.`,
+          allowTryInPage: true,
+        });
+        return;
+      }
+      // Nothing fails silently (H3): leaving Plaid cleanly still offers clear next steps.
+      offerFallback({
+        title: 'You left Plaid before finishing',
+        message: 'No bank was linked yet. You can try again in this page or open Plaid in a new tab.',
+        allowTryInPage: true,
+      });
     },
   });
   handler.open();
@@ -2917,11 +3756,18 @@ window.addEventListener('resize', () => {
 (async () => {
   try {
     await Promise.all([loadStatus(), loadMeta(), loadLayout()]);
+    // H2: resume any in-page link completion saved in sessionStorage across a
+    // reload or a forced sign-in redirect.
+    const pendingComplete = readPendingComplete();
+    if (pendingComplete) {
+      deliverPendingLinkComplete(pendingComplete);
+    }
     // Returning from a bank's own login page (OAuth redirect, only used when
-    // PLAID_REDIRECT_URI is set): resume the Link session we started.
-    const saved = JSON.parse(localStorage.getItem('plaidLink') || 'null');
-    if (saved && new URLSearchParams(location.search).has('oauth_state_id')) {
-      await startLink(saved.linkToken, saved.connectionId, location.href);
+    // a redirect address is configured): resume the Link session we started.
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem('plaidLink') || 'null'); } catch { saved = null; }
+    if (saved && saved.linkToken && new URLSearchParams(location.search).has('oauth_state_id')) {
+      await startEmbeddedLink(saved, { receivedRedirectUri: location.href });
     }
     await route();
   } catch (err) {

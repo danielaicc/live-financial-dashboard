@@ -404,17 +404,20 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
   })()`);
   await focusElement(cdp, '#link-btn');
   await cdp.pressKey('Enter', 'Enter', 13);
-  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open)`);
-  await focusElement(cdp, '#ask-ok');
+  await cdp.waitFor(`Boolean(document.getElementById('link-dlg')?.open)`);
+  await focusElement(cdp, '#link-go-btn');
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`typeof window.__openedToken === 'string' && window.__openedToken.startsWith('link-')`);
+
+  // Expire 7a's pending session so 7b calls Plaid createLinkToken fresh and hits TRIAL_CONNECTION_LIMIT.
+  runtime.current.db.prepare(`UPDATE link_sessions SET status = 'expired'`).run();
 
   // 7b. Click Add account when Trial limit reached -> toast shows plain-language help title + action!
   fakeAcct.state.trialLimitReached = true;
   await focusElement(cdp, '#link-btn');
   await cdp.pressKey('Enter', 'Enter', 13);
-  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open)`);
-  await focusElement(cdp, '#ask-ok');
+  await cdp.waitFor(`Boolean(document.getElementById('link-dlg')?.open)`);
+  await focusElement(cdp, '#link-go-btn');
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`(document.getElementById('toasts')?.textContent || '').includes('Trial plan')`);
   const toastText = await cdp.evalJs(`document.getElementById('toasts').textContent`);

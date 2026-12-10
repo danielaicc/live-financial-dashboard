@@ -188,8 +188,12 @@ use D1 instead of steps 2 to 6.
 
 ## Linking banks from a phone
 
-Banks that log in on their own website need `PLAID_REDIRECT_URI` set to your
-https address. See [PLAID.md](PLAID.md#banks-that-log-in-on-their-own-website-oauth).
+No redirect address or extra Plaid setup is needed. On a phone, tablet,
+home-screen app, or plain `http://` address, the dashboard opens Plaid in a
+new tab automatically so your bank's sign-in works without pop-ups or
+`PLAID_REDIRECT_URI`. See
+[PLAID.md](PLAID.md#banks-that-log-in-on-their-own-website-oauth-and-linking-from-a-phone)
+for details and optional advanced settings.
 
 ## Backups
 

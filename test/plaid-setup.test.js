@@ -38,6 +38,22 @@ async function jsonReq(base, reqPath, { method = 'GET', body, cookie } = {}) {
   return { status: res.status, headers: res.headers, json, text };
 }
 
+let linkViaSessionSeq = 0;
+async function linkViaSession(base, { publicToken, attemptId, acknowledgedSlot = true, cookie } = {}) {
+  const sess = await jsonReq(base, '/api/link/sessions', {
+    method: 'POST',
+    body: acknowledgedSlot ? { acknowledgedSlot: true } : {},
+    cookie,
+  });
+  if (sess.status !== 200) return sess;
+  linkViaSessionSeq += 1;
+  return jsonReq(base, `/api/link/sessions/${sess.json.sessionId}/complete`, {
+    method: 'POST',
+    body: { publicToken, attemptId: attemptId || `att-setup-${linkViaSessionSeq}` },
+    cookie,
+  });
+}
+
 async function loginOn(base, password) {
   const res = await fetch(`${base}/login`, {
     method: 'POST',
@@ -491,7 +507,7 @@ test('PR-06: different client_id with Production connections requires confirm RE
     assert.equal((await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { clientId: 'acct-one-1111', secret: 'sb-one-secret', expect: 'sandbox' } })).status, 200);
     assert.equal((await jsonReq(base, '/api/setup/plaid/keys', { method: 'POST', body: { secret: 'pr-one-secret', expect: 'production' } })).status, 200);
     assert.equal((await jsonReq(base, '/api/setup/plaid/go-live', { method: 'POST', body: { plan: 'trial', backup: 'skipped', understoodLifetimeLimit: true } })).status, 200);
-    assert.equal((await jsonReq(base, '/api/link/exchange', { method: 'POST', body: { publicToken: 'pub-acct-1' } })).status, 200);
+    assert.equal((await linkViaSession(base, { publicToken: 'pub-acct-1' })).status, 200);
 
     // Attempt switching to account 2 without confirm -> 409 KEYS_BELONG_TO_ANOTHER_ACCOUNT.
     const refused = await jsonReq(base, '/api/setup/plaid/keys', {
@@ -743,10 +759,7 @@ test('PR-06 (D7): Production connection counter never drops on delete, ignores o
     assert.equal(appSt0.json.connectionLimit, 10);
 
     // Link a new Production bank -> used becomes 2 and row records fpA.
-    const exch = await jsonReq(base, '/api/link/exchange', {
-      method: 'POST',
-      body: { publicToken: 'pub-counter-2' },
-    });
+    const exch = await linkViaSession(base, { publicToken: 'pub-counter-2' });
     assert.equal(exch.status, 200);
     const linkedRow = runtime.current.db
       .prepare('SELECT plaid_client FROM connections WHERE id = ?')
@@ -761,21 +774,21 @@ test('PR-06 (D7): Production connection counter never drops on delete, ignores o
 
     // If Plaid itself answers TRIAL_CONNECTION_LIMIT, raise high-water counter to limit (10) -> next link refused with 409!
     fakeAcct.state.trialLimitReached = true;
-    const hitLimit = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+    const hitLimit = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: { acknowledgedSlot: true } });
     assert.equal(hitLimit.status, 502);
     assert.equal(hitLimit.json.code, 'TRIAL_CONNECTION_LIMIT');
     assert.ok(hitLimit.json.help?.title);
     fakeAcct.state.trialLimitReached = false;
 
     assert.equal((await jsonReq(base, '/api/setup/plaid')).json.connections.used, 10);
-    const blocked = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+    const blocked = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: { acknowledgedSlot: true } });
     assert.equal(blocked.status, 409);
 
-    // Switching plan to "paid" removes the app limit (limit = 0) and lets link tokens proceed.
+    // Switching plan to "paid" removes the app limit (limit = 0) and lets link sessions proceed.
     const paidRes = await jsonReq(base, '/api/setup/plaid/plan', { method: 'POST', body: { plan: 'paid' } });
     assert.equal(paidRes.status, 200);
     assert.equal(paidRes.json.status.connections.limit, 0);
-    const allowedPaid = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+    const allowedPaid = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: { acknowledgedSlot: true } });
     assert.equal(allowedPaid.status, 200);
   } finally {
     await runtime.stop();
@@ -956,9 +969,9 @@ test('PR-06: advanced saves and clears linkMode and redirectUri, refuses http://
   }
 });
 
-// --- 10. Liabilities auto-fallback and self-heal on /api/link/token ----------
+// --- 10. Liabilities auto-fallback and self-heal on /api/link/sessions -------
 
-test('PR-06: /api/link/token retries without Liabilities when missing, records missing, and self-heals to ok on later success', { timeout: 15_000 }, async () => {
+test('PR-06: /api/link/sessions retries without Liabilities when missing, records missing, and self-heals to ok on later success', { timeout: 15_000 }, async () => {
   const dir = mkTmpDir();
   const fakeAcct = createFakePlaidAccount({
     clientId: 'liab-client-1',
@@ -986,15 +999,22 @@ test('PR-06: /api/link/token retries without Liabilities when missing, records m
     const addrs = await runtime.start();
     const base = `http://127.0.0.1:${addrs.main.port}`;
 
-    // 1. Liabilities off at Plaid -> /api/link/token retries without it, succeeds, and records "missing".
-    const tok1 = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+    // 1. Liabilities off at Plaid -> /api/link/sessions retries without it, succeeds, and records "missing".
+    const tok1 = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: {} });
     assert.equal(tok1.status, 200);
     assert.ok(tok1.json.linkToken);
     assert.equal((await jsonReq(base, '/api/setup/plaid')).json.products.sandbox.liabilities, 'missing');
 
-    // 2. User turns Liabilities on at Plaid -> next /api/link/token succeeds on first try and records "ok"!
+    // Finish the first session so the next POST /api/link/sessions creates a fresh token rather than reusing it.
+    const done1 = await jsonReq(base, `/api/link/sessions/${tok1.json.sessionId}/complete`, {
+      method: 'POST',
+      body: { publicToken: 'pub-liab-1', attemptId: 'att-liab-1' },
+    });
+    assert.equal(done1.status, 200);
+
+    // 2. User turns Liabilities on at Plaid -> next /api/link/sessions succeeds on first try and records "ok"!
     fakeAcct.account.enabledProducts = ['transactions', 'liabilities'];
-    const tok2 = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+    const tok2 = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: {} });
     assert.equal(tok2.status, 200);
     assert.equal((await jsonReq(base, '/api/setup/plaid')).json.products.sandbox.liabilities, 'ok');
   } finally {
@@ -1324,22 +1344,35 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
   {
     const dir = mkTmpDir('pfd-item1b-');
     const fakeAcct = createFakePlaidAccount();
-    let modeReloadGate = null;
-    let modeReloadEntered = null;
-    let releaseModeReload = null;
+    let holdNextExchange = false;
+    let exchangeEntered = null;
+    let exchangeGate = null;
+    let releaseExchange = null;
     let blockNextReload = false;
 
     const runtime = createRuntime({
       env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
       loadDotenv: false,
       dataDir: dir,
-      plaidFactory: fakeAcct.factory,
+      plaidFactory: (cfg) => {
+        const baseClient = fakeAcct.factory(cfg);
+        const origExchange = baseClient.exchangePublicToken.bind(baseClient);
+        return {
+          ...baseClient,
+          async exchangePublicToken(publicToken, opts) {
+            if (holdNextExchange) {
+              holdNextExchange = false;
+              exchangeEntered?.();
+              await exchangeGate;
+            }
+            return origExchange(publicToken, opts);
+          },
+        };
+      },
       linkGuard: {
         async checkReloadAllowed() {
           if (blockNextReload) {
             blockNextReload = false;
-            modeReloadEntered?.();
-            await modeReloadGate;
             throw new Error('forced mode switch failure');
           }
         },
@@ -1349,7 +1382,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       error: () => {},
     });
     t.after(async () => {
-      releaseModeReload?.();
+      releaseExchange?.();
       await runtime.stop();
       fs.rmSync(dir, { recursive: true, force: true });
     });
@@ -1387,41 +1420,45 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
 
       // Link bank #1 -> counter = 1.
       const fp = clientFingerprint(fakeAcct.account.clientId);
-      assert.equal(
-        (await jsonReq(base, '/api/link/exchange', { method: 'POST', body: { publicToken: 'pub-1', institutionName: 'Bank 1' } })).status,
-        200
-      );
+      assert.equal((await linkViaSession(base, { publicToken: 'pub-1' })).status, 200);
       assert.equal(runtime.store.read().counters.productionConnections[fp], 1);
 
-      modeReloadGate = new Promise((r) => {
-        releaseModeReload = r;
+      // Start bank #2 exchange and pause it inside exchangePublicToken.
+      const sess2 = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: { acknowledgedSlot: true } });
+      assert.equal(sess2.status, 200);
+      exchangeGate = new Promise((r) => {
+        releaseExchange = r;
       });
-      const enteredPromise = new Promise((r) => {
-        modeReloadEntered = r;
+      const exchangeEnteredPromise = new Promise((r) => {
+        exchangeEntered = r;
       });
-      blockNextReload = true;
+      holdNextExchange = true;
+      const link2Promise = jsonReq(base, `/api/link/sessions/${sess2.json.sessionId}/complete`, {
+        method: 'POST',
+        body: { publicToken: 'pub-2', attemptId: 'att-rollback-2' },
+      });
+      await exchangeEnteredPromise;
 
+      // Start mode switch (snapshots counter = 1, writes mode = sandbox, waits for in-flight exchange #2).
+      blockNextReload = true;
       const modeSwitchPromise = jsonReq(base, '/api/setup/plaid/mode', {
         method: 'POST',
         body: { mode: 'sandbox' },
       });
-      await enteredPromise;
+      // Give mode switch a moment to snapshot settings and enter waitForInFlightExchange.
+      await new Promise((r) => setTimeout(r, 40));
 
-      // Link bank #2 concurrently while mode switch A is mid-reload -> counter bumps to 2.
-      const link2 = await jsonReq(base, '/api/link/exchange', {
-        method: 'POST',
-        body: { publicToken: 'pub-2', institutionName: 'Bank 2' },
-      });
+      // Release bank #2 exchange -> bumps Production counter to 2 while mode switch is mid-reload!
+      releaseExchange();
+      const link2 = await link2Promise;
       assert.equal(link2.status, 200);
-      assert.equal(runtime.store.read().counters.productionConnections[fp], 2);
 
-      releaseModeReload();
       const modeRes = await modeSwitchPromise;
       assert.equal(modeRes.status, 500);
       assert.equal(runtime.store.read().counters.productionConnections[fp], 2, 'rollback must never revert concurrent Production counter bumps');
       assert.equal(runtime.store.read().mode, 'real', 'mode itself was rolled back cleanly');
     } finally {
-      releaseModeReload?.();
+      releaseExchange?.();
       await runtime.stop();
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1654,9 +1691,9 @@ test('PR-06 (Item 2): upgrade from main persists pre-existing Production row cou
   }
 });
 
-// --- 17. Review Item 3: corrupt settings.json after startup never breaks /api/status or /api/link/exchange ---
+// --- 17. Review Item 3: corrupt settings.json after startup never breaks /api/status or link completion ---
 
-test('PR-06 (Item 3): damaged settings.json after startup does not 500 GET /api/status or POST /api/link/exchange', { timeout: 15_000 }, async () => {
+test('PR-06 (Item 3): damaged settings.json after startup does not 500 GET /api/status or link session completion', { timeout: 15_000 }, async () => {
   const dir = mkTmpDir('pfd-item3-');
   const fakeAcct = createFakePlaidAccount();
   const runtime = createRuntime({
@@ -1706,10 +1743,7 @@ test('PR-06 (Item 3): damaged settings.json after startup does not 500 GET /api/
     const st = await jsonReq(base, '/api/status');
     assert.equal(st.status, 200);
 
-    const ex = await jsonReq(base, '/api/link/exchange', {
-      method: 'POST',
-      body: { publicToken: 'pub-after-corrupt' },
-    });
+    const ex = await linkViaSession(base, { publicToken: 'pub-after-corrupt' });
     assert.equal(ex.status, 200);
     const count = runtime.current.db.prepare('SELECT COUNT(*) FROM connections').pluck().get();
     assert.equal(count, 1, 'connection row must still be saved in SQLite when settings.json is damaged');
@@ -2080,7 +2114,7 @@ test('PR-06 (Item 9): step-up and other-account checks are re-enforced inside th
             barrierArrivals++;
             if (barrierArrivals >= 2) releaseStepUpBarrier?.();
             await stepUpBarrier;
-          } else if (barrierMode === 'other_account' && cfg.env === 'production') {
+          } else if (barrierMode === 'other_account' && cfg.env === 'production' && cfg.clientId === 'race-client-2') {
             otherAcctEntered?.();
             await otherAcctGate;
           }
@@ -2178,10 +2212,7 @@ test('PR-06 (Item 9): step-up and other-account checks are re-enforced inside th
     await otherEnteredPromise;
 
     // While switchPromise is paused inside verifyKeyPair, link a real bank under race-client-1!
-    const linked = await jsonReq(localBase, '/api/link/exchange', {
-      method: 'POST',
-      body: { publicToken: 'pub-overlap-1' },
-    });
+    const linked = await linkViaSession(localBase, { publicToken: 'pub-overlap-1' });
     assert.equal(linked.status, 200);
 
     releaseOtherAcct();
@@ -2434,10 +2465,7 @@ test('PR-06 (Item 13): changing client_id when saving Production secret clears l
     );
 
     // Seed a Production row under acct-orig-1 so confirm: 'REPLACE' is exercised too.
-    assert.equal(
-      (await jsonReq(base, '/api/link/exchange', { method: 'POST', body: { publicToken: 'pub-a', institutionName: 'Orig Bank' } })).status,
-      200
-    );
+    assert.equal((await linkViaSession(base, { publicToken: 'pub-a' })).status, 200);
 
     const switched = await jsonReq(base, '/api/setup/plaid/keys', {
       method: 'POST',
@@ -2595,20 +2623,14 @@ test('PR-06 (Item 17): input guards, self-test verifiedAt rules, counter semanti
     );
 
     // Link a Production bank, then wrong confirm: 'yes' for account change returns 409.
-    assert.equal(
-      (await jsonReq(base, '/api/link/exchange', { method: 'POST', body: { publicToken: 'pub-relink', institutionName: 'Bank R' } })).status,
-      200
-    );
+    assert.equal((await linkViaSession(base, { publicToken: 'pub-relink' })).status, 200);
     assert.equal((await jsonReq(base, '/api/setup/plaid')).json.connections.used, 1);
 
     // Relinking the exact same bank login (same provider_item_id) does NOT raise count!
     const existingItem = runtime.current.db.prepare('SELECT provider_item_id FROM connections LIMIT 1').get().provider_item_id;
     assert.ok(existingItem);
     relinkItemId = existingItem;
-    const sameItemEx = await jsonReq(base, '/api/link/exchange', {
-      method: 'POST',
-      body: { publicToken: 'pub-same-item', institutionName: 'Bank R' },
-    });
+    const sameItemEx = await linkViaSession(base, { publicToken: 'pub-same-item' });
     assert.equal(sameItemEx.status, 200);
     assert.equal((await jsonReq(base, '/api/setup/plaid')).json.connections.used, 1, 'relinking same provider_item_id must not raise count');
 
@@ -2622,24 +2644,21 @@ test('PR-06 (Item 17): input guards, self-test verifiedAt rules, counter semanti
     // Practice links do NOT raise Production counter.
     const usedBeforePractice = (await jsonReq(base, '/api/setup/plaid')).json.connections.used;
     assert.equal((await jsonReq(base, '/api/setup/plaid/mode', { method: 'POST', body: { mode: 'sandbox' } })).status, 200);
-    assert.equal(
-      (await jsonReq(base, '/api/link/exchange', { method: 'POST', body: { publicToken: 'pub-practice', institutionName: 'Practice Bank' } })).status,
-      200
-    );
+    assert.equal((await linkViaSession(base, { publicToken: 'pub-practice', acknowledgedSlot: false })).status, 200);
     assert.equal((await jsonReq(base, '/api/setup/plaid')).json.connections.used, usedBeforePractice);
     assert.equal((await jsonReq(base, '/api/setup/plaid/mode', { method: 'POST', body: { mode: 'real' } })).status, 200);
 
-    // Hit trial connection limit (10) -> POST /api/link/token returns 409 TRIAL_CONNECTION_LIMIT with help!
+    // Hit trial connection limit (10) -> POST /api/link/sessions returns 409 CONNECTION_LIMIT with help!
     const fp200 = clientFingerprint('g'.repeat(200));
     runtime.store.update((s) => {
       s.counters.productionConnections[fp200] = 10;
     });
-    const overLimit = await jsonReq(base, '/api/link/token', {
+    const overLimit = await jsonReq(base, '/api/link/sessions', {
       method: 'POST',
-      body: {},
+      body: { acknowledgedSlot: true },
     });
     assert.equal(overLimit.status, 409);
-    assert.equal(overLimit.json.code, 'TRIAL_CONNECTION_LIMIT');
+    assert.equal(overLimit.json.code, 'CONNECTION_LIMIT');
     assert.ok(overLimit.json.help?.title);
 
     // Help table rows + INVALID_PRODUCT bracketed text safety + links + AI-app dataStatus.
@@ -2803,16 +2822,13 @@ test('PR-06 (#57): connection count holds NULL-fingerprint rows, exchange TRIAL_
       assert.equal(switchRes.status, 409);
       assert.equal(switchRes.json.code, 'KEYS_BELONG_TO_ANOTHER_ACCOUNT');
 
-      // Remove the NULL row and test TRIAL_CONNECTION_LIMIT from Plaid on POST /api/link/exchange.
+      // Remove the NULL row and test TRIAL_CONNECTION_LIMIT from Plaid during link session exchange.
       runtime.current.db.prepare('DELETE FROM connections').run();
       exchangeThrowsTrialLimit = true;
-      const exLimit = await jsonReq(base, '/api/link/exchange', {
-        method: 'POST',
-        body: { publicToken: 'pub-hits-trial-limit' },
-      });
+      const exLimit = await linkViaSession(base, { publicToken: 'pub-hits-trial-limit' });
       exchangeThrowsTrialLimit = false;
-      assert.equal(exLimit.status, 502);
-      assert.equal(exLimit.json.code, 'TRIAL_CONNECTION_LIMIT');
+      assert.equal(exLimit.status, 200);
+      assert.equal(exLimit.json.status, 'failed');
       assert.match(exLimit.json.help?.title || '', /Trial plan/i);
       assert.equal(exLimit.json.help?.link, PLAID_LINKS.overview);
       assert.equal((await jsonReq(base, '/api/setup/plaid')).json.connections.used, 10, 'exchange TRIAL_CONNECTION_LIMIT must raise counter to limit');
@@ -3398,30 +3414,36 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
     assert.equal(bodies[1].additional_consented_products, undefined, 'includeLiabilities: false must omit additional_consented_products');
   }
 
-  // (b) /api/link/token retries without Liabilities ONLY when Liabilities alone is refused (NOT transactions or both).
+  // (b) /api/link/sessions retries without Liabilities ONLY when Liabilities alone is refused (NOT transactions or both).
   {
+    const { createLinkSessionRoutes, createLinkSessionsService } = await import('../src/services/linkSessions.js');
     const db = openDatabase(':memory:');
     let failMessage = 'not enabled: [transactions]';
     let calls = 0;
+    const fakePlaid = {
+      env: 'sandbox',
+      enabled: true,
+      async createLinkToken({ includeLiabilities = true } = {}) {
+        calls++;
+        if (includeLiabilities) {
+          throw new PlaidApiError('INVALID_PRODUCT', failMessage, 'INVALID_INPUT');
+        }
+        return { linkToken: 'lt-retry', expiration: '2026-12-05T00:00:00Z', hostedLinkUrl: 'https://secure.plaid.com/hl/retry' };
+      },
+    };
+    const linkSessions = createLinkSessionsService({ db, plaid: fakePlaid, environment: 'sandbox', autoPoll: false, error: () => {} });
     const app = createApp({
       db,
-      plaid: {
-        env: 'sandbox',
-        enabled: true,
-        async createLinkToken({ includeLiabilities = true } = {}) {
-          calls++;
-          if (includeLiabilities) {
-            throw new PlaidApiError('INVALID_PRODUCT', failMessage, 'INVALID_INPUT');
-          }
-          return { linkToken: 'lt-retry', expiration: '2026-12-05T00:00:00Z' };
-        },
-      },
+      plaid: fakePlaid,
+      routes: [createLinkSessionRoutes({ linkSessions })],
+      capabilities: { linkSessions: true },
     });
     const srv = await new Promise((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => resolve(s));
     });
     const base = `http://127.0.0.1:${srv.address().port}`;
     t.after(() => {
+      linkSessions.retire();
       srv.close();
       db.close();
     });
@@ -3430,24 +3452,25 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
       // Only transactions refused -> must NOT retry!
       calls = 0;
       failMessage = 'not enabled: [transactions]';
-      const rTx = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+      const rTx = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: {} });
       assert.equal(rTx.status, 502);
       assert.equal(calls, 1, 'must not retry without Liabilities when transactions was refused');
 
       // Both transactions and liabilities refused -> must NOT retry!
       calls = 0;
       failMessage = 'not enabled: [transactions, liabilities]';
-      const rBoth = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+      const rBoth = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: {} });
       assert.equal(rBoth.status, 502);
       assert.equal(calls, 1, 'must not retry without Liabilities when both transactions and liabilities were refused');
 
       // Only liabilities refused -> retries once with includeLiabilities: false!
       calls = 0;
       failMessage = 'not enabled: [liabilities]';
-      const rLiab = await jsonReq(base, '/api/link/token', { method: 'POST', body: {} });
+      const rLiab = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: {} });
       assert.equal(rLiab.status, 200);
       assert.equal(calls, 2);
     } finally {
+      linkSessions.retire();
       srv.close();
       db.close();
     }
@@ -3476,9 +3499,13 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
           if (refuseLiab && includeLiabilities) {
             throw new PlaidApiError('INVALID_PRODUCT', 'not enabled: [liabilities]', 'INVALID_INPUT');
           }
-          return { linkToken: 'lt-env', expiration: '2026-12-05T00:00:00Z' };
+          return { linkToken: 'lt-env', expiration: '2026-12-05T00:00:00Z', hostedLinkUrl: 'https://secure.plaid.com/hl/env' };
+        },
+        async getLinkSession() {
+          return { started: false, results: [], lastFinishedAt: null, lastExit: null };
         },
       }),
+      autoPollLinkSessions: false,
       log: () => {},
       warn: () => {},
       error: () => {},
@@ -3491,7 +3518,8 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
     try {
       const addrs = await rtEnv.start();
       const base = `http://127.0.0.1:${addrs.main.port}`;
-      assert.equal((await jsonReq(base, '/api/link/token', { method: 'POST', body: {} })).status, 200);
+      const firstSess = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: {} });
+      assert.equal(firstSess.status, 200);
       assert.equal(
         (await jsonReq(base, '/api/setup/plaid')).json.products.sandbox.liabilities,
         'missing',
@@ -3499,8 +3527,10 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
       );
       assert.equal(fs.existsSync(rtEnv.store.path), false, 'env-managed runtime must not write settings.json');
 
+      // Mark first session expired so the next POST /api/link/sessions calls createLinkToken again.
+      rtEnv.current.db.prepare(`UPDATE link_sessions SET status = 'expired' WHERE id = ?`).run(firstSess.json.sessionId);
       refuseLiab = false;
-      assert.equal((await jsonReq(base, '/api/link/token', { method: 'POST', body: {} })).status, 200);
+      assert.equal((await jsonReq(base, '/api/link/sessions', { method: 'POST', body: {} })).status, 200);
       assert.equal(
         (await jsonReq(base, '/api/setup/plaid')).json.products.sandbox.liabilities,
         'ok',
@@ -3511,7 +3541,7 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
       fs.rmSync(dirEnv, { recursive: true, force: true });
     }
 
-    // App-managed keys + damaged settings.json -> recording Liabilities status must NOT break /api/link/token!
+    // App-managed keys + damaged settings.json -> recording Liabilities status must NOT break /api/link/sessions!
     const dirDmg = mkTmpDir('pfd-57-liab-dmg-');
     const fakeAcct = createFakePlaidAccount();
     let refuseDmgLiab = true;
@@ -3531,6 +3561,7 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
           },
         };
       },
+      autoPollLinkSessions: false,
       log: () => {},
       warn: () => {},
       error: () => {},
@@ -3553,9 +3584,11 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
       // Corrupt settings.json, then trigger BOTH 'missing' and 'ok' Liabilities recordings -> both must return 200!
       fs.writeFileSync(rtDmg.store.path, '{corrupt settings', 'utf8');
       refuseDmgLiab = true;
-      assert.equal((await jsonReq(base, '/api/link/token', { method: 'POST', body: {} })).status, 200);
+      const dmg1 = await jsonReq(base, '/api/link/sessions', { method: 'POST', body: {} });
+      assert.equal(dmg1.status, 200);
+      rtDmg.current.db.prepare(`UPDATE link_sessions SET status = 'expired' WHERE id = ?`).run(dmg1.json.sessionId);
       refuseDmgLiab = false;
-      assert.equal((await jsonReq(base, '/api/link/token', { method: 'POST', body: {} })).status, 200);
+      assert.equal((await jsonReq(base, '/api/link/sessions', { method: 'POST', body: {} })).status, 200);
     } finally {
       await rtDmg.stop();
       fs.rmSync(dirDmg, { recursive: true, force: true });

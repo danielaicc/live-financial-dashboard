@@ -111,17 +111,24 @@ rates** button (a one-time OK that does **not** use a new connection).
 Interest you were actually charged is always shown either way because it
 comes from your transactions.
 
-## Banks that log in on their own website (OAuth)
+## Banks that log in on their own website (OAuth) and linking from a phone
 
-Many large banks send you to their own website to approve access:
+Many large banks send you to their own website to approve access. **No redirect
+address is needed by default:**
 
-- On a computer this normally opens in a pop-up and just works. If nothing
-  appears, allow pop-ups for the dashboard's address.
-- On a phone, or when a pop-up is blocked, the bank needs to send you back
-  to your dashboard over **https** ([HOSTING.md](HOSTING.md)): register your
-  dashboard's https address (for example `https://finance.example.com/`)
-  under <https://dashboard.plaid.com/developers/api> (**Allowed redirect
-  URIs**).
+- On a **phone, tablet, home-screen app, in-app browser, or plain `http://`
+  address**, the dashboard automatically opens Plaid in a new tab (Hosted
+  Link). Plaid handles the bank's own sign-in in that tab and returns you to
+  the dashboard when finished.
+- On a **desktop computer** over `https://` or `http://localhost`, Plaid opens
+  in the page. If a pop-up blocker or ad blocker stops it, the dashboard offers
+  **Open Plaid in a new tab instead** for the same link session — no extra
+  connection slot is used.
+- You can change how Plaid opens at any time under **Banks & sync → Advanced**
+  (or via `PLAID_LINK_MODE=auto|hosted|embedded`). If you prefer in-page OAuth
+  on a public `https://` address, **Advanced** also shows the exact optional
+  redirect address to add under <https://dashboard.plaid.com/developers/api>
+  (**Allowed redirect URIs**).
 - After Trial or Production approval, some OAuth banks take 1 to 2 days to
   become available. Check the
   [bank access status page](https://dashboard.plaid.com/activity/status/oauth-institutions).
@@ -139,7 +146,7 @@ paths and device addresses).
 | "That is your Production secret" / "That is your Sandbox secret" | Paste the secret labelled for the step you are on from <https://dashboard.plaid.com/developers/keys>. |
 | "Plaid did not recognise those keys" | Copy both `client_id` and `secret` again and check they are not swapped or cut off. |
 | "Your Plaid account is not approved for real banks yet" | Finish the Trial plan application at <https://dashboard.plaid.com/trial-plan> and wait for a Production secret to appear. |
-| "Could not load Plaid" | An ad blocker or network filter is blocking `cdn.plaid.com`. Allow it for your dashboard. |
+| "Could not load Plaid" | Click **Open Plaid in a new tab instead**, or allow `cdn.plaid.com` in your ad blocker. |
 | A bank shows **The bank needs you to sign in again** | Click **Reconnect**. It does not use a new connection. |
 | A bank shows **The bank shared no accounts** | Click **Reconnect** and select the accounts you want to share. |
 | Transactions missing right after linking | Plaid gathers history over a few minutes. The app syncs again after 1 and 5 minutes, or click **Sync now**. |
@@ -164,5 +171,7 @@ those values take precedence and the **Banks & sync** wizard switches to a
 read-only view until you remove them from the environment.
 
 Optional environment settings: `PLAID_COUNTRY_CODES=US,CA`,
-`PLAID_LANGUAGE=en`, and `PLAID_REDIRECT_URI=https://your-address/`.
+`PLAID_LANGUAGE=en`, `PLAID_LINK_MODE=auto` (`auto`, `hosted`, or `embedded`),
+and (only for optional in-page OAuth over https)
+`PLAID_REDIRECT_URI=https://your-address/`.
 Amounts are displayed in US dollars throughout the app for now.
