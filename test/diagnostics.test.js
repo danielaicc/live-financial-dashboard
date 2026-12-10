@@ -1269,9 +1269,8 @@ test('PR-11 (Item 6, Browser): Copy, Download, and bundle.txt produce identical 
   noDiagServer = await new Promise((resolve) => {
     const s = noDiagApp.listen(0, '127.0.0.1', () => resolve(s));
   });
-  cdp = await createCdpClient(chromePath, { prefix: 'pfd-diag-cdp-' });
-  try {
-    await runtime.start();
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-diag-cdp-', signal: t.signal });
+  await runtime.start();
     const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
     const noDiagBase = `http://127.0.0.1:${noDiagServer.address().port}`;
 
@@ -1476,13 +1475,6 @@ test('PR-11 (Item 6, Browser): Copy, Download, and bundle.txt produce identical 
     );
     assert.equal(noDiagView.diagHidden, true, 'diagnostics view must stay hidden without capability');
     assert.equal(noDiagView.overviewVisible, true, 'navigating to #/diagnostics without capability falls back to overview');
-  } finally {
-    await cdp.close();
-    await runtime.stop();
-    noDiagServer.close();
-    noDiagDb.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 // --- Issue #54: Diagnostics follow-up unit tests ---

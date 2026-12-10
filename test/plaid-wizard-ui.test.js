@@ -97,7 +97,7 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-cdp-' });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-cdp-', signal: t.signal });
 
   await runtime.start();
   const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
@@ -474,7 +474,7 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-stepup-cdp-' });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-stepup-cdp-', signal: t.signal });
 
   runtime.store.update((s) => {
     s.plaid.clientId = fakeAcct.account.clientId;
@@ -639,7 +639,7 @@ test('PR-07 (Browser): connections list inserts server status_text & error_help 
   noSetupServer = await new Promise((resolve) => {
     const s = noSetupApp.listen(0, '127.0.0.1', () => resolve(s));
   });
-  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-misc-cdp-' });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-misc-cdp-', signal: t.signal });
 
   await rtEnv.start();
   // Seed a bank with ITEM_NOT_FOUND and a bank with markup in institution_name & error_code.
