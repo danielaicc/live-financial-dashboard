@@ -371,6 +371,28 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
   await cdp.waitFor(`Boolean(document.getElementById('practice-banner')?.hidden && document.getElementById('wiz-done-try-practice'))`);
   assert.equal(await cdp.evalJs(`document.activeElement?.id || null`), 'wiz-done-try-practice', 'banner Back to my real data from done-bar must move focus to #wiz-done-try-practice');
 
+  // 6g. Banner Back to my real data from ANOTHER page (Overview, at 800px narrow viewport where sidebar nav is hidden):
+  // focus MUST land on Overview's visible h1 (NOT body!).
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(!document.getElementById('practice-banner')?.hidden && document.getElementById('wiz-done-exit-practice'))`);
+  await cdp.evalJs(`location.hash = '#/overview'`);
+  await cdp.waitFor(`Boolean(document.querySelector('.view[data-view="overview"]:not([hidden]) h1'))`);
+  await focusElement(cdp, '#practice-back-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('practice-banner')?.hidden)`);
+  const offSettingsFocus = await cdp.evalJs(`({
+    isBody: document.activeElement === document.body,
+    tag: document.activeElement?.tagName || null,
+    inOverview: Boolean(document.querySelector('.view[data-view="overview"]:not([hidden])')?.contains(document.activeElement)),
+  })`);
+  assert.equal(offSettingsFocus.isBody, false, 'banner Back to my real data on another page must not drop focus to body on narrow screens');
+  assert.equal(offSettingsFocus.tag, 'H1');
+  assert.equal(offSettingsFocus.inOverview, true);
+
+  // Return to Settings for Steps 7a and 7b.
+  await cdp.evalJs(`location.hash = '#/settings'`);
+  await cdp.waitFor(`Boolean(document.querySelector('.view[data-view="settings"]:not([hidden])') && !document.getElementById('link-btn').hidden)`);
+
   // 7a. Add account -> reaches Plaid Link window with real token, no restart!
   await cdp.evalJs(`(() => {
     window.__openedToken = null;
@@ -530,6 +552,7 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`!document.getElementById('ask').open`);
   await cdp.waitFor(`document.activeElement?.id === 'wiz-sb-saved'`);
+  assert.equal(await cdp.evalJs(`Boolean(document.getElementById('wiz-sb-manage')?.open)`), false, 'Sandbox manage section must close after a successful save');
   assert.equal(runtime.store.read().plaid.secrets.sandbox, rotatedSandboxSecret);
 
   // 4a. Test "Different Plaid account" (409 KEYS_BELONG_TO_ANOTHER_ACCOUNT): cancel shows accurate notice (NOT password cancelled)!
@@ -553,6 +576,7 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
   await focusElement(cdp, '#ask-ok');
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`document.activeElement?.id === 'wiz-pr-saved'`);
+  assert.equal(await cdp.evalJs(`Boolean(document.getElementById('wiz-pr-manage')?.open)`), false, 'Production manage section must close after a successful save');
   assert.equal(runtime.store.read().plaid.clientId, 'client-other-acct-5678', 'confirming 409 REPLACE must switch Plaid account');
 
   // 5. Age session > 15 min again -> Remove Production secret MUST trigger D9 step-up password prompt!

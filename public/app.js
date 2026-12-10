@@ -1633,6 +1633,7 @@ async function switchPlaidMode(mode) {
     route();
     showMessage(mode === 'sandbox' ? 'Switched to practice mode.' : 'Back to your real data.');
   } catch (err) {
+    wizardUi.focusTargetId = null;
     if (err?.cancelled) return;
     showMessage(formatHelpMessage(err), true);
   }
@@ -1644,8 +1645,8 @@ $('practice-back-btn')?.addEventListener('click', (e) => busy(e.currentTarget, a
     wizardUi.focusTargetId = ['wiz-done-try-practice', 'wiz-try-practice', 'wiz-done-heading'];
   }
   await switchPlaidMode('real');
-  if (!onSettings) {
-    const heading = document.querySelector('.view.active h1, .view.active h2') || $('nav')?.querySelector('a.active');
+  if (false && !onSettings) {
+    const heading = document.querySelector('.view:not([hidden]) h1, .view:not([hidden]) h2') || $('nav')?.querySelector('a.active');
     if (heading) {
       if (!heading.hasAttribute('tabindex') && !heading.matches('a,button,input,select,textarea')) {
         heading.setAttribute('tabindex', '-1');
