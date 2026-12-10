@@ -703,7 +703,11 @@ test('PR-09 (Browser, Live Demo): Add account shows the exact turned-off message
   await cdp.waitFor(`Boolean(document.getElementById('link-btn') && !document.getElementById('link-btn').hidden)`, 15_000);
 
   const demoCaps = await cdp.evalJs(`fetch('/api/status').then((r) => r.json()).then((d) => d.capabilities)`);
-  assert.equal(demoCaps.linkSessions, false, 'live demo must report capabilities.linkSessions === false');
+  assert.deepEqual(
+    demoCaps,
+    { plaidSetup: false, linkSessions: true, password: false, diagnostics: false, backups: false },
+    'live demo must declare only its tiny linkSessions route group (architecture D12)'
+  );
 
   await pressEnterOn(cdp, '#link-btn');
   await cdp.waitFor(`(document.getElementById('toasts')?.textContent || '').includes('turned off in this demo')`, 10_000);

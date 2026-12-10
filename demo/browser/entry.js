@@ -38,7 +38,7 @@ const ready = (async () => {
   for (const sql of migrations) raw.exec(sql);
   const db = adaptDatabase(raw);
   seedDemo(db, { environment: demoPlaid.env });
-  return createApp({ db, plaid: demoPlaid, routes: [demoLinkRoutes] });
+  return createApp({ db, plaid: demoPlaid, routes: [demoLinkRoutes], capabilities: { linkSessions: true } });
 })();
 
 const isApi = (url) => url.origin === location.origin && (url.pathname.startsWith('/api/') || url.pathname === '/logout');
