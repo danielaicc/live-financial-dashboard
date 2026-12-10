@@ -1210,9 +1210,14 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
             body: { publicToken: CANARIES.publicToken, attemptId: 'att-canary-1' },
           },
           'POST /api/link/sessions/:id/cancel': { params: { id: 'canary-missing-id' }, body: {} },
+          'GET /api/setup/password': {},
+          'POST /api/setup/password': {
+            body: { currentPassword: CANARIES.appPassword, newPassword: 'canary-new-password-1234' },
+            failBody: { newPassword: 'short' },
+          },
         },
       });
-      assert.equal(routeCount, 55, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 57, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

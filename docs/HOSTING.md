@@ -209,9 +209,37 @@ To restore, put the files back the same way before starting.
 
 ## Changing or resetting the password
 
-Edit `APP_PASSWORD` in `.env` (12 or more characters) and restart. Signed-in
-browsers stay signed in for up to 30 days; AI apps that were approved keep
-working until you run `npm run mcp:revoke -- --all`.
+### If you set the password in the app
+
+Open **Banks & sync → Sign-in password**:
+
+- **First time (setting a password):** must be done from the computer running
+  the dashboard. Choose a password of at least 12 characters. Sign-in switches
+  on without restarting the app.
+- **Changing from another device:** enter your current password and a new one.
+  If you signed in more than 15 minutes ago, the dashboard asks you to confirm
+  your password first. Your current browser stays signed in.
+- **Lost-password reset (no terminal needed):** sit at the computer running the
+  dashboard, open **Banks & sync → Sign-in password**, and enter a new password
+  (no current password is required on the computer itself).
+
+Changing an in-app password **immediately signs out every other browser and
+disconnects every AI app that was approved through sign-in**, across both the
+real and practice databases (and even if an older database backup is later
+restored).
+
+> **Fixed AI token note:** If you use a fixed `MCP_API_TOKEN` in `.env`
+> (created by `npm run mcp:setup`), changing your password does **not** change
+> or revoke that token. To replace or remove it, edit `MCP_API_TOKEN` in `.env`
+> and restart the app.
+
+### If `APP_PASSWORD` is set in `.env` or your host environment
+
+When `APP_PASSWORD` is set in `.env`, Docker, or a cloud host's environment
+variables, **Banks & sync** shows where to change it instead of a form. Edit
+`APP_PASSWORD` there (12 or more characters) and restart. Signed-in browsers
+stay signed in for up to 30 days; AI apps that were approved keep working until
+you run `npm run mcp:revoke -- --all`.
 
 ## Troubleshooting
 
@@ -219,7 +247,7 @@ working until you run `npm run mcp:revoke -- --all`.
 | --- | --- |
 | `Host not allowed` | You opened the app by a name it does not expect. Set `WEB_PUBLIC_URL` to your https address, or add the name or address to `ALLOWED_HOSTS`, and restart. |
 | `Cross-site request blocked` | Your reverse proxy or tunnel sent a different `Host` than the address in your browser. Set `WEB_PUBLIC_URL` to your https address (or add the public hostname to `ALLOWED_HOSTS`) and restart. |
-| `HOST=... needs a password` at startup | Run `./setup.sh`, or set `APP_PASSWORD` in `.env`. |
+| `HOST=... needs a password` at startup | Run `./setup.sh`, set `APP_PASSWORD` in `.env`, or start locally first and set a password in **Banks & sync → Sign-in password**. |
 | `address already in use` / `Port ... is already being used` | Something else uses the port, or the app is already running. Close the other program, set `PORT=3002` in `.env`, or stop the other copy. |
 | `The database library (better-sqlite3) failed to install` | Check your internet connection, confirm you have Node.js 22 or newer (`node -v`), and run `npm ci --omit=dev --ignore-scripts` in the dashboard folder. Once the dashboard opens, open **Banks & sync → Open diagnostics** and copy the support bundle if you need help. |
 | `The dashboard stopped while starting up` | Check the startup message printed by the launcher (for example a bad `.env` value or a corrupt `settings.json`), fix it, and start again. Once running, open **Banks & sync → Open diagnostics** and copy the support bundle if you need help. |

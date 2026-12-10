@@ -20,7 +20,20 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
  * `publicUrl` is the https address AI apps use (e.g. your Tailscale Funnel
  * URL). Without it, the server only works from this computer.
  */
-export function createMcpHttpApp({ db, environment, publicUrl, ownerPassphrase, apiToken, port = 3100, manual }) {
+export function createMcpHttpApp({
+  db,
+  environment,
+  publicUrl,
+  ownerPassphrase,
+  verifyPassword,
+  passwordChangedAt = null,
+  getPasswordChangedAt,
+  rateLimiter,
+  now,
+  apiToken,
+  port = 3100,
+  manual,
+}) {
   const baseUrl = new URL(publicUrl || `http://localhost:${port}`);
   const mcpUrl = new URL('/mcp', baseUrl);
   const allowedHosts = new Set([...LOCAL_HOSTS, baseUrl.hostname.toLowerCase()]);
@@ -38,7 +51,16 @@ export function createMcpHttpApp({ db, environment, publicUrl, ownerPassphrase, 
     next();
   });
 
-  const { provider, approveRouter } = createOAuthProvider({ db, ownerPassphrase, apiToken });
+  const { provider, approveRouter } = createOAuthProvider({
+    db,
+    ownerPassphrase,
+    verifyPassword,
+    passwordChangedAt,
+    getPasswordChangedAt,
+    rateLimiter,
+    now,
+    apiToken,
+  });
   app.use(approveRouter);
   app.use(
     mcpAuthRouter({

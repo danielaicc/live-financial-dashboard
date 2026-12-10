@@ -705,4 +705,9 @@ table.stack td > .tag { align-self: flex-start; }
 .conn-help { margin-top: 4px; font-size: 13px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
 .conn-help a { color: var(--accent-text); }
 
-
+/* In-app password settings (Issue #6, PR-10) */
+.pw-panel { display: grid; gap: 12px; }
+.pw-panel h2 { margin: 0; }
+.pw-panel p { margin: 0; }
+.pw-note { font-size: 13.5px; line-height: 1.5; }
+#pw-error:focus-visible, #pw-saved:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

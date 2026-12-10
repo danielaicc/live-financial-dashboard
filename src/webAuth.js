@@ -76,11 +76,21 @@ function hasSessionsTable(targetDb) {
   return Boolean(targetDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'web_sessions'").get());
 }
 
+/** Deletes web_sessions rows created before `minCreatedAt` (whole Unix seconds, D8). */
+export function purgeOlderWebSessions(targetDb, minCreatedAt) {
+  if (!Number.isInteger(minCreatedAt) || !hasSessionsTable(targetDb)) return 0;
+  return targetDb
+    .prepare("DELETE FROM web_sessions WHERE CAST(strftime('%s', created_at) AS INTEGER) < ?")
+    .run(minCreatedAt).changes;
+}
+
 export function createWebLogin({
   db,
   getDb,
   password,
   verifyPassword,
+  passwordChangedAt = null,
+  getPasswordChangedAt,
   publicPort,
   always = false,
   now = () => Date.now(),
@@ -89,6 +99,8 @@ export function createWebLogin({
   if (!password && !verifyPassword) throw new Error('A password is needed for sign-in (APP_PASSWORD).');
   ensureSessionsTable(db);
   const currentDb = typeof getDb === 'function' ? getDb : () => db;
+  const currentMinCreatedAt =
+    typeof getPasswordChangedAt === 'function' ? () => getPasswordChangedAt() : () => passwordChangedAt;
   const limiter = rateLimiter || createLoginRateLimiter({ now });
   const nowSeconds = () => Math.floor(now() / 1000);
   const checkPassword = verifyPassword || ((candidate) => secretsEqual(candidate, password));
@@ -114,6 +126,8 @@ export function createWebLogin({
       .prepare("SELECT expires_at, CAST(strftime('%s', created_at) AS INTEGER) AS created_at_epoch FROM web_sessions WHERE token_hash = ?")
       .get(hashHex(token));
     if (!row || row.expires_at <= nowSeconds()) return null;
+    const minCreatedAt = currentMinCreatedAt();
+    if (Number.isInteger(minCreatedAt) && row.created_at_epoch < minCreatedAt) return null;
     return { expiresAt: row.expires_at, createdAtEpoch: row.created_at_epoch };
   };
 
@@ -122,31 +136,47 @@ export function createWebLogin({
   const cookie = (req, value, maxAge) =>
     `${SESSION_COOKIE}=${value}; Path=/; HttpOnly;${viaHttps(req) ? ' Secure;' : ''} SameSite=Lax; Max-Age=${maxAge}`;
 
+  const issueSession = (req, res, { createdAtEpoch } = {}) => {
+    const activeDb = currentDb();
+    ensureSessionsTable(activeDb);
+    const nowTs = nowSeconds();
+    const minCreatedAt = currentMinCreatedAt();
+    const ts = Number.isInteger(createdAtEpoch)
+      ? createdAtEpoch
+      : Number.isInteger(minCreatedAt)
+        ? Math.max(nowTs, minCreatedAt)
+        : nowTs;
+    activeDb.prepare('DELETE FROM web_sessions WHERE expires_at < ?').run(nowTs);
+    const token = crypto.randomBytes(32).toString('base64url');
+    activeDb
+      .prepare("INSERT INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, datetime(?, 'unixepoch'))")
+      .run(hashHex(token), ts + SESSION_TTL_SECONDS, ts);
+    res.setHeader('Set-Cookie', cookie(req, token, SESSION_TTL_SECONDS));
+    return token;
+  };
+
   /** Routes for /login, /logout and /api/session. Mount before `guard`. */
   function routes(app) {
     app.get('/api/session', (req, res) => {
       res.json({ remote: isRemote(req), signedIn: !isRemote(req) || validSession(req) });
     });
 
-    app.post('/login', (req, res) => {
-      const who = visitor(req);
-      if (limiter.tooMany(who)) {
-        return res.status(429).json({ error: 'Too many wrong tries. Wait 15 minutes and try again.' });
+    app.post('/login', async (req, res, next) => {
+      try {
+        const who = visitor(req);
+        if (limiter.tooMany(who)) {
+          return res.status(429).json({ error: 'Too many wrong tries. Wait 15 minutes and try again.' });
+        }
+        const ok = await checkPassword(String(req.body?.password ?? '').trim());
+        if (!ok) {
+          limiter.recordFailure(who);
+          return res.status(401).json({ error: 'Wrong password.' });
+        }
+        issueSession(req, res);
+        res.json({ signedIn: true });
+      } catch (err) {
+        next(err);
       }
-      if (!checkPassword(String(req.body?.password ?? '').trim())) {
-        limiter.recordFailure(who);
-        return res.status(401).json({ error: 'Wrong password.' });
-      }
-      const activeDb = currentDb();
-      ensureSessionsTable(activeDb);
-      const ts = nowSeconds();
-      activeDb.prepare('DELETE FROM web_sessions WHERE expires_at < ?').run(ts);
-      const token = crypto.randomBytes(32).toString('base64url');
-      activeDb
-        .prepare("INSERT INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, datetime(?, 'unixepoch'))")
-        .run(hashHex(token), ts + SESSION_TTL_SECONDS, ts);
-      res.setHeader('Set-Cookie', cookie(req, token, SESSION_TTL_SECONDS));
-      res.json({ signedIn: true });
     });
 
     app.post('/logout', (req, res) => {
@@ -190,7 +220,7 @@ export function createWebLogin({
     return activeDb.prepare('DELETE FROM web_sessions').run().changes;
   }
 
-  const login = { routes, guard, revokeAll, isRemote, getSession, checkRecentSignIn };
+  const login = { routes, guard, revokeAll, isRemote, getSession, checkRecentSignIn, issueSession };
   login.requireRecentSignIn = requireRecentSignIn(login);
   return login;
 }
