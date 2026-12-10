@@ -21,7 +21,26 @@ async function focusElement(cdp, selector) {
 async function clearAndType(cdp, selector, text) {
   await focusElement(cdp, selector);
   await cdp.evalJs(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-  await cdp.typeText(text);
+  if (text) await cdp.typeText(text);
+  const after = await cdp.evalJs(`({
+    value: document.querySelector(${JSON.stringify(selector)})?.value ?? null,
+    activeId: document.activeElement?.id || null,
+    activeTag: document.activeElement?.tagName || null,
+  })`);
+  if (after.value !== text) {
+    throw new Error(`clearAndType(${selector}) expected ${JSON.stringify(text)} but got ${JSON.stringify(after.value)} (active=${after.activeTag}#${after.activeId})`);
+  }
+}
+
+async function openDisclosureByKey(cdp, detailsSelector, innerSelector) {
+  const isOpen = await cdp.evalJs(`Boolean(document.querySelector(${JSON.stringify(detailsSelector)})?.open)`);
+  if (!isOpen) {
+    await focusElement(cdp, `${detailsSelector} > summary`);
+    await cdp.pressKey('Enter', 'Enter', 13);
+  }
+  await cdp.waitFor(
+    `(() => { const d = document.querySelector(${JSON.stringify(detailsSelector)}); const el = document.querySelector(${JSON.stringify(innerSelector)}); return Boolean(d?.open && el && el.offsetParent !== null); })()`
+  );
 }
 
 test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservation, draft client_id, pre-response secret clearing, Step 6 help, Step 7 gates, and Link toast help', { timeout: 60_000 }, async (t) => {
@@ -106,6 +125,17 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
   assert.equal(initialCheck.sbSecretType, 'password', 'Sandbox secret field must be type="password"');
   assert.equal(initialCheck.sbSecretAuto, 'off', 'Sandbox secret field must have autocomplete="off"');
 
+  // 0. Blank/spaces-only client_id guard: shows "client_id is required" immediately, focuses #wiz-sb-client-id, and calls nothing on Plaid.
+  const callsBeforeBlank = fakeAcct.state.calls.length;
+  await clearAndType(cdp, '#wiz-sb-client-id', '   ');
+  await clearAndType(cdp, '#wiz-sb-secret', fakeAcct.account.sandboxSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(
+    `(() => { const h = document.getElementById('wiz-sb-help'); return Boolean(h && h.textContent.includes('client_id is required')); })()`
+  );
+  assert.equal(await cdp.evalJs(`document.activeElement?.id || null`), 'wiz-sb-client-id');
+  assert.equal(fakeAcct.state.calls.length, callsBeforeBlank, 'spaces-only client_id must be caught client-side before calling Plaid');
+
   // 1. Type client_id + Production secret into Step 3 (Sandbox) via real CDP keyboard input.
   // Hold the server check so we prove the secret input empties BEFORE the response returns!
   holdNextCreateLink = true;
@@ -186,6 +216,11 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
   await focusElement(cdp, '#practice-back-btn');
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`Boolean(document.getElementById('practice-banner')?.hidden && document.getElementById('wiz-try-practice'))`);
+  assert.equal(
+    await cdp.evalJs(`document.activeElement?.id || null`),
+    'wiz-try-practice',
+    'Back to my real data in the banner must move focus to a staying wizard button, not body'
+  );
 
   // 4. Step 5: collapsed "I am on a paid plan" section exists with all 5 steps.
   const paidSummary = await cdp.evalJs(`({
@@ -195,7 +230,10 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
   assert.equal(paidSummary.open, false);
   assert.equal(paidSummary.items, 5);
 
-  // 5a. Step 6: Paste Sandbox secret (wrong env!) -> Step 6 help box appears, secret clears BEFORE server response!
+  // 5a. Step 6: Open optional different client_id via keyboard, type draft client_id + Sandbox secret (wrong env!) ->
+  // Step 6 help box appears, secret clears BEFORE server response, AND draft Production client_id is kept!
+  await openDisclosureByKey(cdp, '#wiz-pr-form details', '#wiz-pr-client-id');
+  await clearAndType(cdp, '#wiz-pr-client-id', fakeAcct.account.clientId);
   holdNextCreateLink = true;
   const prWrongEntered = new Promise((r) => {
     createLinkEnteredResolve = r;
@@ -213,12 +251,15 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
   );
   const prWrongState = await cdp.evalJs(`({
     helpText: document.getElementById('wiz-pr-help')?.textContent || '',
+    prClientIdVal: document.getElementById('wiz-pr-client-id')?.value ?? '',
     activeId: document.activeElement?.id || null,
   })`);
   assert.match(prWrongState.helpText, /Sandbox secret/i);
+  assert.equal(prWrongState.prClientIdVal, fakeAcct.account.clientId, 'failed Production check must preserve typed different client_id');
   assert.equal(prWrongState.activeId, 'wiz-pr-help', 'focus must move to Step 6 help box after a failed check');
 
-  // 5b. Step 6: Paste valid Production secret -> verified, Step 7 becomes current!
+  // 5b. Step 6: Clear draft different client_id and paste valid Production secret -> verified, Step 7 becomes current!
+  await clearAndType(cdp, '#wiz-pr-client-id', '');
   await clearAndType(cdp, '#wiz-pr-secret', fakeAcct.account.productionSecret);
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`Boolean(document.getElementById('wiz-pr-saved'))`);
@@ -276,11 +317,19 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
   assert.equal(afterSkip.activeId, 'wiz-skip-backup-btn', 'focus must stay on Skip backup button after redraw');
   assert.equal(afterSkip.goLiveDisabled, true, 'Turn on real banks must stay disabled without Trial tick even when backup is chosen');
 
-  // 6d. Make a backup now via keyboard -> focus stays on #wiz-backup-btn!
+  // 6d. Make a backup now via keyboard -> focus stays on #wiz-backup-btn AND a real .db backup file is written on disk!
   await focusElement(cdp, '#wiz-backup-btn');
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`(document.getElementById('wiz-backup-status')?.textContent || '').includes('.db')`);
+  const backupStatusText = await cdp.evalJs(`document.getElementById('wiz-backup-status').textContent`);
   assert.equal(await cdp.evalJs(`document.activeElement?.id || null`), 'wiz-backup-btn', 'focus must stay on Make a backup button');
+  const backupDir = path.join(dir, 'backups');
+  const backupFiles = fs.existsSync(backupDir) ? fs.readdirSync(backupDir).filter((f) => f.endsWith('.db')) : [];
+  assert.ok(backupFiles.length >= 1, 'Make a backup now must actually create a backup .db file on disk via POST /api/backups');
+  assert.ok(
+    backupFiles.some((f) => backupStatusText.includes(f)),
+    `backup status (${backupStatusText}) must reference the real backup file on disk (${backupFiles.join(', ')})`
+  );
 
   // 6e. Now tick Trial ack -> Turn on real banks enables -> press Enter -> real banks active!
   await focusElement(cdp, '#wiz-ack-limit');
@@ -299,10 +348,28 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
   })`);
   assert.match(liveState.usageText, /This dashboard has used 0 of 10/);
   assert.match(liveState.usageText, /Plaid.*own count/i);
+  assert.match(liveState.usageText, /it can be higher if you linked banks from another app or an earlier copy of this one/i);
   assert.equal(liveState.usageHref, 'https://dashboard.plaid.com/overview');
   assert.equal(liveState.badge, 'Real accounts');
   assert.equal(liveState.linkBtnVisible, true);
   assert.equal(liveState.activeId, 'wiz-done-heading');
+
+  // 6f. Done-bar Try practice mode / Back to my real data / banner Back buttons MUST all preserve keyboard focus!
+  await focusElement(cdp, '#wiz-done-try-practice');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(!document.getElementById('practice-banner')?.hidden && document.getElementById('wiz-done-exit-practice'))`);
+  assert.equal(await cdp.evalJs(`document.activeElement?.id || null`), 'wiz-done-exit-practice', 'done-bar Try practice mode must keep focus');
+
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('practice-banner')?.hidden && document.getElementById('wiz-done-try-practice'))`);
+  assert.equal(await cdp.evalJs(`document.activeElement?.id || null`), 'wiz-done-try-practice', 'done-bar Back to my real data must keep focus');
+
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(!document.getElementById('practice-banner')?.hidden && document.getElementById('wiz-done-exit-practice'))`);
+  await focusElement(cdp, '#practice-back-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('practice-banner')?.hidden && document.getElementById('wiz-done-try-practice'))`);
+  assert.equal(await cdp.evalJs(`document.activeElement?.id || null`), 'wiz-done-try-practice', 'banner Back to my real data from done-bar must move focus to #wiz-done-try-practice');
 
   // 7a. Add account -> reaches Plaid Link window with real token, no restart!
   await cdp.evalJs(`(() => {
@@ -404,21 +471,32 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
 
   const publicBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
 
-  // Sign in via keyboard on login.html
+  // Sign in via keyboard on login.html and wait for initial app boot to finish before opening Settings.
   await cdp.send('Page.navigate', { url: `${publicBase}/login.html` });
   await cdp.waitFor(`Boolean(document.querySelector('input[type="password"]'))`);
   await clearAndType(cdp, 'input[type="password"]', password);
   await cdp.pressKey('Enter', 'Enter', 13);
-  await cdp.waitFor(`location.pathname === '/' && Boolean(document.getElementById('nav'))`);
+  await cdp.waitFor(`location.pathname === '/' && Boolean(document.querySelector('.view[data-view="overview"]:not([hidden])'))`);
 
   // Age session > 15 min so overwriting or removing a key requires step-up.
   clockMs += 20 * 60 * 1000;
 
-  await cdp.send('Page.navigate', { url: `${publicBase}/#/settings` });
-  await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-manage'))`);
+  // Navigate to Settings via hash change after initial boot has settled (no full reload race).
+  await cdp.evalJs(`location.hash = '#/settings'`);
+  await cdp.waitFor(`Boolean(document.querySelector('#wiz-sb-manage > summary') && document.querySelector('#wiz-sb-manage > summary').offsetParent !== null)`);
 
-  // Open "Replace or remove Sandbox keys"
-  await cdp.evalJs(`document.getElementById('wiz-sb-manage').open = true`);
+  // Open "Replace or remove Sandbox keys" via keyboard Enter on its summary (Rule 13).
+  await openDisclosureByKey(cdp, '#wiz-sb-manage', '#wiz-sb-client-id');
+
+  // 0. Check Sandbox-only remove dialog wording (does NOT claim real syncing stops), then cancel!
+  await focusElement(cdp, '#wiz-rm-sb');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open)`);
+  const rmSbText = await cdp.evalJs(`document.getElementById('ask-text').textContent`);
+  assert.match(rmSbText, /real bank connections and automatic syncing keep working/i);
+  await focusElement(cdp, '#ask-cancel');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`!document.getElementById('ask').open && document.activeElement?.id === 'wiz-rm-sb'`);
 
   // 1. Submit rotated Sandbox secret -> step-up prompt appears -> test WRONG password -> stays open with "Wrong password."
   await clearAndType(cdp, '#wiz-sb-client-id', fakeAcct.account.clientId);
@@ -433,15 +511,17 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
   assert.equal(await cdp.evalJs(`document.getElementById('ask').open`), true, 'wrong password must keep prompt open');
   assert.equal(runtime.store.read().plaid.secrets.sandbox, fakeAcct.account.sandboxSecret, 'wrong password must NOT save secret');
 
-  // 2. Cancel the step-up prompt -> closes, shows "Not saved", and does NOT retry/save!
+  // 2. Cancel the step-up prompt -> closes, shows "Not saved", focuses #wiz-sb-help, keeps manage section open, and does NOT save!
   await focusElement(cdp, '#ask-cancel');
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`!document.getElementById('ask').open`);
   await cdp.waitFor(`(document.getElementById('wiz-sb-help')?.textContent || '').includes('Not saved')`);
+  assert.equal(await cdp.evalJs(`document.activeElement?.id || null`), 'wiz-sb-help', 'cancelled step-up must focus the Not saved notice');
+  assert.equal(await cdp.evalJs(`Boolean(document.getElementById('wiz-sb-manage')?.open)`), true, 'manage section must stay open across redraw');
   assert.equal(runtime.store.read().plaid.secrets.sandbox, fakeAcct.account.sandboxSecret, 'cancelled prompt must NOT save secret');
 
   // 3. Submit again and enter RIGHT password -> rotated Sandbox secret saves without retyping!
-  await cdp.evalJs(`document.getElementById('wiz-sb-manage').open = true`);
+  await openDisclosureByKey(cdp, '#wiz-sb-manage', '#wiz-sb-client-id');
   await clearAndType(cdp, '#wiz-sb-client-id', fakeAcct.account.clientId);
   await clearAndType(cdp, '#wiz-sb-secret', rotatedSandboxSecret);
   await cdp.pressKey('Enter', 'Enter', 13);
@@ -452,13 +532,21 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
   await cdp.waitFor(`document.activeElement?.id === 'wiz-sb-saved'`);
   assert.equal(runtime.store.read().plaid.secrets.sandbox, rotatedSandboxSecret);
 
-  // 4. Test "Different Plaid account" (409 KEYS_BELONG_TO_ANOTHER_ACCOUNT) confirm dialog sending confirm: "REPLACE"!
-  await cdp.waitFor(`Boolean(document.getElementById('wiz-pr-manage'))`);
-  await cdp.evalJs(`(() => {
-    document.getElementById('wiz-pr-manage').open = true;
-    document.querySelector('#wiz-pr-form details').open = true;
-  })()`);
+  // 4a. Test "Different Plaid account" (409 KEYS_BELONG_TO_ANOTHER_ACCOUNT): cancel shows accurate notice (NOT password cancelled)!
+  await openDisclosureByKey(cdp, '#wiz-pr-manage', '#wiz-pr-secret');
+  await openDisclosureByKey(cdp, '#wiz-pr-form details', '#wiz-pr-client-id');
   await clearAndType(cdp, '#wiz-pr-client-id', 'client-other-acct-5678');
+  await clearAndType(cdp, '#wiz-pr-secret', 'pr-secret-other-666666666666');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open && document.getElementById('ask-title').textContent.includes('different Plaid account'))`);
+  await focusElement(cdp, '#ask-cancel');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`!document.getElementById('ask').open && (document.getElementById('wiz-pr-help')?.textContent || '').includes('Plaid account was not changed')`);
+  const prCancelText = await cdp.evalJs(`document.getElementById('wiz-pr-help').textContent`);
+  assert.doesNotMatch(prCancelText, /Password confirmation/i, 'cancelling account switch must not say password confirmation was cancelled');
+  assert.equal(runtime.store.read().plaid.clientId, fakeAcct.account.clientId);
+
+  // 4b. Submit again and CONFIRM 409 dialog -> sends confirm: "REPLACE" and switches Plaid account!
   await clearAndType(cdp, '#wiz-pr-secret', 'pr-secret-other-666666666666');
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`Boolean(document.getElementById('ask')?.open && document.getElementById('ask-title').textContent.includes('different Plaid account'))`);
@@ -469,8 +557,7 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
 
   // 5. Age session > 15 min again -> Remove Production secret MUST trigger D9 step-up password prompt!
   clockMs += 20 * 60 * 1000;
-  await cdp.waitFor(`Boolean(document.getElementById('wiz-pr-manage'))`);
-  await cdp.evalJs(`document.getElementById('wiz-pr-manage').open = true`);
+  await openDisclosureByKey(cdp, '#wiz-pr-manage', '#wiz-rm-pr');
   await focusElement(cdp, '#wiz-rm-pr');
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`Boolean(document.getElementById('ask')?.open && document.getElementById('ask-title').textContent.includes('Remove'))`);

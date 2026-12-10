@@ -1631,7 +1631,22 @@ async function switchPlaidMode(mode) {
   }
 }
 
-$('practice-back-btn')?.addEventListener('click', (e) => busy(e.currentTarget, () => switchPlaidMode('real')));
+$('practice-back-btn')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+  const onSettings = location.hash.startsWith('#/settings');
+  if (onSettings) {
+    wizardUi.focusTargetId = ['wiz-done-try-practice', 'wiz-try-practice', 'wiz-done-heading'];
+  }
+  await switchPlaidMode('real');
+  if (!onSettings) {
+    const heading = document.querySelector('.view.active h1, .view.active h2') || $('nav')?.querySelector('a.active');
+    if (heading) {
+      if (!heading.hasAttribute('tabindex') && !heading.matches('a,button,input,select,textarea')) {
+        heading.setAttribute('tabindex', '-1');
+      }
+      heading.focus();
+    }
+  }
+}));
 
 async function loadStatus() {
   cache.delete('/api/status');
@@ -1710,8 +1725,8 @@ async function submitPlaidKeys({ clientId, secret, expect, formKind }) {
   if (formKind === 'sandbox') wizardUi.sandboxClientId = clientId || '';
   else wizardUi.productionClientId = clientId || '';
 
-  const showCancelled = () => {
-    const notice = { title: 'Not saved', action: 'Password confirmation was cancelled.' };
+  const showCancelled = (action = 'Password confirmation was cancelled.') => {
+    const notice = { title: 'Not saved', action };
     if (formKind === 'sandbox') {
       wizardUi.sandboxHelp = notice;
       wizardUi.sandboxInfo = null;
@@ -1747,7 +1762,7 @@ async function submitPlaidKeys({ clientId, secret, expect, formKind }) {
         danger: true,
       });
       if (!ok) {
-        showCancelled();
+        showCancelled('The Plaid account was not changed.');
         return null;
       }
       try {
@@ -1770,12 +1785,14 @@ async function submitPlaidKeys({ clientId, secret, expect, formKind }) {
     wizardUi.sandboxHelp = null;
     wizardUi.sandboxInfo = res.help || null;
     wizardUi.sbManageOpen = false;
+    if ($('wiz-sb-manage')) $('wiz-sb-manage').open = false;
     wizardUi.focusTargetId = 'wiz-sb-saved';
   } else {
     wizardUi.productionClientId = '';
     wizardUi.productionHelp = null;
     wizardUi.productionInfo = res.help || null;
     wizardUi.prManageOpen = false;
+    if ($('wiz-pr-manage')) $('wiz-pr-manage').open = false;
     wizardUi.focusTargetId = 'wiz-pr-saved';
   }
   showMessage(expect === 'sandbox' ? 'Sandbox keys verified and saved.' : 'Production secret verified and saved.');
@@ -1827,6 +1844,8 @@ async function removeSavedPlaidKeys(which) {
     wizardUi.productionClientId = '';
     wizardUi.sbManageOpen = false;
     wizardUi.prManageOpen = false;
+    if ($('wiz-sb-manage')) $('wiz-sb-manage').open = false;
+    if ($('wiz-pr-manage')) $('wiz-pr-manage').open = false;
     showMessage('Saved Plaid keys removed.');
     await loadMeta();
     await renderSettings();
@@ -1842,16 +1861,27 @@ async function removeSavedPlaidKeys(which) {
 function renderPlaidWizard(setup) {
   const host = $('plaid-wizard');
   if (!host) return;
+  const liveSbManage = host.querySelector('#wiz-sb-manage');
+  if (liveSbManage) wizardUi.sbManageOpen = liveSbManage.open;
+  const livePrManage = host.querySelector('#wiz-pr-manage');
+  if (livePrManage) wizardUi.prManageOpen = livePrManage.open;
+  const liveManage = host.querySelector('#wiz-manage-details');
+  if (liveManage) wizardUi.manageOpen = liveManage.open;
   const prevFocusId = host.contains(document.activeElement) && document.activeElement?.id ? document.activeElement.id : null;
   const links = setup.links || {};
 
   const restoreFocus = () => {
-    const targetId = wizardUi.focusTargetId || prevFocusId;
+    const rawTarget = wizardUi.focusTargetId || prevFocusId;
     wizardUi.focusTargetId = null;
-    if (!targetId) return;
-    const target = document.getElementById(targetId);
-    if (target && host.contains(target) && typeof target.focus === 'function') {
-      target.focus();
+    if (!rawTarget) return;
+    const candidates = Array.isArray(rawTarget) ? rawTarget : [rawTarget];
+    for (const targetId of candidates) {
+      if (!targetId) continue;
+      const target = document.getElementById(targetId);
+      if (target && host.contains(target) && typeof target.focus === 'function') {
+        target.focus();
+        return;
+      }
     }
   };
 
@@ -1915,9 +1945,15 @@ function renderPlaidWizard(setup) {
       e.preventDefault();
       const clientId = idInput.value;
       if (!clientId.trim()) {
+        wizardUi.sandboxClientId = '';
         wizardUi.sandboxHelp = { title: 'client_id is required', action: 'Paste your Plaid client_id before saving.' };
-        wizardUi.focusTargetId = 'wiz-sb-client-id';
-        idInput.focus();
+        wizardUi.sandboxInfo = null;
+        if (plaidSetupStatus) {
+          wizardUi.focusTargetId = 'wiz-sb-client-id';
+          renderPlaidWizard(plaidSetupStatus);
+        } else {
+          idInput.focus();
+        }
         return;
       }
       const secret = secretInput.value;
@@ -2256,6 +2292,7 @@ function renderPlaidWizard(setup) {
             understoodLifetimeLimit: wizardUi.plan === 'trial' ? Boolean(wizardUi.understood) : true,
           });
           wizardUi.manageOpen = false;
+          if ($('wiz-manage-details')) $('wiz-manage-details').open = false;
           wizardUi.focusTargetId = 'wiz-done-heading';
           showMessage('Real banks are turned on. You can link your first bank now.');
           cache.clear();
@@ -2303,8 +2340,8 @@ function renderPlaidWizard(setup) {
           h('h2', { id: 'wiz-done-heading', tabindex: '-1', style: 'margin:0 0 4px', text: 'Plaid setup' }),
           h('p', { class: 'muted', style: 'margin:0', text: summaryText })),
         status.mode === 'sandbox'
-          ? h('button', { type: 'button', class: 'primary small', text: 'Back to my real data', onclick: (e) => busy(e.currentTarget, () => switchPlaidMode('real')) })
-          : h('button', { type: 'button', class: 'ghost small', text: 'Try practice mode', onclick: (e) => busy(e.currentTarget, () => switchPlaidMode('sandbox')) })),
+          ? h('button', { type: 'button', class: 'primary small', id: 'wiz-done-exit-practice', text: 'Back to my real data', onclick: (e) => busy(e.currentTarget, () => { wizardUi.focusTargetId = 'wiz-done-try-practice'; return switchPlaidMode('real'); }) })
+          : h('button', { type: 'button', class: 'ghost small', id: 'wiz-done-try-practice', text: 'Try practice mode', onclick: (e) => busy(e.currentTarget, () => { wizardUi.focusTargetId = 'wiz-done-exit-practice'; return switchPlaidMode('sandbox'); }) })),
       details
     );
   } else {
