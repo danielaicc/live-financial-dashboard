@@ -151,12 +151,14 @@ export function createApp({
       ? () => getProductionConnectionsUsed()
       : () => productionConnectionsUsed(db, clientFingerprint);
 
-  // Setup, Plaid help, and backup routes must NEVER be cached — including 401,
-  // 403, 415, and 400 answers produced by guards before the route handler runs.
+  // Setup, Plaid help, link session, and backup routes must NEVER be cached —
+  // including 401, 403, 415, and 400 answers produced by guards before the route handler runs.
   app.use((req, res, next) => {
     if (
       req.path.startsWith('/api/setup/') ||
       req.path.startsWith('/api/plaid/') ||
+      req.path === '/api/link/sessions' ||
+      req.path.startsWith('/api/link/sessions/') ||
       req.path === '/api/backups' ||
       req.path.startsWith('/api/backups/')
     ) {

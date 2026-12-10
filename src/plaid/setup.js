@@ -176,7 +176,7 @@ export function createPlaidSetupService({
       connections: {
         used: snap.connectionsUsed,
         limit: snap.connectionLimit,
-        pending: 0,
+        pending: snap.connectionsPending ?? 0,
       },
       advanced: {
         linkMode: snap.advanced.linkMode,
@@ -810,7 +810,7 @@ export function createPlaidSetupService({
       if (err?.code === 'LINK_IN_PROGRESS') {
         return {
           statusCode: 409,
-          body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message },
+          body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message, ...(err.until ? { until: err.until } : {}) },
         };
       }
       return {
@@ -900,7 +900,10 @@ export function createPlaidSetupService({
       });
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
-        return { statusCode: 409, body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message } };
+        return {
+          statusCode: 409,
+          body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message, ...(err.until ? { until: err.until } : {}) },
+        };
       }
       return { statusCode: 500, body: { ok: false, error: reloadErrorMessage(err, 'Could not save plan.') } };
     }
@@ -955,7 +958,10 @@ export function createPlaidSetupService({
       });
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
-        return { statusCode: 409, body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message } };
+        return {
+          statusCode: 409,
+          body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message, ...(err.until ? { until: err.until } : {}) },
+        };
       }
       return { statusCode: 500, body: { ok: false, error: reloadErrorMessage(err, 'Could not turn on real banks.') } };
     }
@@ -991,7 +997,10 @@ export function createPlaidSetupService({
       });
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
-        return { statusCode: 409, body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message } };
+        return {
+          statusCode: 409,
+          body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message, ...(err.until ? { until: err.until } : {}) },
+        };
       }
       return { statusCode: 500, body: { ok: false, error: reloadErrorMessage(err, 'Could not switch mode.') } };
     }
@@ -1034,7 +1043,10 @@ export function createPlaidSetupService({
       });
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
-        return { statusCode: 409, body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message } };
+        return {
+          statusCode: 409,
+          body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message, ...(err.until ? { until: err.until } : {}) },
+        };
       }
       return { statusCode: 500, body: { ok: false, error: reloadErrorMessage(err, 'Could not remove keys.') } };
     }
@@ -1103,7 +1115,10 @@ export function createPlaidSetupService({
       });
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
-        return { statusCode: 409, body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message } };
+        return {
+          statusCode: 409,
+          body: { ok: false, code: 'LINK_IN_PROGRESS', error: err.message, ...(err.until ? { until: err.until } : {}) },
+        };
       }
       return { statusCode: 500, body: { ok: false, error: reloadErrorMessage(err, 'Could not save advanced settings.') } };
     }

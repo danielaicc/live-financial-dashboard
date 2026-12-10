@@ -82,6 +82,8 @@ export const KNOWN_ERROR_CODES = Object.freeze(
     'PLAID_NOT_CONFIGURED',
     'PLAID_UNREACHABLE',
     'PLAID_ERROR',
+    'LINK_NOT_SAVED',
+    'OUTCOME_UNKNOWN',
     'NETWORK_ERROR',
     'TIMEOUT',
     'SYNC_FAILED',
