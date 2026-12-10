@@ -13,7 +13,18 @@ function mkTmpDir(prefix = 'pfd-wizard-ui-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test('PR-07 (Browser): 7-step Plaid setup wizard works end-to-end without restart or .env, handles wrong-env secret, empties secret inputs, shows practice banner and usage line, and opens Plaid Link', { timeout: 45_000 }, async (t) => {
+async function focusElement(cdp, selector) {
+  await cdp.evalJs(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing ' + ${JSON.stringify(selector)}); el.focus(); })()`);
+  await cdp.waitFor(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`);
+}
+
+async function clearAndType(cdp, selector, text) {
+  await focusElement(cdp, selector);
+  await cdp.evalJs(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await cdp.typeText(text);
+}
+
+test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservation, draft client_id, pre-response secret clearing, Step 6 help, Step 7 gates, and Link toast help', { timeout: 60_000 }, async (t) => {
   const chromePath = requireChrome(t);
   if (!chromePath) return;
 
@@ -24,6 +35,26 @@ test('PR-07 (Browser): 7-step Plaid setup wizard works end-to-end without restar
     productionSecret: 'pr-secret-wizard-222222222222',
   });
 
+  // Gate that lets us verify BOTH Sandbox and Production secret fields empty BEFORE the server replies.
+  let holdNextCreateLink = false;
+  let createLinkEnteredResolve = null;
+  let releaseCreateLink = null;
+  const wrappedFactory = (cfg) => {
+    const inner = fakeAcct.factory(cfg);
+    const origCreate = inner.createLinkToken.bind(inner);
+    inner.createLinkToken = async (opts) => {
+      if (holdNextCreateLink) {
+        holdNextCreateLink = false;
+        createLinkEnteredResolve?.();
+        await new Promise((r) => {
+          releaseCreateLink = r;
+        });
+      }
+      return origCreate(opts);
+    };
+    return inner;
+  };
+
   const runtime = createRuntime({
     env: {
       PORT: '0',
@@ -33,7 +64,7 @@ test('PR-07 (Browser): 7-step Plaid setup wizard works end-to-end without restar
     },
     loadDotenv: false,
     dataDir: dir,
-    plaidFactory: fakeAcct.factory,
+    plaidFactory: wrappedFactory,
     log: () => {},
     warn: () => {},
     error: () => {},
@@ -41,182 +72,268 @@ test('PR-07 (Browser): 7-step Plaid setup wizard works end-to-end without restar
 
   const cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-cdp-' });
   t.after(async () => {
+    releaseCreateLink?.();
     await cdp.close();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  try {
-    await runtime.start();
-    const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+  await runtime.start();
+  const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
 
-    await cdp.send('Page.navigate', { url: `${base}/#/settings` });
-    await cdp.waitFor(
-      `(() => { const w = document.getElementById('plaid-wizard'); return Boolean(w && document.getElementById('wiz-sb-secret')); })()`
-    );
+  await cdp.send('Page.navigate', { url: `${base}/#/settings` });
+  await cdp.waitFor(
+    `(() => { const w = document.getElementById('plaid-wizard'); return Boolean(w && document.getElementById('wiz-sb-secret')); })()`
+  );
 
-    // No text in the page should tell the user to edit .env to link banks.
-    const initialCheck = await cdp.evalJs(`({
-      pageText: document.querySelector('.view[data-view="settings"]').textContent,
-      linkBtnHidden: document.getElementById('link-btn').hidden,
-      step3State: document.querySelector('.wizard-step[data-step="3"]')?.dataset.state,
-      step4State: document.querySelector('.wizard-step[data-step="4"]')?.dataset.state,
-      step6State: document.querySelector('.wizard-step[data-step="6"]')?.dataset.state,
-      step7State: document.querySelector('.wizard-step[data-step="7"]')?.dataset.state,
-    })`);
-    assert.doesNotMatch(initialCheck.pageText, /\.env/i, 'settings page must not tell users to edit .env to link banks');
-    assert.equal(initialCheck.linkBtnHidden, true, 'Add account must be hidden until real banks are turned on');
-    assert.equal(initialCheck.step3State, 'current');
-    assert.equal(initialCheck.step4State, 'locked');
-    assert.equal(initialCheck.step6State, 'locked');
-    assert.equal(initialCheck.step7State, 'locked');
+  // Verify no .env text, initial states, and Sandbox secret input attributes (type=password, autocomplete=off).
+  const initialCheck = await cdp.evalJs(`({
+    pageText: document.querySelector('.view[data-view="settings"]').textContent,
+    linkBtnHidden: document.getElementById('link-btn').hidden,
+    step3State: document.querySelector('.wizard-step[data-step="3"]')?.dataset.state,
+    step4State: document.querySelector('.wizard-step[data-step="4"]')?.dataset.state,
+    step6State: document.querySelector('.wizard-step[data-step="6"]')?.dataset.state,
+    step7State: document.querySelector('.wizard-step[data-step="7"]')?.dataset.state,
+    sbSecretType: document.getElementById('wiz-sb-secret').getAttribute('type'),
+    sbSecretAuto: document.getElementById('wiz-sb-secret').getAttribute('autocomplete'),
+  })`);
+  assert.doesNotMatch(initialCheck.pageText, /\.env/i, 'settings page must not tell users to edit .env to link banks');
+  assert.equal(initialCheck.linkBtnHidden, true, 'Add account must be hidden until real banks are turned on');
+  assert.equal(initialCheck.step3State, 'current');
+  assert.equal(initialCheck.step4State, 'locked');
+  assert.equal(initialCheck.step6State, 'locked');
+  assert.equal(initialCheck.step7State, 'locked');
+  assert.equal(initialCheck.sbSecretType, 'password', 'Sandbox secret field must be type="password"');
+  assert.equal(initialCheck.sbSecretAuto, 'off', 'Sandbox secret field must have autocomplete="off"');
 
-    // 1. Paste the Production secret into Step 3 (Sandbox) -> specific wrong-environment message & secret field emptied!
-    await cdp.evalJs(`(() => {
-      const id = document.getElementById('wiz-sb-client-id');
-      const sec = document.getElementById('wiz-sb-secret');
-      id.value = ${JSON.stringify(fakeAcct.account.clientId)};
-      sec.value = ${JSON.stringify(fakeAcct.account.productionSecret)};
-      document.getElementById('wiz-sb-save').click();
-    })()`);
-    await cdp.waitFor(
-      `(() => { const h = document.querySelector('.wizard-step[data-step="3"] .wizard-help'); return Boolean(h && h.textContent.includes('Production secret')); })()`
-    );
-    const wrongEnvState = await cdp.evalJs(`({
-      helpText: document.querySelector('.wizard-step[data-step="3"] .wizard-help')?.textContent || '',
-      secretVal: document.getElementById('wiz-sb-secret')?.value ?? null,
-    })`);
-    assert.match(wrongEnvState.helpText, /That is your Production secret/i);
-    assert.equal(wrongEnvState.secretVal, '', 'Sandbox secret input must empty itself after sending');
+  // 1. Type client_id + Production secret into Step 3 (Sandbox) via real CDP keyboard input.
+  // Hold the server check so we prove the secret input empties BEFORE the response returns!
+  holdNextCreateLink = true;
+  const sbEntered = new Promise((r) => {
+    createLinkEnteredResolve = r;
+  });
+  await clearAndType(cdp, '#wiz-sb-client-id', fakeAcct.account.clientId);
+  await clearAndType(cdp, '#wiz-sb-secret', fakeAcct.account.productionSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await sbEntered;
+  const sbValInFlight = await cdp.evalJs(`document.getElementById('wiz-sb-secret')?.value ?? 'MISSING'`);
+  assert.equal(sbValInFlight, '', 'Sandbox secret input must empty itself BEFORE the server responds');
+  releaseCreateLink();
+  releaseCreateLink = null;
 
-    // 2. Paste valid Sandbox keys -> checklist passes, secret empties, Saved + last 4 shown, Step 5/6 unlock!
-    await cdp.evalJs(`(() => {
-      document.getElementById('wiz-sb-client-id').value = ${JSON.stringify(fakeAcct.account.clientId)};
-      document.getElementById('wiz-sb-secret').value = ${JSON.stringify(fakeAcct.account.sandboxSecret)};
-      document.getElementById('wiz-sb-save').click();
-    })()`);
-    await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-saved'))`);
+  await cdp.waitFor(
+    `(() => { const h = document.getElementById('wiz-sb-help'); return Boolean(h && h.textContent.includes('Production secret')); })()`
+  );
+  const wrongEnvState = await cdp.evalJs(`({
+    helpText: document.getElementById('wiz-sb-help')?.textContent || '',
+    secretVal: document.getElementById('wiz-sb-secret')?.value ?? null,
+    clientIdVal: document.getElementById('wiz-sb-client-id')?.value ?? '',
+    activeId: document.activeElement?.id || null,
+  })`);
+  assert.match(wrongEnvState.helpText, /That is your Production secret/i);
+  assert.equal(wrongEnvState.secretVal, '');
+  assert.equal(wrongEnvState.clientIdVal, fakeAcct.account.clientId, 'failed check must keep client_id filled');
+  assert.equal(wrongEnvState.activeId, 'wiz-sb-help', 'focus must move to the help box after a failed check, not body');
 
-    const sbSavedState = await cdp.evalJs(`({
-      savedText: document.getElementById('wiz-sb-saved')?.textContent || '',
-      checks: Array.from(document.querySelectorAll('.wizard-step[data-step="3"] .wizard-check')).map((li) => ({
-        ok: li.classList.contains('ok'),
-        text: li.textContent,
-      })),
-      secretVal: document.getElementById('wiz-sb-secret')?.value ?? '',
-      step3State: document.querySelector('.wizard-step[data-step="3"]')?.dataset.state,
-      step4State: document.querySelector('.wizard-step[data-step="4"]')?.dataset.state,
-      step6State: document.querySelector('.wizard-step[data-step="6"]')?.dataset.state,
-    })`);
-    assert.match(sbSavedState.savedText, /Saved/i);
-    assert.match(sbSavedState.savedText, /abcd/);
-    assert.equal(sbSavedState.secretVal, '', 'Sandbox secret input must stay empty after save');
-    assert.equal(sbSavedState.checks.length, 6);
-    assert.ok(sbSavedState.checks.every((c) => c.ok), 'all 6 self-test checklist items must pass');
-    assert.equal(sbSavedState.step3State, 'done');
-    assert.equal(sbSavedState.step4State, 'optional');
-    assert.equal(sbSavedState.step6State, 'current');
+  // 2. Client_id is already preserved! Just type the valid Sandbox secret and press Enter -> checklist passes!
+  await clearAndType(cdp, '#wiz-sb-secret', fakeAcct.account.sandboxSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-saved'))`);
 
-    // 3. Step 4: Switch to Practice mode -> practice banner appears with Back to my real data -> exit back to real data!
-    await cdp.evalJs(`document.getElementById('wiz-try-practice').click()`);
-    await cdp.waitFor(`(() => { const b = document.getElementById('practice-banner'); return Boolean(b && !b.hidden); })()`);
-    const practiceState = await cdp.evalJs(`({
-      bannerText: document.getElementById('practice-banner').textContent,
-      backHidden: document.getElementById('practice-back-btn').hidden,
-      badge: document.getElementById('env-badge').textContent,
-    })`);
-    assert.match(practiceState.bannerText, /Practice mode:.*pretend banks, nothing here is real/i);
-    assert.match(practiceState.bannerText, /user_good/);
-    assert.match(practiceState.bannerText, /pass_good/);
-    assert.equal(practiceState.backHidden, false);
-    assert.equal(practiceState.badge, 'Practice mode');
+  const sbSavedState = await cdp.evalJs(`({
+    savedText: document.getElementById('wiz-sb-saved')?.textContent || '',
+    activeId: document.activeElement?.id || null,
+    checks: Array.from(document.querySelectorAll('.wizard-step[data-step="3"] .wizard-check')).map((li) => ({
+      ok: li.classList.contains('ok'),
+      text: li.textContent,
+    })),
+    step3State: document.querySelector('.wizard-step[data-step="3"]')?.dataset.state,
+    step4State: document.querySelector('.wizard-step[data-step="4"]')?.dataset.state,
+    step6State: document.querySelector('.wizard-step[data-step="6"]')?.dataset.state,
+    sbClientRequired: document.getElementById('wiz-sb-client-id')?.required,
+    sbClientPlaceholder: document.getElementById('wiz-sb-client-id')?.placeholder || '',
+    prSecretType: document.getElementById('wiz-pr-secret')?.getAttribute('type'),
+    prSecretAuto: document.getElementById('wiz-pr-secret')?.getAttribute('autocomplete'),
+  })`);
+  assert.match(sbSavedState.savedText, /Saved/i);
+  assert.match(sbSavedState.savedText, /abcd/);
+  assert.equal(sbSavedState.activeId, 'wiz-sb-saved', 'focus must move to the saved confirmation, not body');
+  assert.equal(sbSavedState.checks.length, 6);
+  assert.ok(sbSavedState.checks.every((c) => c.ok), 'all 6 self-test checklist items must pass');
+  assert.equal(sbSavedState.step3State, 'done');
+  assert.equal(sbSavedState.step4State, 'optional');
+  assert.equal(sbSavedState.step6State, 'current');
+  assert.equal(sbSavedState.sbClientRequired, true, 'Replace Sandbox client_id must be clearly required');
+  assert.match(sbSavedState.sbClientPlaceholder, /required/i);
+  assert.equal(sbSavedState.prSecretType, 'password', 'Production secret field must be type="password"');
+  assert.equal(sbSavedState.prSecretAuto, 'off', 'Production secret field must have autocomplete="off"');
 
-    await cdp.evalJs(`document.getElementById('practice-back-btn').click()`);
-    await cdp.waitFor(`(() => { const b = document.getElementById('practice-banner'); return Boolean(b && b.hidden); })()`);
+  // 3. Step 4: Switch to Practice mode via keyboard -> banner appears -> exit back to real data!
+  await focusElement(cdp, '#wiz-try-practice');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(!document.getElementById('practice-banner')?.hidden && document.getElementById('wiz-exit-practice'))`);
+  const practiceState = await cdp.evalJs(`({
+    bannerText: document.getElementById('practice-banner').textContent,
+    backHidden: document.getElementById('practice-back-btn').hidden,
+    badge: document.getElementById('env-badge').textContent,
+  })`);
+  assert.match(practiceState.bannerText, /Practice mode:.*pretend banks, nothing here is real/i);
+  assert.match(practiceState.bannerText, /user_good/);
+  assert.match(practiceState.bannerText, /pass_good/);
+  assert.equal(practiceState.backHidden, false);
+  assert.equal(practiceState.badge, 'Practice mode');
 
-    // 4. Step 5: collapsed "I am on a paid plan" section exists with all 5 steps.
-    const paidSummary = await cdp.evalJs(`({
-      open: document.getElementById('wiz-paid-details').open,
-      items: document.querySelectorAll('#wiz-paid-details li').length,
-    })`);
-    assert.equal(paidSummary.open, false);
-    assert.equal(paidSummary.items, 5);
+  await focusElement(cdp, '#practice-back-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('practice-banner')?.hidden && document.getElementById('wiz-try-practice'))`);
 
-    // 5. Step 6: Paste Production secret -> Check and save -> verified, secret input empties, Step 7 becomes current!
-    await cdp.evalJs(`(() => {
-      document.getElementById('wiz-pr-secret').value = ${JSON.stringify(fakeAcct.account.productionSecret)};
-      document.getElementById('wiz-pr-save').click();
-    })()`);
-    await cdp.waitFor(`Boolean(document.getElementById('wiz-pr-saved'))`);
-    const prSavedState = await cdp.evalJs(`({
-      step6State: document.querySelector('.wizard-step[data-step="6"]')?.dataset.state,
-      step7State: document.querySelector('.wizard-step[data-step="7"]')?.dataset.state,
-      secretVal: document.getElementById('wiz-pr-secret')?.value ?? '',
-      goLiveDisabled: document.getElementById('wiz-go-live-btn')?.disabled,
-    })`);
-    assert.equal(prSavedState.step6State, 'done');
-    assert.equal(prSavedState.step7State, 'current');
-    assert.equal(prSavedState.secretVal, '', 'Production secret input must empty itself after sending');
-    assert.equal(prSavedState.goLiveDisabled, true, 'Turn on real banks must stay disabled until backup & ack are chosen');
+  // 4. Step 5: collapsed "I am on a paid plan" section exists with all 5 steps.
+  const paidSummary = await cdp.evalJs(`({
+    open: document.getElementById('wiz-paid-details').open,
+    items: document.querySelectorAll('#wiz-paid-details li').length,
+  })`);
+  assert.equal(paidSummary.open, false);
+  assert.equal(paidSummary.items, 5);
 
-    // 6. Step 7: Make a backup now, tick lifetime-limit ack, click Turn on real banks -> Add account & usage line appear!
-    await cdp.evalJs(`document.getElementById('wiz-backup-btn').click()`);
-    await cdp.waitFor(`(() => (document.getElementById('wiz-backup-status')?.textContent || '').includes('.db'))()`);
+  // 5a. Step 6: Paste Sandbox secret (wrong env!) -> Step 6 help box appears, secret clears BEFORE server response!
+  holdNextCreateLink = true;
+  const prWrongEntered = new Promise((r) => {
+    createLinkEnteredResolve = r;
+  });
+  await clearAndType(cdp, '#wiz-pr-secret', fakeAcct.account.sandboxSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await prWrongEntered;
+  const prValInFlight = await cdp.evalJs(`document.getElementById('wiz-pr-secret')?.value ?? 'MISSING'`);
+  assert.equal(prValInFlight, '', 'Production secret input must empty itself BEFORE the server responds');
+  releaseCreateLink();
+  releaseCreateLink = null;
 
-    await cdp.evalJs(`(() => {
-      const ack = document.getElementById('wiz-ack-limit');
-      ack.click();
-      document.getElementById('wiz-go-live-btn').click();
-    })()`);
-    await cdp.waitFor(
-      `(() => !document.getElementById('link-btn').hidden && !document.getElementById('plaid-usage').hidden)()`
-    );
+  await cdp.waitFor(
+    `(() => { const h = document.getElementById('wiz-pr-help'); return Boolean(h && h.textContent.includes('Sandbox secret')); })()`
+  );
+  const prWrongState = await cdp.evalJs(`({
+    helpText: document.getElementById('wiz-pr-help')?.textContent || '',
+    activeId: document.activeElement?.id || null,
+  })`);
+  assert.match(prWrongState.helpText, /Sandbox secret/i);
+  assert.equal(prWrongState.activeId, 'wiz-pr-help', 'focus must move to Step 6 help box after a failed check');
 
-    const liveState = await cdp.evalJs(`({
-      usageText: document.getElementById('plaid-usage').textContent,
-      usageHref: document.querySelector('#plaid-usage a')?.href || '',
-      badge: document.getElementById('env-badge').textContent,
-      linkBtnVisible: !document.getElementById('link-btn').hidden,
-    })`);
-    assert.match(liveState.usageText, /This dashboard has used 0 of 10/);
-    assert.match(liveState.usageText, /Plaid.*own count/i);
-    assert.equal(liveState.usageHref, 'https://dashboard.plaid.com/overview');
-    assert.equal(liveState.badge, 'Real accounts');
-    assert.equal(liveState.linkBtnVisible, true);
+  // 5b. Step 6: Paste valid Production secret -> verified, Step 7 becomes current!
+  await clearAndType(cdp, '#wiz-pr-secret', fakeAcct.account.productionSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-pr-saved'))`);
+  const prSavedState = await cdp.evalJs(`({
+    step6State: document.querySelector('.wizard-step[data-step="6"]')?.dataset.state,
+    step7State: document.querySelector('.wizard-step[data-step="7"]')?.dataset.state,
+    activeId: document.activeElement?.id || null,
+    goLiveDisabled: document.getElementById('wiz-go-live-btn')?.disabled,
+  })`);
+  assert.equal(prSavedState.step6State, 'done');
+  assert.equal(prSavedState.step7State, 'current');
+  assert.equal(prSavedState.activeId, 'wiz-pr-saved');
+  assert.equal(prSavedState.goLiveDisabled, true);
 
-    // 7. Click Add account -> confirm real-bank dialog -> reaches Plaid Link window with real token, no restart!
-    const linkOpened = await cdp.evalJs(`(async () => {
-      let openedToken = null;
-      window.Plaid = {
-        create(opts) {
-          return {
-            open() {
-              openedToken = opts.token;
-            },
-          };
-        },
-      };
-      document.getElementById('link-btn').click();
-      for (let i = 0; i < 40; i++) {
-        if (document.getElementById('ask').open) break;
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      document.getElementById('ask-ok').click();
-      for (let i = 0; i < 60; i++) {
-        if (openedToken) break;
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      return openedToken;
-    })()`);
-    assert.ok(typeof linkOpened === 'string' && linkOpened.startsWith('link-'), `expected Plaid Link to open with a link token (got ${linkOpened})`);
-  } finally {
-    await cdp.close();
-    await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  // 6. Step 7 keyboard focus + individual gate checks!
+  // 6a. Arrow Down on Trial radio -> switches to Paid AND keeps focus on #wiz-plan-paid (NOT body!).
+  await focusElement(cdp, '#wiz-plan-trial');
+  await cdp.pressKey('ArrowDown', 'ArrowDown', 40);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-plan-paid')?.checked)`);
+  const afterArrowDown = await cdp.evalJs(`({
+    activeId: document.activeElement?.id || null,
+    paidChecked: document.getElementById('wiz-plan-paid')?.checked,
+    goLiveDisabled: document.getElementById('wiz-go-live-btn')?.disabled,
+  })`);
+  assert.equal(afterArrowDown.paidChecked, true);
+  assert.equal(afterArrowDown.activeId, 'wiz-plan-paid', 'focus must stay on Paid radio after ArrowDown');
+  assert.equal(afterArrowDown.goLiveDisabled, true, 'Paid plan still requires backup choice before go-live');
+
+  // Arrow Up back to Trial -> keeps focus on #wiz-plan-trial!
+  await cdp.pressKey('ArrowUp', 'ArrowUp', 38);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-plan-trial')?.checked)`);
+  assert.equal(await cdp.evalJs(`document.activeElement?.id || null`), 'wiz-plan-trial');
+
+  // 6b. Gate test 1: Trial tick checked WITHOUT backup choice -> Turn on real banks MUST stay disabled!
+  await focusElement(cdp, '#wiz-ack-limit');
+  await cdp.pressKey(' ', 'Space', 32);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-ack-limit')?.checked)`);
+  assert.equal(
+    await cdp.evalJs(`document.getElementById('wiz-go-live-btn').disabled`),
+    true,
+    'Turn on real banks must stay disabled without a backup choice even when Trial tick is checked'
+  );
+  // Untick Trial ack before testing backup-only gate!
+  await cdp.pressKey(' ', 'Space', 32);
+  await cdp.waitFor(`!document.getElementById('wiz-ack-limit')?.checked`);
+
+  // 6c. Gate test 2: Skip backup via keyboard -> focus stays on #wiz-skip-backup-btn AND go-live stays disabled without Trial tick!
+  await focusElement(cdp, '#wiz-skip-backup-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`(document.getElementById('wiz-backup-status')?.textContent || '').includes('skipped')`);
+  const afterSkip = await cdp.evalJs(`({
+    activeId: document.activeElement?.id || null,
+    goLiveDisabled: document.getElementById('wiz-go-live-btn')?.disabled,
+  })`);
+  assert.equal(afterSkip.activeId, 'wiz-skip-backup-btn', 'focus must stay on Skip backup button after redraw');
+  assert.equal(afterSkip.goLiveDisabled, true, 'Turn on real banks must stay disabled without Trial tick even when backup is chosen');
+
+  // 6d. Make a backup now via keyboard -> focus stays on #wiz-backup-btn!
+  await focusElement(cdp, '#wiz-backup-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`(document.getElementById('wiz-backup-status')?.textContent || '').includes('.db')`);
+  assert.equal(await cdp.evalJs(`document.activeElement?.id || null`), 'wiz-backup-btn', 'focus must stay on Make a backup button');
+
+  // 6e. Now tick Trial ack -> Turn on real banks enables -> press Enter -> real banks active!
+  await focusElement(cdp, '#wiz-ack-limit');
+  await cdp.pressKey(' ', 'Space', 32);
+  await cdp.waitFor(`!document.getElementById('wiz-go-live-btn').disabled`);
+  await focusElement(cdp, '#wiz-go-live-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`!document.getElementById('link-btn').hidden && !document.getElementById('plaid-usage').hidden`);
+
+  const liveState = await cdp.evalJs(`({
+    usageText: document.getElementById('plaid-usage').textContent,
+    usageHref: document.querySelector('#plaid-usage a')?.href || '',
+    badge: document.getElementById('env-badge').textContent,
+    linkBtnVisible: !document.getElementById('link-btn').hidden,
+    activeId: document.activeElement?.id || null,
+  })`);
+  assert.match(liveState.usageText, /This dashboard has used 0 of 10/);
+  assert.match(liveState.usageText, /Plaid.*own count/i);
+  assert.equal(liveState.usageHref, 'https://dashboard.plaid.com/overview');
+  assert.equal(liveState.badge, 'Real accounts');
+  assert.equal(liveState.linkBtnVisible, true);
+  assert.equal(liveState.activeId, 'wiz-done-heading');
+
+  // 7a. Add account -> reaches Plaid Link window with real token, no restart!
+  await cdp.evalJs(`(() => {
+    window.__openedToken = null;
+    window.Plaid = {
+      create(opts) {
+        return { open() { window.__openedToken = opts.token; } };
+      },
+    };
+  })()`);
+  await focusElement(cdp, '#link-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open)`);
+  await focusElement(cdp, '#ask-ok');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`typeof window.__openedToken === 'string' && window.__openedToken.startsWith('link-')`);
+
+  // 7b. Click Add account when Trial limit reached -> toast shows plain-language help title + action!
+  fakeAcct.state.trialLimitReached = true;
+  await focusElement(cdp, '#link-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open)`);
+  await focusElement(cdp, '#ask-ok');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`(document.getElementById('toasts')?.textContent || '').includes('Trial plan')`);
+  const toastText = await cdp.evalJs(`document.getElementById('toasts').textContent`);
+  assert.match(toastText, /used all the bank connections on Plaid's Trial plan/i);
+  assert.match(toastText, /Import bank files/i);
 });
 
-test('PR-07 (Browser, D9 step-up): replacing a key from another device >15 min after sign-in prompts for password in place and saves without retyping the key', { timeout: 30_000 }, async (t) => {
+test('PR-07 (Browser, D9 step-up + different account): wrong password stays open, cancel does not save, right password saves without retyping, remove triggers step-up, and 409 REPLACE confirms account switch', { timeout: 45_000 }, async (t) => {
   const chromePath = requireChrome(t);
   if (!chromePath) return;
 
@@ -228,6 +345,11 @@ test('PR-07 (Browser, D9 step-up): replacing a key from another device >15 min a
     clientId: 'client-stepup-1234abcd',
     sandboxSecret: 'sb-secret-initial-111111111111',
     productionSecret: 'pr-secret-stepup-222222222222',
+  });
+  fakeAcct.addAccount({
+    clientId: 'client-other-acct-5678',
+    sandboxSecret: 'sb-secret-other-555555555555',
+    productionSecret: 'pr-secret-other-666666666666',
   });
 
   const runtime = createRuntime({
@@ -244,7 +366,6 @@ test('PR-07 (Browser, D9 step-up): replacing a key from another device >15 min a
     dataDir: dir,
     now: () => clockMs,
     plaidFactory: (cfg) => {
-      // Accept both the initial and the rotated Sandbox secret for this client_id.
       if (cfg.clientId === fakeAcct.account.clientId && cfg.secret === rotatedSandboxSecret && cfg.env === 'sandbox') {
         return fakeAcct.factory({ ...cfg, secret: fakeAcct.account.sandboxSecret });
       }
@@ -262,76 +383,110 @@ test('PR-07 (Browser, D9 step-up): replacing a key from another device >15 min a
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  try {
-    // Pre-save initial Sandbox keys so replacing them requires D9 step-up on the public listener.
-    runtime.store.update((s) => {
-      s.plaid.clientId = fakeAcct.account.clientId;
-      s.plaid.secrets.sandbox = fakeAcct.account.sandboxSecret;
-      s.plaid.verifiedAt.sandbox = '2026-12-04T13:00:00Z';
-      s.plaid.products.sandbox = { transactions: 'ok', liabilities: 'ok' };
-    });
+  runtime.store.update((s) => {
+    s.plaid.clientId = fakeAcct.account.clientId;
+    s.plaid.secrets.sandbox = fakeAcct.account.sandboxSecret;
+    s.plaid.secrets.production = fakeAcct.account.productionSecret;
+    s.plaid.verifiedAt.sandbox = '2026-12-04T13:00:00Z';
+    s.plaid.verifiedAt.production = '2026-12-04T13:05:00Z';
+    s.plaid.products.sandbox = { transactions: 'ok', liabilities: 'ok' };
+    s.plaid.products.production = { transactions: 'ok', liabilities: 'ok' };
+  });
 
-    await runtime.start();
-    const publicBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
+  await runtime.start();
+  // Seed a real Production connection belonging to the first Plaid account so switching to client-other-acct-5678 returns 409!
+  runtime.current.db
+    .prepare(
+      `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status)
+       VALUES ('plaid', 'production', 'item-old-acct', 'tok-old-acct', 'Original Bank', 'active')`
+    )
+    .run();
 
-    // Sign in on the public (remote-device) listener via the login page.
-    await cdp.send('Page.navigate', { url: `${publicBase}/login.html` });
-    await cdp.waitFor(`Boolean(document.querySelector('input[type="password"]'))`);
-    await cdp.evalJs(`(() => {
-      const inp = document.querySelector('input[type="password"]');
-      inp.value = ${JSON.stringify(password)};
-      document.querySelector('form').requestSubmit();
-    })()`);
-    await cdp.waitFor(`location.pathname === '/' && Boolean(document.getElementById('nav'))`);
+  const publicBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
 
-    // Age the session past 15 minutes so overwriting a saved key triggers 403 REAUTH_REQUIRED.
-    clockMs += 20 * 60 * 1000;
+  // Sign in via keyboard on login.html
+  await cdp.send('Page.navigate', { url: `${publicBase}/login.html` });
+  await cdp.waitFor(`Boolean(document.querySelector('input[type="password"]'))`);
+  await clearAndType(cdp, 'input[type="password"]', password);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`location.pathname === '/' && Boolean(document.getElementById('nav'))`);
 
-    await cdp.send('Page.navigate', { url: `${publicBase}/#/settings` });
-    await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-manage'))`);
+  // Age session > 15 min so overwriting or removing a key requires step-up.
+  clockMs += 20 * 60 * 1000;
 
-    // Expand "Replace or remove Sandbox keys", paste the rotated secret, click Check and save.
-    await cdp.evalJs(`(() => {
-      document.getElementById('wiz-sb-manage').open = true;
-      document.getElementById('wiz-sb-client-id').value = ${JSON.stringify(fakeAcct.account.clientId)};
-      document.getElementById('wiz-sb-secret').value = ${JSON.stringify(rotatedSandboxSecret)};
-      document.getElementById('wiz-sb-save').click();
-    })()`);
+  await cdp.send('Page.navigate', { url: `${publicBase}/#/settings` });
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-manage'))`);
 
-    // In-place password prompt must appear!
-    await cdp.waitFor(
-      `(() => { const d = document.getElementById('ask'); return Boolean(d && d.open && document.getElementById('ask-title').textContent.includes('password')); })()`
-    );
-    // Secret input must already be empty while waiting for step-up.
-    const secretDuringPrompt = await cdp.evalJs(`document.getElementById('wiz-sb-secret')?.value ?? ''`);
-    assert.equal(secretDuringPrompt, '');
+  // Open "Replace or remove Sandbox keys"
+  await cdp.evalJs(`document.getElementById('wiz-sb-manage').open = true`);
 
-    // Enter password in the step-up prompt and click Continue -> rotated secret saves WITHOUT retyping!
-    await cdp.evalJs(`(() => {
-      const pw = document.querySelector('#ask-fields input[type="password"]');
-      pw.value = ${JSON.stringify(password)};
-      document.getElementById('ask-ok').click();
-    })()`);
+  // 1. Submit rotated Sandbox secret -> step-up prompt appears -> test WRONG password -> stays open with "Wrong password."
+  await clearAndType(cdp, '#wiz-sb-client-id', fakeAcct.account.clientId);
+  await clearAndType(cdp, '#wiz-sb-secret', rotatedSandboxSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open && document.getElementById('ask-title').textContent.includes('password'))`);
+  assert.equal(await cdp.evalJs(`document.getElementById('wiz-sb-secret')?.value ?? ''`), '');
 
-    // Wait until the rotated secret is persisted in settings.json.
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      if (runtime.store.read().plaid.secrets.sandbox === rotatedSandboxSecret) break;
-      await new Promise((r) => setTimeout(r, 40));
-    }
-    assert.equal(
-      runtime.store.read().plaid.secrets.sandbox,
-      rotatedSandboxSecret,
-      'rotated Sandbox secret must save automatically after step-up without retyping'
-    );
-  } finally {
-    await cdp.close();
-    await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+  await clearAndType(cdp, '#ask-fields input[type="password"]', 'wrong-password-attempt');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`(document.getElementById('ask-text')?.textContent || '').includes('Wrong password')`);
+  assert.equal(await cdp.evalJs(`document.getElementById('ask').open`), true, 'wrong password must keep prompt open');
+  assert.equal(runtime.store.read().plaid.secrets.sandbox, fakeAcct.account.sandboxSecret, 'wrong password must NOT save secret');
+
+  // 2. Cancel the step-up prompt -> closes, shows "Not saved", and does NOT retry/save!
+  await focusElement(cdp, '#ask-cancel');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`!document.getElementById('ask').open`);
+  await cdp.waitFor(`(document.getElementById('wiz-sb-help')?.textContent || '').includes('Not saved')`);
+  assert.equal(runtime.store.read().plaid.secrets.sandbox, fakeAcct.account.sandboxSecret, 'cancelled prompt must NOT save secret');
+
+  // 3. Submit again and enter RIGHT password -> rotated Sandbox secret saves without retyping!
+  await cdp.evalJs(`document.getElementById('wiz-sb-manage').open = true`);
+  await clearAndType(cdp, '#wiz-sb-client-id', fakeAcct.account.clientId);
+  await clearAndType(cdp, '#wiz-sb-secret', rotatedSandboxSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open && document.getElementById('ask-title').textContent.includes('password'))`);
+  await clearAndType(cdp, '#ask-fields input[type="password"]', password);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`!document.getElementById('ask').open`);
+  await cdp.waitFor(`document.activeElement?.id === 'wiz-sb-saved'`);
+  assert.equal(runtime.store.read().plaid.secrets.sandbox, rotatedSandboxSecret);
+
+  // 4. Test "Different Plaid account" (409 KEYS_BELONG_TO_ANOTHER_ACCOUNT) confirm dialog sending confirm: "REPLACE"!
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-pr-manage'))`);
+  await cdp.evalJs(`(() => {
+    document.getElementById('wiz-pr-manage').open = true;
+    document.querySelector('#wiz-pr-form details').open = true;
+  })()`);
+  await clearAndType(cdp, '#wiz-pr-client-id', 'client-other-acct-5678');
+  await clearAndType(cdp, '#wiz-pr-secret', 'pr-secret-other-666666666666');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open && document.getElementById('ask-title').textContent.includes('different Plaid account'))`);
+  await focusElement(cdp, '#ask-ok');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`document.activeElement?.id === 'wiz-pr-saved'`);
+  assert.equal(runtime.store.read().plaid.clientId, 'client-other-acct-5678', 'confirming 409 REPLACE must switch Plaid account');
+
+  // 5. Age session > 15 min again -> Remove Production secret MUST trigger D9 step-up password prompt!
+  clockMs += 20 * 60 * 1000;
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-pr-manage'))`);
+  await cdp.evalJs(`document.getElementById('wiz-pr-manage').open = true`);
+  await focusElement(cdp, '#wiz-rm-pr');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open && document.getElementById('ask-title').textContent.includes('Remove'))`);
+  await focusElement(cdp, '#ask-ok');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open && document.getElementById('ask-title').textContent.includes('password'))`);
+  await clearAndType(cdp, '#ask-fields input[type="password"]', password);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  const deadline3 = Date.now() + 8_000;
+  while (Date.now() < deadline3 && runtime.store.read().plaid.secrets.production !== null) {
+    await new Promise((r) => setTimeout(r, 40));
   }
+  assert.equal(runtime.store.read().plaid.secrets.production, null, 'removing Production secret after step-up must succeed');
 });
 
-test('PR-07 (Browser): connections list shows plain-language status_text/error_help as text (XSS-safe), env-managed wizard is read-only with 0 inputs, and wizard hides without capability', { timeout: 30_000 }, async (t) => {
+test('PR-07 (Browser): connections list inserts server status_text & error_help strictly as text (no DOM elements created), env-managed wizard has 0 inputs, and wizard hides without capability', { timeout: 30_000 }, async (t) => {
   const chromePath = requireChrome(t);
   if (!chromePath) return;
 
@@ -369,51 +524,46 @@ test('PR-07 (Browser): connections list shows plain-language status_text/error_h
     fs.rmSync(dirEnv, { recursive: true, force: true });
   });
 
-  try {
-    await rtEnv.start();
-    // Seed a bank with ITEM_NOT_FOUND and a second bank with HTML/XSS payload in institution_name & error_code.
-    rtEnv.current.db
-      .prepare(
-        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, last_error_code, last_error_message)
-         VALUES ('plaid', 'production', 'item-plain-1', 'tok-plain-1', 'Sample Credit Union', 'error', 'ITEM_NOT_FOUND', 'raw item not found'),
-                ('plaid', 'production', 'item-xss-1', 'tok-xss-1', '<img src=x onerror=window.__xss=1>', 'error', '<img src=x onerror=window.__xss=2>', 'raw')`
-      )
-      .run();
+  await rtEnv.start();
+  // Seed a bank with ITEM_NOT_FOUND and a bank with markup in institution_name & error_code.
+  // Checking injected <img> DOM count (case-insensitive in HTML!) catches innerHTML even when codes are uppercased!
+  rtEnv.current.db
+    .prepare(
+      `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, last_error_code, last_error_message)
+       VALUES ('plaid', 'production', 'item-plain-1', 'tok-plain-1', 'Sample Credit Union', 'error', 'ITEM_NOT_FOUND', 'raw item not found'),
+              ('plaid', 'production', 'item-xss-1', 'tok-xss-1', '<img src=x onerror=window.__xss=1>', 'error', '<img src=x onerror=window.__xss=2>', 'raw')`
+    )
+    .run();
 
-    const envBase = `http://127.0.0.1:${rtEnv.addresses().main.port}`;
-    await cdp.send('Page.navigate', { url: `${envBase}/#/settings` });
-    await cdp.waitFor(`Boolean(document.getElementById('plaid-env-locked'))`);
+  const envBase = `http://127.0.0.1:${rtEnv.addresses().main.port}`;
+  await cdp.send('Page.navigate', { url: `${envBase}/#/settings` });
+  await cdp.waitFor(`Boolean(document.getElementById('plaid-env-locked'))`);
 
-    const envView = await cdp.evalJs(`({
-      lockedText: document.getElementById('plaid-env-locked').textContent,
-      wizardInputs: document.querySelectorAll('#plaid-wizard input').length,
-      connectionsText: document.getElementById('connections').textContent,
-      xssFlag: window.__xss ?? null,
-    })`);
-    assert.equal(envView.lockedText, 'Your keys are set in your .env file.');
-    assert.equal(envView.wizardInputs, 0, 'env-managed wizard must render zero input fields');
-    assert.match(envView.connectionsText, /This connection no longer matches your Plaid keys/);
-    assert.match(envView.connectionsText, /different Plaid account/i);
-    assert.doesNotMatch(envView.connectionsText, /Error:\s*ITEM_NOT_FOUND/, 'must show plain words instead of Error: CODE');
-    assert.equal(envView.xssFlag, null, 'server text must always be inserted as text, never HTML');
+  const envView = await cdp.evalJs(`({
+    lockedText: document.getElementById('plaid-env-locked').textContent,
+    wizardInputs: document.querySelectorAll('#plaid-wizard input').length,
+    connectionsText: document.getElementById('connections').textContent,
+    injectedElements: document.querySelectorAll('#connections img, #connections script, #connections iframe').length,
+    xssFlag: window.__xss ?? null,
+  })`);
+  assert.equal(envView.lockedText, 'Your keys are set in your .env file.');
+  assert.equal(envView.wizardInputs, 0, 'env-managed wizard must render zero input fields');
+  assert.match(envView.connectionsText, /This connection no longer matches your Plaid keys/);
+  assert.match(envView.connectionsText, /different Plaid account/i);
+  assert.doesNotMatch(envView.connectionsText, /Error:\s*ITEM_NOT_FOUND/, 'must show plain words instead of Error: CODE');
+  assert.equal(envView.injectedElements, 0, 'server text in status_text and error_help must never be parsed as HTML');
+  assert.equal(envView.xssFlag, null, 'server text must always be inserted as text, never HTML');
 
-    // Without capabilities.plaidSetup (direct createApp / demo): wizard stays hidden, #plaid-off has no .env mention.
-    const noSetupBase = `http://127.0.0.1:${noSetupServer.address().port}`;
-    await cdp.send('Page.navigate', { url: `${noSetupBase}/#/settings` });
-    await cdp.waitFor(`(() => { const el = document.getElementById('plaid-off'); return Boolean(el && !el.hidden); })()`);
-    const noCapView = await cdp.evalJs(`({
-      wizardHidden: document.getElementById('plaid-wizard-section').hidden,
-      plaidOffText: document.getElementById('plaid-off').textContent,
-    })`);
-    assert.equal(noCapView.wizardHidden, true);
-    assert.doesNotMatch(noCapView.plaidOffText, /\.env/i);
-  } finally {
-    await cdp.close();
-    await rtEnv.stop();
-    noSetupServer.close();
-    noSetupDb.close();
-    fs.rmSync(dirEnv, { recursive: true, force: true });
-  }
+  // Without capabilities.plaidSetup (direct createApp / demo): wizard stays hidden, #plaid-off has no .env mention.
+  const noSetupBase = `http://127.0.0.1:${noSetupServer.address().port}`;
+  await cdp.send('Page.navigate', { url: `${noSetupBase}/#/settings` });
+  await cdp.waitFor(`(() => { const el = document.getElementById('plaid-off'); return Boolean(el && !el.hidden); })()`);
+  const noCapView = await cdp.evalJs(`({
+    wizardHidden: document.getElementById('plaid-wizard-section').hidden,
+    plaidOffText: document.getElementById('plaid-off').textContent,
+  })`);
+  assert.equal(noCapView.wizardHidden, true);
+  assert.doesNotMatch(noCapView.plaidOffText, /\.env/i);
 });
 
 test('PR-07: setup.sh stops asking for Plaid keys, and user guides point to Diagnostics support bundle instead of data/dashboard.log', () => {
