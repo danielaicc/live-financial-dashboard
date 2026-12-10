@@ -1489,10 +1489,13 @@ test('PR-08 (D5): background exchange promises never produce unhandled rejection
 
   // Verify stop() waited for the exchange to finish and store the bank (single exchange call, no lost token).
   const checkDb = openDatabase(path.join(dir, 'finance-production.db'));
-  t.after(() => checkDb.close());
-  const savedSess = checkDb.prepare('SELECT status, result_connection_id FROM link_sessions WHERE id = ?').get(created.body.sessionId);
-  assert.equal(savedSess?.status, 'linked', 'stop() must wait for an in-flight exchange so the session finishes linked');
-  assert.ok(savedSess?.result_connection_id, 'stop() must let the in-flight exchange save the connection row');
+  try {
+    const savedSess = checkDb.prepare('SELECT status, result_connection_id FROM link_sessions WHERE id = ?').get(created.body.sessionId);
+    assert.equal(savedSess?.status, 'linked', 'stop() must wait for an in-flight exchange so the session finishes linked');
+    assert.ok(savedSess?.result_connection_id, 'stop() must let the in-flight exchange save the connection row');
+  } finally {
+    checkDb.close();
+  }
   const stopExchanges = fakeAcct.state.calls.filter(([fn]) => fn === 'exchangePublicToken');
   assert.equal(stopExchanges.length, 1, 'public token must be exchanged exactly once');
 
