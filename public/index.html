@@ -95,6 +95,13 @@
     </header>
 
     <main id="main" tabindex="-1">
+      <div id="practice-banner" class="practice-banner" role="region" aria-label="Practice mode" hidden>
+        <div class="practice-banner-text">
+          <svg class="icon"><use href="#i-info"/></svg>
+          <span><strong>Practice mode:</strong> pretend banks, nothing here is real. In Plaid Link use username <code>user_good</code> and password <code>pass_good</code>.</span>
+        </div>
+        <button id="practice-back-btn" type="button" class="primary small">Back to my real data</button>
+      </div>
       <p id="env-note" class="note" hidden></p>
 
       <!-- OVERVIEW -->
@@ -413,7 +420,11 @@
           </div>
         </div>
         <p id="update-note" class="note update" hidden></p>
-        <p id="plaid-off" class="note" hidden>Linking banks is off because no Plaid keys are set. To turn it on, get free keys at dashboard.plaid.com, put them in the <code>.env</code> file as <code>PLAID_CLIENT_ID</code> and <code>PLAID_SECRET</code>, and restart the app (see docs/PLAID.md). Until then, add transactions on the <a href="#/import">Import</a> page.</p>
+        <p id="plaid-off" class="note" hidden>Automatic bank linking is not turned on here. Until then, add transactions on the <a href="#/import">Import</a> page.</p>
+        <p id="plaid-usage" class="note" hidden></p>
+        <section class="panel" id="plaid-wizard-section" hidden>
+          <div id="plaid-wizard"></div>
+        </section>
         <section class="panel">
           <h2>Bank connections</h2>
           <ul id="connections" class="connections"></ul>

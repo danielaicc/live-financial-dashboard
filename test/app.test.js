@@ -125,7 +125,9 @@ test('without Plaid keys: the app runs, says so, and explains how to link banks'
     assert.equal(status.environment, 'production');
     const link = await post('/api/link/token');
     assert.equal(link.status, 502);
-    assert.match((await link.json()).error, /PLAID_CLIENT_ID/);
+    const linkErr = (await link.json()).error;
+    assert.match(linkErr, /Banks & sync/);
+    assert.doesNotMatch(linkErr, /\.env/i);
     assert.deepEqual((await (await post('/api/sync')).json()).results, []);
     assert.equal((await fetch(`${base}/api/overview`)).status, 200);
   } finally {

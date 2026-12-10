@@ -39,20 +39,24 @@ reachable from the internet.
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/danielaicc/live-financial-dashboard)
 
 1. Click the button and sign in to Render (or create an account).
-2. It asks for `PLAID_CLIENT_ID` and `PLAID_SECRET`. Leave both empty to
-   use bank files only, or paste your own keys ([PLAID.md](PLAID.md)).
+2. Leave `PLAID_CLIENT_ID` and `PLAID_SECRET` empty — you can set Plaid up
+   inside the dashboard on **Banks & sync** once it is running
+   ([PLAID.md](PLAID.md)), or paste them here only if you prefer
+   environment-managed keys.
 3. Click **Apply**. The first build takes a few minutes.
 4. Open the service, then **Environment**, and copy the value of
    `APP_PASSWORD`. Render made a long random one for you. Save it in your
    password manager. You may replace it with your own (12 or more
    characters).
-5. Open the `onrender.com` address at the top of the page and sign in.
+5. Open the `onrender.com` address at the top of the page, sign in, and open
+   **Banks & sync** whenever you are ready to link banks.
 
 The settings come from [`render.yaml`](../render.yaml): the smallest paid
 plan (a saved disk is not available on the free plan) and a 1 GB disk.
 
-- **Real banks:** after testing with Plaid's Sandbox, add `PLAID_ENV` with the
-  value `production` under Environment.
+- **Real banks:** follow the steps in **Banks & sync** inside the dashboard
+  (if you instead set `PLAID_CLIENT_ID` and `PLAID_SECRET` in Render's
+  Environment, also set `PLAID_ENV=production` there).
 - **Updating:** new versions are not installed by themselves. When you want
   one, click **Manual Deploy**, then **Deploy latest commit**.
 
@@ -62,14 +66,16 @@ plan (a saved disk is not available on the free plan) and a 1 GB disk.
    [Railway](https://railway.com), choose **New Project**, then
    **Deploy from GitHub repo**, and pick your fork.
 2. Open the service's **Variables** and add `APP_PASSWORD` with a password of
-   your own (12 or more characters; a password manager can make one). Add
-   `PLAID_CLIENT_ID` and `PLAID_SECRET` too if you link banks.
+   your own (12 or more characters; a password manager can make one). You do
+   not need to add Plaid keys here — set Plaid up inside **Banks & sync**
+   after signing in.
 3. Add a volume: right-click the project canvas (or press Command K) and
    choose **Volume**, connect it to the service, and set the mount path to
    `/app/data`. Without this step your data is lost at every restart.
 4. Under **Settings**, **Networking**, click **Generate Domain** and choose
    port `3000`.
-5. Open the address and sign in.
+5. Open the address, sign in, and open **Banks & sync** whenever you are
+   ready to link banks.
 
 Railway builds from the `Dockerfile` using [`railway.json`](../railway.json).
 To update later, click **Sync fork** on your fork's GitHub page; Railway
@@ -86,10 +92,9 @@ fly secrets set APP_PASSWORD='your-own-long-password'
 fly deploy
 ```
 
-It prints an address like `https://your-name.fly.dev`. Open it and sign in.
-To link banks, also run
-`fly secrets set PLAID_CLIENT_ID=... PLAID_SECRET=...`. To update later:
-`git pull`, then `fly deploy`.
+It prints an address like `https://your-name.fly.dev`. Open it, sign in, and
+open **Banks & sync** to link banks with Plaid ([PLAID.md](PLAID.md)) or
+import bank files. To update later: `git pull`, then `fly deploy`.
 
 [`fly.toml`](../fly.toml) asks for the smallest machine, kept running so
 your banks keep syncing, and a 1 GB saved disk.

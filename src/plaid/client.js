@@ -294,7 +294,7 @@ export function createDisabledPlaidClient(env = 'production') {
   const off = async () => {
     throw new PlaidApiError(
       'PLAID_NOT_CONFIGURED',
-      'Plaid is not set up. Add PLAID_CLIENT_ID and PLAID_SECRET to .env and restart (see docs/PLAID.md).',
+      'Bank linking is not set up. Open Banks & sync and follow the steps (see docs/PLAID.md).',
       'CONFIGURATION'
     );
   };

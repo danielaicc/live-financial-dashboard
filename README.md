@@ -192,14 +192,14 @@ dashboard folder and run `node src/cli/launch.js --autostart-on` (uses your
 personal Windows Startup folder with no administrator rights, or a macOS
 LaunchAgent). Turn it off any time with `node src/cli/launch.js --autostart-off`.
 
-> **Want a password (for phone access) or automatic Plaid syncing right now?**
+> **Want a password (for phone access) right now?**
 > That uses a private settings file called **`.env`** — a plain text file in
 > the dashboard folder that holds your private settings and is never uploaded.
 > On macOS or Linux, run `./setup.sh` to create it. On Windows, copy
 > `.env.example` to `.env`, open `.env` in Notepad, set `APP_PASSWORD=` to a
-> password of 12 or more characters (and any Plaid keys you want), save, and
-> restart the dashboard (see [docs/PLAID.md](docs/PLAID.md) and
-> [docs/HOSTING.md](docs/HOSTING.md)).
+> password of 12 or more characters, save, and restart the dashboard (see
+> [docs/HOSTING.md](docs/HOSTING.md)). For automatic bank syncing with Plaid,
+> you do not need `.env` — open **Banks & sync** inside the dashboard.
 
 ## First steps in the app
 
@@ -208,20 +208,21 @@ LaunchAgent). Turn it off any time with `node src/cli/launch.js --autostart-off`
    from your bank. You can preview every row before anything is saved.
    Details: [docs/IMPORT.md](docs/IMPORT.md).
 2. **Optional — automatic syncing with Plaid:** when you want balances and
-   transactions to update automatically, get your own free Plaid keys by
-   following [docs/PLAID.md](docs/PLAID.md).
-   - You start in **Sandbox** — Plaid's practice mode with fake test banks —
-     so you can test linking safely. Open **Banks & sync → Add account**,
-     pick any bank, and log in with `user_good` / `pass_good`. (Note: today,
-     adding Sandbox keys switches to a separate practice database, so any bank
-     files you imported earlier will seem to disappear — they are untouched
-     and come back when you switch to Production.)
-   - When you are ready for your real banks, you switch to **Production** —
-     Plaid's live mode for real bank logins.
-   - Each bank login you link in Production uses one **Plaid connection** (all
+   transactions to update automatically, open **Banks & sync** inside the
+   dashboard and follow the 7 steps (guide: [docs/PLAID.md](docs/PLAID.md)).
+   - You paste your Plaid `client_id` and Sandbox secret into the page — the
+     app checks them with Plaid, runs an automatic self-test, and saves them
+     without editing `.env` or restarting. Any bank files you imported stay
+     right where they are.
+   - You can optionally switch to **Practice mode** to try linking a pretend
+     bank (`user_good` / `pass_good`) in a separate practice database, and
+     click **Back to my real data** at any time.
+   - Once Plaid approves your account for real banks, paste your Production
+     secret in step 6 and turn on real banks in step 7.
+   - Each real bank login you link uses one **Plaid connection** (all
      checking, savings and card accounts under that login count together as one
      connection). Plaid's free Trial plan includes 10 lifetime connections, and
-     the dashboard can count and guard them for you.
+     the dashboard counts and guards them for you.
 
 ## Or let your AI agent set it up
 
@@ -244,22 +245,22 @@ Repository: https://github.com/danielaicc/live-financial-dashboard
    tell me which one you recommend for my computer and help me install it.
 3. Ask me where to put the folder (inside my home folder, not Documents,
    Desktop or Downloads), then download or clone the repository there.
-4. Run ./setup.sh from that folder (or help me create .env on Windows if I want
-   a password or Plaid keys). Tell me to save any password in my password manager.
-5. Ask whether I want to start with bank files (CSV) only or link banks with
-   Plaid now. If Plaid: point me to docs/PLAID.md to get my own keys, and
-   have me enter them into ./setup.sh or the .env file myself.
-6. Start the app (npm install && npm start, or docker compose up -d --build),
-   confirm http://localhost:3000 opens, and show me where to import a file on
-   the Import page or link a bank in Banks & sync.
+4. Run ./setup.sh from that folder if I am using Docker or want a password
+   (or help me set APP_PASSWORD in .env on Windows). Tell me to save any
+   password in my password manager.
+5. Start the app (node src/cli/launch.js, npm start, or docker compose up -d
+   --build) and confirm http://localhost:3000 opens.
+6. Ask whether I want to start with bank files (CSV) on the Import page or
+   link banks with Plaid. If Plaid: show me the step-by-step Plaid setup
+   wizard inside Banks & sync (and docs/PLAID.md) so I can paste my own keys
+   directly into the dashboard myself without editing .env.
 7. Ask whether I want it to keep running in the background and whether I want
    to open it from my phone. If so, follow docs/HOSTING.md and explain the
    options before changing anything.
 
 Rules: never ask me to paste my Plaid keys, my dashboard password or my bank
 logins into this chat, and never print, log or commit the contents of .env or
-the data folder. Start in Plaid Sandbox mode and only switch to real banks
-when I say so. Do not expose the app to the internet unless I ask for it.
+the data folder. Do not expose the app to the internet unless I ask for it.
 ```
 
 ## Guides
@@ -267,7 +268,7 @@ when I say so. Do not expose the app to the internet unless I ask for it.
 | Guide | What it covers |
 | --- | --- |
 | [docs/IMPORT.md](docs/IMPORT.md) | Bank files: where to download them, which banks are recognized, how duplicates are avoided |
-| [docs/PLAID.md](docs/PLAID.md) | Getting your own Plaid keys, Sandbox, going live in Production, Plaid connection limits, banks that log in on their own site |
+| [docs/PLAID.md](docs/PLAID.md) | Setting up Plaid in Banks & sync, Practice mode, going live on Trial or paid plans, connection limits, banks that log in on their own site |
 | [docs/HOSTING.md](docs/HOSTING.md) | Every way to run it: your computer, Docker, a home server, a cloud server, and opening it from your phone with Tailscale, Cloudflare Tunnel or a reverse proxy |
 | [docs/CLOUD.md](docs/CLOUD.md) | Running it on a cloud host instead: one-click Render, Railway, Fly.io, and what any host needs |
 | [docs/UPDATING.md](docs/UPDATING.md) | Getting new versions: the update notice, `./update.sh`, updating from a ZIP ("Without git" — keep your `data/` folder!), automatic backups, going back |
@@ -277,8 +278,9 @@ when I say so. Do not expose the app to the internet unless I ask for it.
 
 ## Privacy and safety
 
-- Your Plaid keys and password live only in `.env` on your machine. That
-  file is ignored by git, so it is never uploaded.
+- Your Plaid keys and password live only on your machine — in private files
+  (`data/settings.json` and/or `.env`, readable only by your user and ignored
+  by git), so nothing is ever uploaded.
 - All data is in one SQLite file under `data/` (or the Docker volume),
   readable only by your user. It contains bank access tokens, so treat
   backups of it like a password.
@@ -287,7 +289,8 @@ when I say so. Do not expose the app to the internet unless I ask for it.
   password, wrong tries are rate-limited, and sessions last 30 days.
 - The AI (MCP) server is off until you turn it on, is read-only, and each AI
   app must be approved with your password.
-- Sandbox test data and real data are kept in separate database files.
+- Practice (Sandbox) test data and real data are kept in separate database
+  files.
 - Besides your bank connections through Plaid, the app makes one outside
   request: once a day it asks GitHub for this project's newest release
   number, so it can tell you about updates. Nothing about you is sent, and
