@@ -700,22 +700,68 @@ function listJsFiles(dir) {
   return out;
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'await',
+  'yield',
+  'new',
+  'else',
+  'do',
+]);
+const DIV_PRECEDING_PUNCT = new Set([')', ']']);
+
+// Main's original static/dynamic import regex, kept as a second pass so the
+// upgraded scanner can never regress below what `main` catches.
+const LEGACY_IMPORT_RE =
+  /(?:\b(?:import|export)\s+[^'"`]*?\bfrom\s*['"`]([^'"`]+)['"`]|\bimport\s*\(\s*['"`]([^'"`]+)['"`]\s*\)|\brequire\s*\(\s*['"`]([^'"`]+)['"`]\s*\))/g;
+
 /**
  * Linear-time JS token scanner for import-boundary checks.
- * Skips line (`//`) and block (`/* ... *\/`) comments completely so comments
- * containing semicolons, quotes, or apostrophes cannot confuse import parsing.
+ * Handles line (`//`) and block (`/* ... *\/`) comments, regular-expression
+ * literals (including quotes inside `/["']/`), quoted strings, and template
+ * literals with nested `${...}` expressions.
  */
 function scanJsTokens(text) {
   const tokens = [];
   const n = text.length;
+  const templateBraceStack = [];
   let i = 0;
+
+  const readTemplateSegment = (startIdx) => {
+    let j = startIdx;
+    let val = '';
+    while (j < n && text[j] !== '`') {
+      if (text[j] === '\\' && j + 1 < n) {
+        val += text[j + 1];
+        j += 2;
+        continue;
+      }
+      if (text[j] === '$' && text[j + 1] === '{') {
+        tokens.push({ type: 'string', value: `${val}\${x}` });
+        templateBraceStack.push(0);
+        return j + 2;
+      }
+      val += text[j];
+      j += 1;
+    }
+    tokens.push({ type: 'string', value: val });
+    return j < n ? j + 1 : n;
+  };
+
   while (i < n) {
     const ch = text[i];
     if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
       i += 1;
       continue;
     }
-    if (ch === '/' && text[i - 1] !== '\\') {
+    if (ch === '/') {
       if (text[i + 1] === '/') {
         i += 2;
         while (i < n && text[i] !== '\n') i += 1;
@@ -727,8 +773,38 @@ function scanJsTokens(text) {
         i += 2;
         continue;
       }
+      const prev = tokens[tokens.length - 1];
+      const startsRegex =
+        !prev ||
+        (prev.type === 'punct' && !DIV_PRECEDING_PUNCT.has(prev.value)) ||
+        (prev.type === 'ident' && REGEX_PRECEDING_KEYWORDS.has(prev.value));
+      if (startsRegex) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < n && text[j] !== '\n') {
+          if (text[j] === '\\' && j + 1 < n) {
+            j += 2;
+            continue;
+          }
+          if (text[j] === '[') {
+            inClass = true;
+          } else if (text[j] === ']' && inClass) {
+            inClass = false;
+          } else if (text[j] === '/' && !inClass) {
+            j += 1;
+            while (j < n && ((text[j] >= 'a' && text[j] <= 'z') || (text[j] >= 'A' && text[j] <= 'Z'))) {
+              j += 1;
+            }
+            break;
+          }
+          j += 1;
+        }
+        tokens.push({ type: 'regex' });
+        i = j;
+        continue;
+      }
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
+    if (ch === "'" || ch === '"') {
       const quote = ch;
       let j = i + 1;
       let val = '';
@@ -742,7 +818,28 @@ function scanJsTokens(text) {
         j += 1;
       }
       tokens.push({ type: 'string', value: val });
-      i = j + 1;
+      i = j < n ? j + 1 : n;
+      continue;
+    }
+    if (ch === '`') {
+      i = readTemplateSegment(i + 1);
+      continue;
+    }
+    if (ch === '{' && templateBraceStack.length > 0) {
+      templateBraceStack[templateBraceStack.length - 1] += 1;
+      tokens.push({ type: 'punct', value: ch });
+      i += 1;
+      continue;
+    }
+    if (ch === '}' && templateBraceStack.length > 0) {
+      if (templateBraceStack[templateBraceStack.length - 1] === 0) {
+        templateBraceStack.pop();
+        i = readTemplateSegment(i + 1);
+        continue;
+      }
+      templateBraceStack[templateBraceStack.length - 1] -= 1;
+      tokens.push({ type: 'punct', value: ch });
+      i += 1;
       continue;
     }
     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$') {
@@ -761,6 +858,15 @@ function scanJsTokens(text) {
       i = j;
       continue;
     }
+    if (ch >= '0' && ch <= '9') {
+      let j = i + 1;
+      while (j < n && ((text[j] >= '0' && text[j] <= '9') || text[j] === '.' || text[j] === '_')) {
+        j += 1;
+      }
+      tokens.push({ type: 'number', value: text.slice(i, j) });
+      i = j;
+      continue;
+    }
     tokens.push({ type: 'punct', value: ch });
     i += 1;
   }
@@ -771,8 +877,9 @@ function scanJsTokens(text) {
  * Scans every JS file under `srcDir` and returns any unauthorized file that
  * imports ANY file under `src/settings/` (preventing re-export bypasses,
  * multi-line imports, comments containing semicolons/quotes, side-effect imports,
- * dynamic imports with built-up paths, or back-quoted paths) or directly
- * references `settings.json`.
+ * imports after regular expressions with quotes, imports inside template
+ * expressions, dynamic imports with built-up paths, or back-quoted paths) or
+ * directly references `settings.json`.
  * Allowed files (architecture D6 rule 1): `src/runtime.js`, `src/config.js`,
  * and anything inside `src/settings/`.
  */
@@ -844,17 +951,24 @@ function findSettingsBoundaryViolations(srcDir) {
 
       // Static import / re-export: `import ... from '...'` or `export ... from '...'`
       if (tok.value === 'import' || tok.value === 'export') {
-        for (let j = i + 1; j < tokens.length; j += 1) {
+        let j = i + 1;
+        for (; j < tokens.length; j += 1) {
           const cur = tokens[j];
           if (cur.type === 'punct' && (cur.value === ';' || cur.value === '=' || cur.value === '(')) break;
+          if (cur.type === 'ident' && (cur.value === 'import' || cur.value === 'export')) {
+            j -= 1;
+            break;
+          }
           if (cur.type === 'ident' && cur.value === 'from' && tokens[j + 1]?.type === 'string') {
             if (pointsIntoSettings(abs, tokens[j + 1].value)) {
               violations.push({ file: rel, specifier: tokens[j + 1].value });
               flagged = true;
             }
+            j += 1;
             break;
           }
         }
+        i = j;
       }
     }
 
@@ -870,7 +984,22 @@ function findSettingsBoundaryViolations(srcDir) {
       }
     }
 
-    if (tokens.some((tok) => tok.type === 'string' && tok.value.includes('settings.json'))) {
+    if (!flagged) {
+      // Belt-and-suspenders pass using main's original pattern check.
+      for (const match of text.matchAll(LEGACY_IMPORT_RE)) {
+        const spec = match[1] || match[2] || match[3];
+        if (pointsIntoSettings(abs, spec)) {
+          violations.push({ file: rel, specifier: spec });
+          flagged = true;
+          break;
+        }
+      }
+    }
+
+    if (
+      tokens.some((tok) => tok.type === 'string' && tok.value.includes('settings.json')) ||
+      /['"`][^'"`]*settings\.json['"`]/.test(text)
+    ) {
       violations.push({ file: rel, specifier: 'settings.json' });
     }
   }
@@ -881,7 +1010,9 @@ test('D6 import boundary (Invariant I3): no module outside runtime.js, config.js
   assert.deepEqual(findSettingsBoundaryViolations(SRC_DIR), []);
 
   // Prove the check catches: direct store import, re-export inside src/settings/,
-  // back-quoted import(), multi-line import, and dynamic import() with built-up paths.
+  // back-quoted import(), multi-line import (including comments with `;` and `'`),
+  // side-effect import, imports after regex literals containing quotes, imports
+  // inside template `${...}` expressions, and dynamic import() with built-up paths.
   const tmpSrc = mkTmpDir('pfd-boundary-');
   try {
     fs.mkdirSync(path.join(tmpSrc, 'settings'), { recursive: true });
@@ -906,6 +1037,14 @@ test('D6 import boundary (Invariant I3): no module outside runtime.js, config.js
       "import '../settings/store.js';\n"
     );
     fs.writeFileSync(
+      path.join(tmpSrc, 'plaid', 'after-quoted-regex.js'),
+      "const RE = /[\x22\x27]?([a-z0-9_]+)[\x22\x27]?/gi;\nconst Q = /\x27/;\nimport { x } from '../settings/store.js';\nexport default [RE, Q, x];\n"
+    );
+    fs.writeFileSync(
+      path.join(tmpSrc, 'plaid', 'template-expr-import.js'),
+      "export const load = async () => `${await import('../settings/store.js')}`;\n"
+    );
+    fs.writeFileSync(
       path.join(tmpSrc, 'plaid', 'built-concat.js'),
       "export const load = (f) => import('../settings/' + f);\n"
     );
@@ -921,12 +1060,14 @@ test('D6 import boundary (Invariant I3): no module outside runtime.js, config.js
     const violations = findSettingsBoundaryViolations(tmpSrc);
     const files = violations.map((v) => v.file).sort();
     assert.deepEqual(files, [
+      path.join('plaid', 'after-quoted-regex.js'),
       path.join('plaid', 'built-concat.js'),
       path.join('plaid', 'built-join.js'),
       path.join('plaid', 'built-var.js'),
       path.join('plaid', 'multiline-semicolon-comment.js'),
       path.join('plaid', 'multiline.js'),
       path.join('plaid', 'side-effect.js'),
+      path.join('plaid', 'template-expr-import.js'),
       path.join('services', 'backtick.js'),
       path.join('services', 'direct.js'),
       path.join('services', 'via-reexport.js'),
