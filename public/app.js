@@ -313,7 +313,14 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
       if (dlg.open) return;
       detach();
       if (activeAskCleanup === cleanup) activeAskCleanup = null;
-      if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
+      if (
+        opener &&
+        opener.isConnected &&
+        typeof opener.focus === 'function' &&
+        (!document.activeElement || document.activeElement === document.body || dlg.contains(document.activeElement))
+      ) {
+        opener.focus();
+      }
       if (dlg.returnValue !== 'ok') return resolve(null);
       if (!fields.length) return resolve(true);
       resolve(Object.fromEntries(fields.map((f) => [f.name, dlg.querySelector(`[name="${f.name}"]`).value])));
