@@ -51,7 +51,24 @@ export function requireChrome(t) {
   return null;
 }
 
-export async function createCdpClient(chromePath, { prefix = 'pfd-chrome-' } = {}) {
+export async function createCdpClient(
+  chromePath,
+  { prefix = 'pfd-chrome-', retries = process.platform === 'win32' ? 1 : 0 } = {}
+) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await launchCdpOnce(chromePath, { prefix });
+    } catch (err) {
+      lastErr = err;
+      const isSlowStart = err instanceof Error && err.message.startsWith('Chrome DevTools did not start');
+      if (!isSlowStart || attempt >= retries) throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-' } = {}) {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const proc = spawn(
     chromePath,
@@ -77,9 +94,19 @@ export async function createCdpClient(chromePath, { prefix = 'pfd-chrome-' } = {
 
   const killAndRemoveProfile = () => {
     try {
+      proc.stderr?.destroy?.();
+    } catch {
+      // Ignore.
+    }
+    try {
       proc.kill('SIGKILL');
     } catch {
       // Ignore if already exited.
+    }
+    try {
+      proc.unref?.();
+    } catch {
+      // Ignore.
     }
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

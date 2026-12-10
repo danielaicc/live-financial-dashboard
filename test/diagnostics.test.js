@@ -1256,18 +1256,20 @@ test('PR-11 (Item 6, Browser): Copy, Download, and bundle.txt produce identical 
   // Also spin up a direct createApp server WITHOUT diagnostics capability (like the live demo).
   const noDiagDb = openDatabase(':memory:');
   const noDiagApp = createApp({ db: noDiagDb, plaid: createFakePlaid() });
-  const noDiagServer = await new Promise((resolve) => {
-    const s = noDiagApp.listen(0, '127.0.0.1', () => resolve(s));
-  });
-
-  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-diag-cdp-' });
+  let noDiagServer = null;
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     await runtime.stop();
-    noDiagServer.close();
+    noDiagServer?.close();
     noDiagDb.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  noDiagServer = await new Promise((resolve) => {
+    const s = noDiagApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-diag-cdp-' });
   try {
     await runtime.start();
     const base = `http://127.0.0.1:${runtime.addresses().main.port}`;

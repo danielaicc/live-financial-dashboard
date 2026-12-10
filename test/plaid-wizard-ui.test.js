@@ -89,13 +89,15 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
     error: () => {},
   });
 
-  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-cdp-' });
+  let cdp = null;
   t.after(async () => {
     releaseCreateLink?.();
-    await cdp.close();
+    await cdp?.close();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-cdp-' });
 
   await runtime.start();
   const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
@@ -465,12 +467,14 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
     error: () => {},
   });
 
-  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-stepup-cdp-' });
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-stepup-cdp-' });
 
   runtime.store.update((s) => {
     s.plaid.clientId = fakeAcct.account.clientId;
@@ -622,18 +626,20 @@ test('PR-07 (Browser): connections list inserts server status_text & error_help 
 
   const noSetupDb = openDatabase(':memory:');
   const noSetupApp = createApp({ db: noSetupDb, plaid: createFakePlaid({ enabled: false }) });
-  const noSetupServer = await new Promise((resolve) => {
-    const s = noSetupApp.listen(0, '127.0.0.1', () => resolve(s));
-  });
-
-  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-misc-cdp-' });
+  let noSetupServer = null;
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     await rtEnv.stop();
-    noSetupServer.close();
+    noSetupServer?.close();
     noSetupDb.close();
     fs.rmSync(dirEnv, { recursive: true, force: true });
   });
+
+  noSetupServer = await new Promise((resolve) => {
+    const s = noSetupApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-misc-cdp-' });
 
   await rtEnv.start();
   // Seed a bank with ITEM_NOT_FOUND and a bank with markup in institution_name & error_code.
