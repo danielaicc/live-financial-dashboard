@@ -204,10 +204,16 @@ export function createApp({
     }
     next();
   });
-  // Bank files for import can be a few MB; everything else stays small.
+  // Bank files for import can be a few MB; backup uploads can be larger; everything else stays small.
   const smallJson = express.json({ limit: '100kb' });
   const importJson = express.json({ limit: '15mb' });
-  app.use((req, res, next) => (req.path.startsWith('/api/import') ? importJson : smallJson)(req, res, next));
+  const backupJson = express.json({ limit: '50mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/backups/inspect' || req.path === '/api/backups/restore') {
+      return backupJson(req, res, next);
+    }
+    return (req.path.startsWith('/api/import') ? importJson : smallJson)(req, res, next);
+  });
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
