@@ -2453,8 +2453,272 @@ async function renderSettings() {
       h('div', { class: 'muted', style: 'font-size:13px', text: c.liabilities_status_text || 'Not checked yet. It is checked on the next sync.' })), right);
   }) : [h('li', { class: 'muted', text: 'Link a bank first.' })]));
 
+  const pwSection = $('password-section');
+  if (pwSection) {
+    let pwStatus = null;
+    if (status.capabilities?.password) {
+      try {
+        cache.delete('/api/setup/password');
+        pwStatus = await api('/api/setup/password');
+      } catch {
+        pwStatus = null;
+      }
+    }
+    passwordSetupStatus = pwStatus;
+    pwSection.hidden = !pwStatus;
+    if (pwStatus) renderPasswordSection(pwStatus);
+  }
+
   const diagSection = $('diagnostics-section');
   if (diagSection) diagSection.hidden = !status.capabilities?.diagnostics;
+}
+
+// ---------------------------------------------------------------------------
+// In-app sign-in password settings (Issue #6, PR-10)
+
+let passwordSetupStatus = null;
+const passwordUi = {
+  error: null,
+  notice: null,
+  busy: false,
+  focusTargetId: null,
+};
+
+function renderPasswordSection(pwStatus) {
+  const host = $('password-panel');
+  if (!host) return;
+  const wrap = h('div', { class: 'pw-panel' });
+  wrap.append(h('h2', { text: 'Sign-in password' }));
+
+  if (pwStatus.managedBy === 'environment') {
+    wrap.append(
+      h('p', {
+        id: 'pw-env-locked',
+        class: 'note pw-note',
+        role: 'status',
+        text:
+          pwStatus.lockedReason ||
+          'Your password is set by APP_PASSWORD in .env (or your host environment). Change it there and restart the app.',
+      })
+    );
+    host.replaceChildren(wrap);
+    return;
+  }
+
+  if (pwStatus.managedBy === 'none' && !pwStatus.canCreate) {
+    wrap.append(
+      h('p', {
+        id: 'pw-local-only',
+        class: 'note pw-note',
+        text: 'No sign-in password is set yet. For safety, the first password can only be created from the computer running the dashboard.',
+      })
+    );
+    host.replaceChildren(wrap);
+    return;
+  }
+
+  const isCreate = pwStatus.managedBy === 'none';
+  if (isCreate) {
+    wrap.append(
+      h('p', {
+        class: 'muted lead',
+        text: 'Set a password (at least 12 characters) to protect the dashboard when accessed from other devices or connected to an AI app.',
+      })
+    );
+  } else if (pwStatus.needsCurrentPassword) {
+    wrap.append(
+      h('p', {
+        class: 'muted lead',
+        text: 'Change your sign-in password. Every other signed-in browser and every AI app approved through sign-in will be disconnected immediately; this browser stays signed in.',
+      })
+    );
+  } else {
+    wrap.append(
+      h('p', {
+        class: 'muted lead',
+        text: 'Change or reset your sign-in password. Because you are on the computer running the dashboard, you do not need the current password. Every other signed-in browser and AI app approved through sign-in will be disconnected immediately.',
+      })
+    );
+  }
+
+  if (passwordUi.notice) {
+    wrap.append(
+      h('p', {
+        id: 'pw-saved',
+        class: 'note pw-note',
+        role: 'status',
+        tabindex: '-1',
+        text: passwordUi.notice,
+      })
+    );
+  }
+
+  const form = h('form', { id: 'pw-form', class: 'wizard-form', novalidate: '' });
+
+  if (pwStatus.needsCurrentPassword) {
+    form.append(
+      h(
+        'label',
+        { class: 'field' },
+        h('span', { text: 'Current password' }),
+        h('input', {
+          id: 'pw-current',
+          name: 'currentPassword',
+          type: 'password',
+          autocomplete: 'current-password',
+          required: '',
+          disabled: passwordUi.busy ? '' : null,
+        })
+      )
+    );
+  }
+
+  form.append(
+    h(
+      'label',
+      { class: 'field' },
+      h('span', { text: isCreate ? 'Password (12 or more characters)' : 'New password (12 or more characters)' }),
+      h('input', {
+        id: 'pw-new',
+        name: 'newPassword',
+        type: 'password',
+        autocomplete: 'new-password',
+        minlength: '12',
+        required: '',
+        disabled: passwordUi.busy ? '' : null,
+      })
+    ),
+    h(
+      'label',
+      { class: 'field' },
+      h('span', { text: isCreate ? 'Confirm password' : 'Confirm new password' }),
+      h('input', {
+        id: 'pw-confirm',
+        name: 'confirmPassword',
+        type: 'password',
+        autocomplete: 'new-password',
+        minlength: '12',
+        required: '',
+        disabled: passwordUi.busy ? '' : null,
+      })
+    )
+  );
+
+  if (passwordUi.error) {
+    form.append(
+      h('p', {
+        id: 'pw-error',
+        class: 'note warn pw-note',
+        role: 'alert',
+        tabindex: '-1',
+        text: passwordUi.error,
+      })
+    );
+  }
+
+  form.append(
+    h(
+      'div',
+      { class: 'wizard-actions' },
+      h('button', {
+        id: 'pw-submit',
+        type: 'submit',
+        class: 'primary',
+        disabled: passwordUi.busy ? '' : null,
+        text: passwordUi.busy ? 'Saving…' : isCreate ? 'Set password' : 'Change password',
+      })
+    )
+  );
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitPasswordForm(pwStatus);
+  });
+
+  wrap.append(form);
+
+  if (!isCreate) {
+    wrap.append(
+      h('p', {
+        id: 'pw-mcp-token-note',
+        class: 'muted pw-note',
+        text: 'Note: A fixed AI token set in .env (MCP_API_TOKEN) is not changed by a new password. To change or remove it, edit MCP_API_TOKEN in .env and restart the app.',
+      })
+    );
+  }
+
+  host.replaceChildren(wrap);
+
+  if (passwordUi.focusTargetId) {
+    const target = $(passwordUi.focusTargetId);
+    passwordUi.focusTargetId = null;
+    if (target) target.focus();
+  }
+}
+
+async function submitPasswordForm(pwStatus) {
+  if (passwordUi.busy) return;
+  const currentEl = $('pw-current');
+  const newEl = $('pw-new');
+  const confirmEl = $('pw-confirm');
+  const currentPassword = currentEl ? currentEl.value : '';
+  const newPassword = newEl ? newEl.value : '';
+  const confirmPassword = confirmEl ? confirmEl.value : '';
+  const isCreate = pwStatus.managedBy === 'none';
+
+  passwordUi.error = null;
+  passwordUi.notice = null;
+
+  if (pwStatus.needsCurrentPassword && !currentPassword.trim()) {
+    passwordUi.error = 'Enter your current password.';
+    passwordUi.focusTargetId = 'pw-error';
+    renderPasswordSection(pwStatus);
+    return;
+  }
+  if (newPassword.trim().length < 12) {
+    passwordUi.error = 'Password must be at least 12 characters.';
+    passwordUi.focusTargetId = 'pw-error';
+    renderPasswordSection(pwStatus);
+    return;
+  }
+  if (newPassword.trim() !== confirmPassword.trim()) {
+    passwordUi.error = 'New passwords do not match.';
+    passwordUi.focusTargetId = 'pw-error';
+    renderPasswordSection(pwStatus);
+    return;
+  }
+
+  // Clear password inputs immediately so values never linger in the DOM.
+  if (currentEl) currentEl.value = '';
+  if (newEl) newEl.value = '';
+  if (confirmEl) confirmEl.value = '';
+
+  const payload = { newPassword };
+  if (pwStatus.needsCurrentPassword) payload.currentPassword = currentPassword;
+
+  passwordUi.busy = true;
+  renderPasswordSection(pwStatus);
+  try {
+    await apiWithStepUp('/api/setup/password', payload);
+    passwordUi.busy = false;
+    passwordUi.error = null;
+    passwordUi.notice = isCreate
+      ? 'Password saved.'
+      : 'Password changed. Other signed-in browsers and AI apps approved through sign-in have been disconnected.';
+    passwordUi.focusTargetId = 'pw-saved';
+    await renderSettings();
+    showMessage(isCreate ? 'Password saved.' : 'Password changed.');
+  } catch (err) {
+    passwordUi.busy = false;
+    passwordUi.notice = null;
+    if (err?.cancelled) {
+      passwordUi.error = 'Password was not changed.';
+    } else {
+      passwordUi.error = err?.message || 'Could not save the password.';
+    }
+    passwordUi.focusTargetId = 'pw-error';
+    await renderSettings();
+  }
 }
 
 // ---------------------------------------------------------------------------

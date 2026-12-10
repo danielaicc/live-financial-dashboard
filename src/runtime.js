@@ -40,10 +40,13 @@ import {
 } from './services/connections.js';
 import { createApp } from './app.js';
 import { createMcpHttpApp } from './mcp/http.js';
-import { createLoginRateLimiter, createWebLogin } from './webAuth.js';
+import { purgeOlderMcpAuthRows } from './mcp/auth.js';
+import { createLoginRateLimiter, createWebLogin, purgeOlderWebSessions } from './webAuth.js';
 import { createUpdateChecker, readPackageInfo } from './updates.js';
 import { clientFingerprint, createSettingsStore } from './settings/store.js';
 import { resolveConfig } from './settings/resolve.js';
+import { createPasswordVerifier, hashPassword, validatePassword } from './settings/password.js';
+import { createPasswordRoutes, createPasswordService } from './services/password.js';
 import {
   classifyDatabaseLocation,
   createDiagnosticsRoutes,
@@ -96,11 +99,17 @@ function ensureUiSettingsTable(db) {
  * Returns the list of staged session `token_hash` values so they can be deleted
  * from `oldDb` once the swap succeeds (move semantics, D5 + Invariant I6).
  */
-function stageCrossDbState(oldDb, nextDb, nowSeconds) {
+function stageCrossDbState(oldDb, nextDb, nowSeconds, minCreatedAt = null) {
   const sessionRows = tableExists(oldDb, 'web_sessions')
-    ? oldDb
-        .prepare('SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ?')
-        .all(nowSeconds)
+    ? Number.isInteger(minCreatedAt)
+      ? oldDb
+          .prepare(
+            "SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ? AND CAST(strftime('%s', created_at) AS INTEGER) >= ?"
+          )
+          .all(nowSeconds, minCreatedAt)
+      : oldDb
+          .prepare('SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ?')
+          .all(nowSeconds)
     : [];
   const targetHasSessionsTable = tableExists(nextDb, 'web_sessions');
 
@@ -613,6 +622,116 @@ export function createRuntime({
     return run;
   }
 
+  async function doMutatePasswordAndReload(record) {
+    const existedBefore = fs.existsSync(store.path);
+    const before = store.read();
+    const beforePassword = structuredClone(before.password);
+
+    store.update((s) => {
+      s.password = record;
+    });
+
+    try {
+      return await reload();
+    } catch (err) {
+      try {
+        if (!existedBefore) {
+          const cur = store.read();
+          const hasOtherData =
+            Object.keys(cur.counters.productionConnections).length > 0 ||
+            Boolean(cur.plaid.clientId) ||
+            Boolean(cur.plaid.secrets.sandbox) ||
+            Boolean(cur.plaid.secrets.production) ||
+            Boolean(cur.web.publicUrl) ||
+            Boolean(cur.onboarding.completedAt);
+          if (!hasOtherData) {
+            fs.rmSync(store.path, { force: true });
+          } else {
+            store.update((s) => {
+              s.password = structuredClone(beforePassword);
+            });
+          }
+        } else {
+          store.update((s) => {
+            s.password = structuredClone(beforePassword);
+          });
+        }
+      } catch (rbErr) {
+        error('[reload] password rollback failed:', rbErr instanceof Error ? rbErr.name : 'Error');
+        if (err && typeof err === 'object') {
+          err.rollbackFailed = true;
+        }
+      }
+      throw err;
+    }
+  }
+
+  function mutatePasswordAndReload(record) {
+    const run = settingsMutationQueue.then(
+      () => doMutatePasswordAndReload(record),
+      () => doMutatePasswordAndReload(record)
+    );
+    settingsMutationQueue = run.catch(() => {});
+    return run;
+  }
+
+  const LOOPBACK_REMOTE_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+  const passwordService = createPasswordService({
+    now,
+    validatePassword,
+    hashPassword,
+    getSnapshot() {
+      const cfg = current ? current.config : resolveCurrentConfig();
+      const envManaged = cfg.sources.password === 'environment';
+      const hasPassword = Boolean(cfg.web.hasPassword);
+      const managedBy = envManaged ? 'environment' : hasPassword ? 'app' : 'none';
+      const lockedReason = envManaged
+        ? cfg.cloudHost
+          ? `Your password is set by APP_PASSWORD in ${cfg.cloudHost}'s environment settings. Change it there and restart the app.`
+          : 'Your password is set by APP_PASSWORD in your .env file. Change it there and restart the app.'
+        : null;
+      return {
+        managedBy,
+        lockedReason,
+        hasPassword,
+        changedAt: envManaged ? null : cfg.web.passwordChangedAt ?? null,
+        mcpApiTokenSet: Boolean(cfg.mcp.apiToken),
+      };
+    },
+    async verifyCurrentPassword(candidate) {
+      const cfg = current ? current.config : resolveCurrentConfig();
+      const verify = createPasswordVerifier({
+        password: cfg.web.password,
+        passwordHash: cfg.web.passwordHash,
+      });
+      return verify(candidate);
+    },
+    savePasswordAndReload: mutatePasswordAndReload,
+    isRemoteRequest(req) {
+      if (req?.isPublicListener) return true;
+      if (current?.webLogin) return current.webLogin.isRemote(req);
+      const remoteAddr = req?.socket?.remoteAddress;
+      if (remoteAddr && !LOOPBACK_REMOTE_ADDRS.has(remoteAddr)) return true;
+      return false;
+    },
+    isRecentSignIn(req) {
+      if (!current?.webLogin) return true;
+      return current.webLogin.checkRecentSignIn(req);
+    },
+    tooManyFailures(who) {
+      return rateLimiter.tooMany(who);
+    },
+    recordFailure(who) {
+      return rateLimiter.recordFailure(who);
+    },
+    issueFreshSession(req, res, opts) {
+      if (current?.webLogin) {
+        return current.webLogin.issueSession(req, res, opts);
+      }
+      return null;
+    },
+  });
+
   const plaidSetup = createPlaidSetup({
     now,
     selfTestTimeoutMs,
@@ -1074,8 +1193,22 @@ export function createRuntime({
         }
       }
 
+      // D8: clear in-progress AI-app authorization codes whenever a database is
+      // opened, and delete any web sessions / AI-app tokens older than changedAt.
+      purgeOlderMcpAuthRows(db, config.web.passwordChangedAt);
+      if (Number.isInteger(config.web.passwordChangedAt)) {
+        purgeOlderWebSessions(db, config.web.passwordChangedAt);
+      }
+
       plaid = plaidFactory(config.plaid);
       gen.plaid = plaid;
+
+      const verifyPassword = createPasswordVerifier({
+        password: config.web.password,
+        passwordHash: config.web.passwordHash,
+      });
+      const getActivePasswordChangedAt = () =>
+        current && !current.closed ? current.config.web.passwordChangedAt : config.web.passwordChangedAt;
 
       if (config.web.enabled || config.web.loginOnMainPort) {
         webLogin = createWebLogin({
@@ -1084,6 +1217,9 @@ export function createRuntime({
           // on the database in charge at that moment, never an outdated DB.
           getDb: () => (current && !current.closed ? current.db : db),
           password: config.web.password,
+          verifyPassword,
+          passwordChangedAt: config.web.passwordChangedAt,
+          getPasswordChangedAt: getActivePasswordChangedAt,
           publicPort: config.web.enabled ? () => activePublicPort ?? config.web.port : undefined,
           always: config.web.loginOnMainPort,
           now,
@@ -1233,10 +1369,16 @@ export function createRuntime({
       });
       gen.linkSessions = linkSessions;
       const linkSessionRoutes = createLinkSessionRoutes({ linkSessions });
+      const passwordRoutes = createPasswordRoutes({ passwordService });
 
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
       // never the settings store, the resolved configuration, or the runtime.
-      const builtInRoutes = [createPlaidSetupRoutes({ plaidSetup, webLogin }), diagnosticsRoutes, linkSessionRoutes];
+      const builtInRoutes = [
+        createPlaidSetupRoutes({ plaidSetup, webLogin }),
+        diagnosticsRoutes,
+        linkSessionRoutes,
+        passwordRoutes,
+      ];
       const extra = createRouteGroups
         ? createRouteGroups({
             db,
@@ -1264,13 +1406,28 @@ export function createRuntime({
         onLiabilitiesProductStatus,
         allowedHosts: config.allowedHosts,
         routes: [...builtInRoutes, ...(extra.routes || [])],
-        capabilities: { plaidSetup: true, diagnostics: true, linkSessions: true, ...(extra.capabilities || {}) },
+        capabilities: {
+          plaidSetup: true,
+          diagnostics: true,
+          linkSessions: true,
+          password: true,
+          ...(extra.capabilities || {}),
+        },
         afterLink: scheduleAfterLink,
       });
       gen.app = app;
 
       if (config.mcp.enabled) {
-        const mcp = createMcpApp({ db, environment: config.plaid.env, ...config.mcp });
+        const mcp = createMcpApp({
+          db,
+          environment: config.plaid.env,
+          ...config.mcp,
+          verifyPassword,
+          passwordChangedAt: config.mcp.passwordChangedAt,
+          getPasswordChangedAt: getActivePasswordChangedAt,
+          rateLimiter,
+          now,
+        });
         mcpApp = mcp.app;
         mcpUrl = mcp.mcpUrl;
         gen.mcpApp = mcpApp;
@@ -1319,7 +1476,13 @@ export function createRuntime({
           : 'PRODUCTION (real accounts)';
       log(`Personal Finance Dashboard ${pkg.version} running at http://localhost:${mainAddr?.port ?? config.port}`);
       log(`Plaid: ${banner}`);
-      if (config.web.loginOnMainPort) log('Sign-in: password required (APP_PASSWORD in .env).');
+      if (config.web.loginOnMainPort) {
+        log(
+          config.sources.password === 'app'
+            ? 'Sign-in: password required (set in Banks & sync).'
+            : 'Sign-in: password required (APP_PASSWORD in .env).'
+        );
+      }
       log(`Database: ${config.databasePath}`);
       if (config.web.enabled) {
         log(`Web app from other devices (password required): ${config.web.publicUrl}`);
@@ -1431,7 +1594,12 @@ export function createRuntime({
       const dbChanged = normalizeDbKey(oldGen.config.databasePath) !== normalizeDbKey(nextConfig.databasePath);
       let movedTokenHashes = [];
       if (dbChanged) {
-        movedTokenHashes = stageCrossDbState(oldGen.db, nextGen.db, Math.floor(now() / 1000));
+        movedTokenHashes = stageCrossDbState(
+          oldGen.db,
+          nextGen.db,
+          Math.floor(now() / 1000),
+          nextConfig.web.passwordChangedAt
+        );
       }
 
       let oldPublicToRetire = null;
