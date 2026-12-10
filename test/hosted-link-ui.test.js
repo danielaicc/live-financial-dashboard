@@ -17,7 +17,14 @@ function mkTmpDir(prefix = 'pfd-hosted-ui-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+const SETTINGS_READY = `Boolean(
+  document.querySelector('.view[data-view="settings"]:not([hidden])') &&
+  document.getElementById('link-btn')?.offsetParent !== null &&
+  document.getElementById('connections')?.children.length > 0
+)`;
+
 async function focusElement(cdp, selector) {
+  await cdp.send('Page.bringToFront');
   await cdp.evalJs(
     `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing ' + ${JSON.stringify(selector)}); el.focus(); })()`
   );
@@ -123,7 +130,7 @@ test('PR-09 (Browser): H3 desktop vs mobile choice, H4 agree-first, recent 24h f
 
   cdp = await createCdpClient(chromePath, { prefix: 'pfd-hl-h4-cdp-' });
   await cdp.send('Page.navigate', { url: `${base}/#/settings` });
-  await cdp.waitFor(`Boolean(document.getElementById('link-btn') && !document.getElementById('link-btn').hidden)`);
+  await cdp.waitFor(SETTINGS_READY);
 
   // Stub Plaid SDK so embedded opens are observable without loading cdn.plaid.com.
   await cdp.evalJs(`(() => {
@@ -312,7 +319,7 @@ test('PR-09 (Browser): H3 embedded fallbacks (same session on FAIL_OAUTH, OPEN_O
 
   // 1. Test embedded fallbacks on localhost (Sandbox mode -> opens directly without agreement dialog).
   await cdp.send('Page.navigate', { url: `${base}/#/settings` });
-  await cdp.waitFor(`Boolean(document.getElementById('link-btn') && !document.getElementById('link-btn').hidden)`);
+  await cdp.waitFor(SETTINGS_READY);
 
   await cdp.evalJs(`(() => {
     window.__plaidOpts = null;
@@ -370,8 +377,9 @@ test('PR-09 (Browser): H3 embedded fallbacks (same session on FAIL_OAUTH, OPEN_O
   // Script load failure (ad blocker / filtered network) -> offers same session in a new tab!
   await pressEnterOn(cdp, '#link-cancel-btn');
   await cdp.waitFor(`!document.getElementById('link-dlg')?.open`);
+  await cdp.evalJs(`window.__beforeReload = true`);
   await cdp.send('Page.reload', {});
-  await cdp.waitFor(`Boolean(document.getElementById('link-btn') && !document.getElementById('link-btn').hidden)`);
+  await cdp.waitFor(`!window.__beforeReload && ${SETTINGS_READY}`);
   await cdp.evalJs(`(() => {
     delete window.Plaid;
     const origAppend = document.head.append.bind(document.head);
@@ -401,7 +409,7 @@ test('PR-09 (Browser): H3 embedded fallbacks (same session on FAIL_OAUTH, OPEN_O
 
   // Go to Settings and stub Plaid SDK + intercept first complete request as 503 via fetch wrapper.
   await cdp.evalJs(`location.hash = '#/settings'`);
-  await cdp.waitFor(`Boolean(document.getElementById('link-btn') && !document.getElementById('link-btn').hidden)`);
+  await cdp.waitFor(SETTINGS_READY);
 
   await cdp.evalJs(`(() => {
     window.__plaidOpts = null;
@@ -440,7 +448,7 @@ test('PR-09 (Browser): H3 embedded fallbacks (same session on FAIL_OAUTH, OPEN_O
 
   // Now test survival across a forced 401 sign-in!
   await cdp.evalJs(`location.hash = '#/settings'`);
-  await cdp.waitFor(`Boolean(document.getElementById('link-btn') && !document.getElementById('link-btn').hidden)`);
+  await cdp.waitFor(SETTINGS_READY);
   await cdp.evalJs(`(() => {
     window.__plaidOpts = null;
     window.Plaid = {
@@ -700,7 +708,7 @@ test('PR-09 (Browser, Live Demo): Add account shows the exact turned-off message
 
   cdp = await createCdpClient(chromePath, { prefix: 'pfd-demo-cdp-' });
   await cdp.send('Page.navigate', { url: `${demoBase}/#/settings` });
-  await cdp.waitFor(`Boolean(document.getElementById('link-btn') && !document.getElementById('link-btn').hidden)`, 15_000);
+  await cdp.waitFor(SETTINGS_READY, 15_000);
 
   const demoCaps = await cdp.evalJs(`fetch('/api/status').then((r) => r.json()).then((d) => d.capabilities)`);
   assert.deepEqual(
