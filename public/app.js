@@ -1645,7 +1645,7 @@ $('practice-back-btn')?.addEventListener('click', (e) => busy(e.currentTarget, a
     wizardUi.focusTargetId = ['wiz-done-try-practice', 'wiz-try-practice', 'wiz-done-heading'];
   }
   await switchPlaidMode('real');
-  if (false && !onSettings) {
+  if (!onSettings) {
     const heading = document.querySelector('.view:not([hidden]) h1, .view:not([hidden]) h2') || $('nav')?.querySelector('a.active');
     if (heading) {
       if (!heading.hasAttribute('tabindex') && !heading.matches('a,button,input,select,textarea')) {

@@ -379,7 +379,7 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
   await cdp.waitFor(`Boolean(document.querySelector('.view[data-view="overview"]:not([hidden]) h1'))`);
   await focusElement(cdp, '#practice-back-btn');
   await cdp.pressKey('Enter', 'Enter', 13);
-  await cdp.waitFor(`Boolean(document.getElementById('practice-banner')?.hidden)`);
+  await cdp.waitFor(`Boolean(document.getElementById('practice-banner')?.hidden && !document.getElementById('practice-back-btn')?.disabled)`);
   const offSettingsFocus = await cdp.evalJs(`({
     isBody: document.activeElement === document.body,
     tag: document.activeElement?.tagName || null,
