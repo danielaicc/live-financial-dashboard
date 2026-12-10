@@ -56,6 +56,11 @@ import {
   createLinkSessionRoutes,
   createLinkSessionsService,
 } from './services/linkSessions.js';
+import {
+  createBackupRoutes,
+  createBackupsService,
+  prepareRestoredStagingDb,
+} from './services/backups.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FOLLOW_UP_WINDOW_MS = 10 * 60 * 1000;
@@ -1234,9 +1239,39 @@ export function createRuntime({
       gen.linkSessions = linkSessions;
       const linkSessionRoutes = createLinkSessionRoutes({ linkSessions });
 
+      const backupsService = createBackupsService({
+        getActiveDbInfo: () => {
+          const genNow = current && !current.closed ? current : gen;
+          return {
+            db: genNow.db,
+            databasePath: genNow.config.databasePath,
+            mode: genNow.config.mode,
+          };
+        },
+        getCurrentVersion: () => pkg.version,
+        executeRestore: ({ sqliteBytes }) =>
+          reload({
+            force: true,
+            restoringBackup: true,
+            restoreSqliteBytes: sqliteBytes,
+          }),
+        isRemoteRequest: (req) => Boolean(webLogin?.isRemote?.(req)),
+        isRecentSignIn: (req) => {
+          if (!webLogin) return true;
+          return Boolean(webLogin.checkRecentSignIn(req));
+        },
+        now,
+      });
+      const backupRoutes = createBackupRoutes({ backupsService });
+
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
       // never the settings store, the resolved configuration, or the runtime.
-      const builtInRoutes = [createPlaidSetupRoutes({ plaidSetup, webLogin }), diagnosticsRoutes, linkSessionRoutes];
+      const builtInRoutes = [
+        createPlaidSetupRoutes({ plaidSetup, webLogin }),
+        diagnosticsRoutes,
+        linkSessionRoutes,
+        backupRoutes,
+      ];
       const extra = createRouteGroups
         ? createRouteGroups({
             db,
@@ -1264,7 +1299,13 @@ export function createRuntime({
         onLiabilitiesProductStatus,
         allowedHosts: config.allowedHosts,
         routes: [...builtInRoutes, ...(extra.routes || [])],
-        capabilities: { plaidSetup: true, diagnostics: true, linkSessions: true, ...(extra.capabilities || {}) },
+        capabilities: {
+          plaidSetup: true,
+          diagnostics: true,
+          linkSessions: true,
+          backups: true,
+          ...(extra.capabilities || {}),
+        },
         afterLink: scheduleAfterLink,
       });
       gen.app = app;
@@ -1406,8 +1447,95 @@ export function createRuntime({
       schedulePaused = true;
       await oldGen.waitForActiveSyncs();
 
+      // PR-12: when restoring a backup, take an automatic safety backup first,
+      // stage the restored DB (migrated, backup link sessions expired & tokens
+      // cleared, missing live connections preserved with NULL cursor, live
+      // web_sessions & MCP OAuth tokens carried over), close oldGen.db so
+      // renameSync works cleanly on Windows too, clear stale WAL/SHM, and swap.
+      let restoreResult = null;
+      let safetyBackupPath = null;
+      let dbReplacedOnDisk = false;
+      const targetDbPath = oldGen.config.databasePath;
+      if (opts.restoreSqliteBytes) {
+        if (!targetDbPath || targetDbPath === ':memory:') {
+          throw new Error('Cannot restore into an in-memory database.');
+        }
+        safetyBackupPath = backupDatabase(oldGen.db, targetDbPath, 'before-restore');
+        const stagingPath = path.join(
+          path.dirname(targetDbPath),
+          `.restore.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+        );
+        try {
+          restoreResult = prepareRestoredStagingDb({
+            sqliteBytes: opts.restoreSqliteBytes,
+            stagingPath,
+            liveDb: oldGen.db,
+            passwordChangedAt: oldGen.config.web.passwordChangedAt ?? null,
+            nowMs: now(),
+          });
+          oldGen.closeDbNow();
+          for (const suffix of ['-wal', '-shm']) {
+            try {
+              fs.rmSync(targetDbPath + suffix, { force: true });
+            } catch {
+              // Ignore missing sidecar files.
+            }
+          }
+          fs.renameSync(stagingPath, targetDbPath);
+          if (process.platform !== 'win32') {
+            try {
+              fs.chmodSync(targetDbPath, 0o600);
+            } catch {
+              // Ignore chmod errors.
+            }
+          }
+          dbReplacedOnDisk = true;
+        } catch (stageErr) {
+          for (const suffix of ['', '-wal', '-shm']) {
+            try {
+              fs.rmSync(stagingPath + suffix, { force: true });
+            } catch {
+              // Ignore cleanup errors.
+            }
+          }
+          throw stageErr;
+        }
+      }
+
       // Step 5: build the entire next generation first (all or nothing).
-      nextGen = buildGeneration(nextConfig);
+      try {
+        nextGen = buildGeneration(nextConfig);
+      } catch (buildErr) {
+        if (dbReplacedOnDisk && safetyBackupPath && fs.existsSync(safetyBackupPath)) {
+          for (const suffix of ['-wal', '-shm']) {
+            try {
+              fs.rmSync(targetDbPath + suffix, { force: true });
+            } catch {
+              // Ignore.
+            }
+          }
+          fs.copyFileSync(safetyBackupPath, targetDbPath);
+          if (process.platform !== 'win32') {
+            try {
+              fs.chmodSync(targetDbPath, 0o600);
+            } catch {
+              // Ignore.
+            }
+          }
+          try {
+            current = buildGeneration(oldGen.config);
+          } catch {
+            // Best-effort recovery.
+          }
+        }
+        throw buildErr;
+      }
+
+      if (restoreResult?.prodCountsByClient?.length) {
+        for (const row of restoreResult.prodCountsByClient) {
+          raiseProductionCounterSafe(row.plaid_client, row.cnt);
+        }
+      }
 
       // Step 6: open any new ports BEFORE staging sessions or swapping. A taken
       // port fails here with nothing swapped and nothing written to either DB.
@@ -1430,7 +1558,7 @@ export function createRuntime({
       // may fail `reload()`.
       const dbChanged = normalizeDbKey(oldGen.config.databasePath) !== normalizeDbKey(nextConfig.databasePath);
       let movedTokenHashes = [];
-      if (dbChanged) {
+      if (dbChanged && !dbReplacedOnDisk) {
         movedTokenHashes = stageCrossDbState(oldGen.db, nextGen.db, Math.floor(now() / 1000));
       }
 
@@ -1559,7 +1687,23 @@ export function createRuntime({
         logPostSwapError('link guard notify', postErr);
       }
 
-      return { reloaded: true, generation: nextGen.id, mode: nextConfig.mode, databasePath: nextConfig.databasePath };
+      return {
+        reloaded: true,
+        generation: nextGen.id,
+        mode: nextConfig.mode,
+        databasePath: nextConfig.databasePath,
+        ...(restoreResult
+          ? {
+              safetyBackupFilename: safetyBackupPath ? path.basename(safetyBackupPath) : null,
+              restored: {
+                accountsCount: restoreResult.accountsCount,
+                transactionsCount: restoreResult.transactionsCount,
+                connectionsCount: restoreResult.connectionsCount,
+                preservedConnectionsCount: restoreResult.preservedConnectionsCount,
+              },
+            }
+          : {}),
+      };
     } catch (err) {
       if (openedPublicServer) await closeServerForce(openedPublicServer, 0);
       if (openedMcpServer) await closeServerForce(openedMcpServer, 0);

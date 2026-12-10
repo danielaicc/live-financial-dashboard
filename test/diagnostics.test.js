@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDatabase } from '../src/db/index.js';
+import { backupDatabase, openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { createRuntime } from '../src/runtime.js';
 import { createPlaidClient } from '../src/plaid/client.js';
@@ -867,6 +867,9 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
            (id, environment, kind, connection_id, add_products, link_token, hosted_url, public_token, status, created_at, expires_at)
          VALUES (?, 'production', 'update', ?, '', ?, ?, ?, 'pending', '2026-12-04T12:00:00Z', '2099-01-01T00:00:00Z')`
       ).run(seededLinkSessionId, connId, CANARIES.linkToken, CANARIES.hostedLinkUrl, CANARIES.publicToken);
+      const seededBackupFilename = path.basename(
+        backupDatabase(db, runtime.current.config.databasePath, 'canary', { manual: true })
+      );
 
       const loginRes = await fetch(`${base}/login`, {
         method: 'POST',
@@ -1111,9 +1114,26 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: {},
             failParams: { id: 'nonexistent-session-id' },
           },
+          // PR-12 Encrypted backup & restore routes (4)
+          'GET /api/backups': { expectedStatus: 200 },
+          'POST /api/backups/download': {
+            expectedStatus: 200,
+            body: { passphrase: 'canary-backup-passphrase-12' },
+            failBody: { passphrase: 'short' },
+          },
+          'POST /api/backups/inspect': {
+            expectedStatus: 200,
+            body: { localFilename: seededBackupFilename },
+            failBody: { localFilename: 'missing-canary.db' },
+          },
+          'POST /api/backups/restore': {
+            expectedStatus: 200,
+            body: { localFilename: seededBackupFilename, confirm: true },
+            failBody: { localFilename: seededBackupFilename, confirm: false },
+          },
         },
       });
-      assert.equal(routeCount, 55, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 59, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

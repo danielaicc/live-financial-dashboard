@@ -2453,8 +2453,546 @@ async function renderSettings() {
       h('div', { class: 'muted', style: 'font-size:13px', text: c.liabilities_status_text || 'Not checked yet. It is checked on the next sync.' })), right);
   }) : [h('li', { class: 'muted', text: 'Link a bank first.' })]));
 
+  const bkpSection = $('backups-section');
+  if (bkpSection) {
+    let bkpList = null;
+    if (status.capabilities?.backups) {
+      try {
+        cache.delete('/api/backups');
+        bkpList = await api('/api/backups');
+      } catch {
+        bkpList = null;
+      }
+    }
+    backupsListState = bkpList;
+    bkpSection.hidden = !bkpList;
+    if (bkpList) renderBackupsSection(bkpList);
+  }
+
   const diagSection = $('diagnostics-section');
   if (diagSection) diagSection.hidden = !status.capabilities?.diagnostics;
+}
+
+// ---------------------------------------------------------------------------
+// Backups & restore (Issue #6, PR-12)
+
+let backupsListState = null;
+const backupsUi = {
+  busy: false,
+  error: null,
+  notice: null,
+  unencAck: false,
+  unencOpen: false,
+  preview: null,
+  pendingSource: null, // { localFilename } | { dataBase64, filename, passphrase }
+  selectedFile: null, // { name, dataBase64 }
+  focusTargetId: null,
+};
+
+function formatBytes(n) {
+  const num = Number(n) || 0;
+  if (num < 1024) return `${num} B`;
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+  return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function arrayBufferToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function fetchBinaryWithStepUp(path, body) {
+  const attempt = async () => {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 401) {
+      location.href = '/login.html';
+      const e = new Error('Please sign in again.');
+      e.status = 401;
+      throw e;
+    }
+    if (!res.ok) {
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      const err = new Error(data?.error || `Request failed (${res.status}).`);
+      err.status = res.status;
+      err.code = data?.code;
+      err.data = data;
+      throw err;
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get('content-disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/);
+    return { blob, filename: match ? match[1] : 'finance-backup.pfdbak' };
+  };
+
+  try {
+    return await attempt();
+  } catch (err) {
+    if (err?.status === 403 && err?.code === 'REAUTH_REQUIRED') {
+      const ok = await promptStepUp();
+      if (!ok) {
+        const cancelErr = new Error('Cancelled.');
+        cancelErr.cancelled = true;
+        throw cancelErr;
+      }
+      return attempt();
+    }
+    throw err;
+  }
+}
+
+function renderBackupsSection(data) {
+  const host = $('backups-panel');
+  if (!host) return;
+  const wrap = h('div', { class: 'bkp-panel' });
+
+  wrap.append(
+    h('h2', { text: 'Backups & restore' }),
+    h('p', {
+      class: 'muted lead',
+      text: 'Download an encrypted backup of your accounts, transactions and bank connections, or restore from a backup file or local copy. Plaid keys and your sign-in password are never included in downloaded backups.',
+    })
+  );
+
+  if (backupsUi.notice) {
+    wrap.append(
+      h('p', {
+        id: 'bkp-notice',
+        class: 'note',
+        role: 'status',
+        tabindex: '-1',
+        text: backupsUi.notice,
+      })
+    );
+  }
+  if (backupsUi.error) {
+    wrap.append(
+      h('p', {
+        id: 'bkp-error',
+        class: 'note warn',
+        role: 'alert',
+        tabindex: '-1',
+        text: backupsUi.error,
+      })
+    );
+  }
+
+  // 1. Download encrypted backup
+  const dlBlock = h('div', { class: 'bkp-block' }, h('h3', { text: 'Download encrypted backup' }));
+  const dlForm = h('form', { id: 'bkp-download-form', class: 'wizard-form', novalidate: '' });
+  dlForm.append(
+    h(
+      'label',
+      { class: 'field' },
+      h('span', { text: 'Backup passphrase (12 or more characters)' }),
+      h('input', {
+        id: 'bkp-dl-pass',
+        type: 'password',
+        autocomplete: 'new-password',
+        minlength: '12',
+        required: '',
+        disabled: backupsUi.busy ? '' : null,
+      })
+    ),
+    h(
+      'label',
+      { class: 'field' },
+      h('span', { text: 'Confirm passphrase' }),
+      h('input', {
+        id: 'bkp-dl-confirm',
+        type: 'password',
+        autocomplete: 'new-password',
+        minlength: '12',
+        required: '',
+        disabled: backupsUi.busy ? '' : null,
+      })
+    ),
+    h(
+      'div',
+      { class: 'wizard-actions' },
+      h('button', {
+        id: 'bkp-dl-btn',
+        type: 'submit',
+        class: 'primary',
+        disabled: backupsUi.busy || !data.canBackup ? '' : null,
+        text: backupsUi.busy ? 'Working…' : 'Download encrypted backup',
+      })
+    )
+  );
+  dlForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitEncryptedDownload(data);
+  });
+  dlBlock.append(dlForm);
+
+  // Unencrypted download behind explicit disclosure + warning checkbox
+  const unencDetails = h('details', { id: 'bkp-unenc-details', class: 'bkp-details', open: backupsUi.unencOpen ? '' : null });
+  unencDetails.addEventListener('toggle', () => {
+    backupsUi.unencOpen = unencDetails.open;
+  });
+  const unencBtn = h('button', {
+    id: 'bkp-unenc-btn',
+    type: 'button',
+    class: 'ghost',
+    disabled: backupsUi.busy || !backupsUi.unencAck || !data.canBackup ? '' : null,
+    text: 'Download unencrypted backup',
+    onclick: () => submitUnencryptedDownload(data),
+  });
+  const unencCheck = h('input', {
+    id: 'bkp-unenc-ack',
+    type: 'checkbox',
+    checked: backupsUi.unencAck,
+    disabled: backupsUi.busy ? '' : null,
+    onchange: (e) => {
+      backupsUi.unencAck = Boolean(e.target.checked);
+      unencBtn.disabled = backupsUi.busy || !backupsUi.unencAck || !data.canBackup;
+    },
+  });
+  unencDetails.append(
+    h('summary', { text: 'Need an unencrypted SQLite file instead?' }),
+    h('p', {
+      class: 'note warn',
+      text: 'Warning: an unencrypted backup holds your bank access tokens in plain text. Anyone who reads the file can access your linked banks. Only store it somewhere private, never in a synced cloud folder.',
+    }),
+    h(
+      'label',
+      { class: 'wizard-checkbox' },
+      unencCheck,
+      h('span', { text: 'I understand this file holds bank access tokens without encryption.' })
+    ),
+    h('div', { class: 'wizard-actions' }, unencBtn)
+  );
+  dlBlock.append(unencDetails);
+  wrap.append(dlBlock);
+
+  // 2. Restore from a backup file
+  const restoreBlock = h('div', { class: 'bkp-block' }, h('h3', { text: 'Restore from a backup file' }));
+  const restoreForm = h('form', { id: 'bkp-restore-form', class: 'wizard-form', novalidate: '' });
+  const fileInput = h('input', {
+    id: 'bkp-file',
+    type: 'file',
+    accept: '.pfdbak,.db,application/octet-stream',
+    disabled: backupsUi.busy ? '' : null,
+    onchange: async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) {
+        backupsUi.selectedFile = null;
+        return;
+      }
+      const buf = await f.arrayBuffer();
+      backupsUi.selectedFile = { name: f.name, dataBase64: arrayBufferToBase64(buf) };
+      backupsUi.preview = null;
+      backupsUi.pendingSource = null;
+    },
+  });
+  restoreForm.append(
+    h('label', { class: 'field' }, h('span', { text: 'Backup file (.pfdbak or .db)' }), fileInput),
+    h(
+      'label',
+      { class: 'field' },
+      h('span', { text: 'Passphrase (required for encrypted backups)' }),
+      h('input', {
+        id: 'bkp-restore-pass',
+        type: 'password',
+        autocomplete: 'off',
+        disabled: backupsUi.busy ? '' : null,
+      })
+    ),
+    h(
+      'div',
+      { class: 'wizard-actions' },
+      h('button', {
+        id: 'bkp-inspect-btn',
+        type: 'submit',
+        class: 'ghost',
+        disabled: backupsUi.busy ? '' : null,
+        text: 'Preview backup',
+      })
+    )
+  );
+  restoreForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitBackupInspect(data);
+  });
+  restoreBlock.append(restoreForm);
+
+  // Preview & confirm card (shared by uploaded file and local backup list)
+  if (backupsUi.preview && backupsUi.pendingSource) {
+    const p = backupsUi.preview;
+    const when = p.createdAt ? new Date(p.createdAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Unknown date';
+    const range = p.firstDate && p.lastDate ? ` (${p.firstDate} to ${p.lastDate})` : '';
+    const previewCard = h('div', { id: 'bkp-preview', class: 'bkp-preview', tabindex: '-1' },
+      h('strong', { text: backupsUi.pendingSource.localFilename ? `Ready to restore local copy: ${backupsUi.pendingSource.localFilename}` : `Ready to restore: ${backupsUi.pendingSource.filename || 'backup file'}` }),
+      h('p', { text: `Backup date: ${when}${p.encrypted ? ' · Encrypted' : ' · Unencrypted'}` }),
+      h('p', { text: `Contains: ${p.accountsCount} accounts, ${p.transactionsCount} transactions${range}, ${p.connectionsCount} bank connections, ${p.manualEntriesCount} manual entries.` }),
+      p.preservedConnectionsCount > 0
+        ? h('p', { text: `Banks linked since this backup (${p.preservedConnectionsCount}: ${p.preservedConnectionNames.join(', ')}) will be kept and re-synced automatically.` })
+        : null,
+      h('p', { class: 'muted', text: 'An automatic backup of your current database will be saved first. Your current sign-in session stays signed in.' }),
+      h(
+        'div',
+        { class: 'wizard-actions' },
+        h('button', {
+          id: 'bkp-confirm-restore-btn',
+          type: 'button',
+          class: 'primary',
+          disabled: backupsUi.busy ? '' : null,
+          text: backupsUi.busy ? 'Restoring…' : 'Restore this backup',
+          onclick: () => confirmBackupRestore(),
+        }),
+        h('button', {
+          id: 'bkp-cancel-restore-btn',
+          type: 'button',
+          class: 'ghost',
+          disabled: backupsUi.busy ? '' : null,
+          text: 'Cancel',
+          onclick: () => {
+            backupsUi.preview = null;
+            backupsUi.pendingSource = null;
+            renderBackupsSection(data);
+          },
+        })
+      )
+    );
+    restoreBlock.append(previewCard);
+  }
+  wrap.append(restoreBlock);
+
+  // 3. Automatic & manual local copies in data/backups/
+  const localBlock = h('div', { class: 'bkp-block' },
+    h('h3', { text: 'Saved local copies (data/backups/)' }),
+    h('p', { class: 'muted', text: 'Automatic copies taken before updates or restores, and manual copies saved on this computer.' })
+  );
+  const listEl = h('ul', { id: 'bkp-local-list', class: 'connections' });
+  if (!data.backups || !data.backups.length) {
+    listEl.append(h('li', { class: 'muted', text: 'No local backup copies yet.' }));
+  } else {
+    for (const item of data.backups) {
+      const when = item.createdAt ? new Date(item.createdAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+      listEl.append(
+        h(
+          'li',
+          {},
+          h(
+            'div',
+            {},
+            h('strong', { text: item.filename }),
+            h('div', { class: 'muted', style: 'font-size:13px', text: `${item.kind === 'manual' ? 'Manual' : 'Automatic'} · ${formatBytes(item.sizeBytes)}${when ? ` · ${when}` : ''}` })
+          ),
+          h(
+            'div',
+            { class: 'conn-right' },
+            h('button', {
+              type: 'button',
+              class: 'small',
+              'data-local-backup': item.filename,
+              disabled: backupsUi.busy ? '' : null,
+              text: 'Preview & restore',
+              onclick: () => inspectLocalBackup(item.filename, data),
+            })
+          )
+        )
+      );
+    }
+  }
+  localBlock.append(listEl);
+  wrap.append(localBlock);
+
+  host.replaceChildren(wrap);
+
+  if (backupsUi.focusTargetId) {
+    const target = $(backupsUi.focusTargetId);
+    backupsUi.focusTargetId = null;
+    if (target) target.focus();
+  }
+}
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function submitEncryptedDownload(data) {
+  if (backupsUi.busy) return;
+  const passEl = $('bkp-dl-pass');
+  const confirmEl = $('bkp-dl-confirm');
+  const passphrase = passEl ? passEl.value : '';
+  const confirmPass = confirmEl ? confirmEl.value : '';
+  backupsUi.error = null;
+  backupsUi.notice = null;
+
+  if (passphrase.trim().length < 12) {
+    backupsUi.error = 'Choose a passphrase of at least 12 characters.';
+    backupsUi.focusTargetId = 'bkp-error';
+    renderBackupsSection(data);
+    return;
+  }
+  if (passphrase.trim() !== confirmPass.trim()) {
+    backupsUi.error = 'Passphrases do not match.';
+    backupsUi.focusTargetId = 'bkp-error';
+    renderBackupsSection(data);
+    return;
+  }
+  if (passEl) passEl.value = '';
+  if (confirmEl) confirmEl.value = '';
+
+  backupsUi.busy = true;
+  renderBackupsSection(data);
+  try {
+    const { blob, filename } = await fetchBinaryWithStepUp('/api/backups/download', { passphrase });
+    triggerBlobDownload(blob, filename);
+    backupsUi.busy = false;
+    backupsUi.notice = `Encrypted backup downloaded (${filename}). Keep your passphrase in your password manager.`;
+    backupsUi.focusTargetId = 'bkp-notice';
+    renderBackupsSection(data);
+    showMessage('Encrypted backup downloaded.');
+  } catch (err) {
+    backupsUi.busy = false;
+    backupsUi.error = err?.cancelled ? 'Backup download cancelled.' : err?.message || 'Could not download backup.';
+    backupsUi.focusTargetId = 'bkp-error';
+    renderBackupsSection(data);
+  }
+}
+
+async function submitUnencryptedDownload(data) {
+  if (backupsUi.busy || !backupsUi.unencAck) return;
+  backupsUi.error = null;
+  backupsUi.notice = null;
+  backupsUi.busy = true;
+  renderBackupsSection(data);
+  try {
+    const { blob, filename } = await fetchBinaryWithStepUp('/api/backups/download', {
+      unencrypted: true,
+      acknowledgedWarning: true,
+    });
+    triggerBlobDownload(blob, filename);
+    backupsUi.busy = false;
+    backupsUi.unencAck = false;
+    backupsUi.unencOpen = false;
+    backupsUi.notice = `Unencrypted backup downloaded (${filename}). Store it somewhere private.`;
+    backupsUi.focusTargetId = 'bkp-notice';
+    renderBackupsSection(data);
+    showMessage('Unencrypted backup downloaded.');
+  } catch (err) {
+    backupsUi.busy = false;
+    backupsUi.error = err?.cancelled ? 'Backup download cancelled.' : err?.message || 'Could not download backup.';
+    backupsUi.focusTargetId = 'bkp-error';
+    renderBackupsSection(data);
+  }
+}
+
+async function submitBackupInspect(data) {
+  if (backupsUi.busy) return;
+  const passEl = $('bkp-restore-pass');
+  const passphrase = passEl ? passEl.value : '';
+  backupsUi.error = null;
+  backupsUi.notice = null;
+
+  if (!backupsUi.selectedFile) {
+    backupsUi.error = 'Choose a backup file first.';
+    backupsUi.focusTargetId = 'bkp-error';
+    renderBackupsSection(data);
+    return;
+  }
+  if (passEl) passEl.value = '';
+
+  const source = {
+    filename: backupsUi.selectedFile.name,
+    dataBase64: backupsUi.selectedFile.dataBase64,
+    passphrase,
+  };
+  backupsUi.busy = true;
+  renderBackupsSection(data);
+  try {
+    const res = await api('/api/backups/inspect', source);
+    backupsUi.busy = false;
+    backupsUi.preview = res.preview;
+    backupsUi.pendingSource = source;
+    backupsUi.focusTargetId = 'bkp-preview';
+    renderBackupsSection(data);
+  } catch (err) {
+    backupsUi.busy = false;
+    backupsUi.preview = null;
+    backupsUi.pendingSource = null;
+    backupsUi.error = err?.message || 'Could not open that backup file.';
+    backupsUi.focusTargetId = 'bkp-error';
+    renderBackupsSection(data);
+  }
+}
+
+async function inspectLocalBackup(filename, data) {
+  if (backupsUi.busy) return;
+  backupsUi.error = null;
+  backupsUi.notice = null;
+  backupsUi.busy = true;
+  renderBackupsSection(data);
+  try {
+    const source = { localFilename: filename };
+    const res = await api('/api/backups/inspect', source);
+    backupsUi.busy = false;
+    backupsUi.preview = res.preview;
+    backupsUi.pendingSource = source;
+    backupsUi.focusTargetId = 'bkp-preview';
+    renderBackupsSection(data);
+  } catch (err) {
+    backupsUi.busy = false;
+    backupsUi.preview = null;
+    backupsUi.pendingSource = null;
+    backupsUi.error = err?.message || 'Could not open that local backup.';
+    backupsUi.focusTargetId = 'bkp-error';
+    renderBackupsSection(data);
+  }
+}
+
+async function confirmBackupRestore() {
+  if (backupsUi.busy || !backupsUi.pendingSource) return;
+  const source = backupsUi.pendingSource;
+  backupsUi.error = null;
+  backupsUi.notice = null;
+  backupsUi.busy = true;
+  if (backupsListState) renderBackupsSection(backupsListState);
+  try {
+    const res = await apiWithStepUp('/api/backups/restore', { ...source, confirm: true });
+    backupsUi.busy = false;
+    backupsUi.preview = null;
+    backupsUi.pendingSource = null;
+    backupsUi.selectedFile = null;
+    const keptText = res.restored?.preservedConnectionsCount
+      ? ` Kept ${res.restored.preservedConnectionsCount} bank connection(s) added since that backup.`
+      : '';
+    const safetyText = res.safetyBackupFilename ? ` Previous database saved as ${res.safetyBackupFilename}.` : '';
+    backupsUi.notice = `Backup restored (${res.restored?.accountsCount ?? 0} accounts, ${res.restored?.transactionsCount ?? 0} transactions).${keptText}${safetyText}`;
+    backupsUi.focusTargetId = 'bkp-notice';
+    cache.clear();
+    await loadStatus();
+    await loadMeta();
+    await renderSettings();
+    showMessage('Backup restored.');
+  } catch (err) {
+    backupsUi.busy = false;
+    backupsUi.error = err?.cancelled ? 'Restore cancelled.' : err?.message || 'Could not restore the backup.';
+    backupsUi.focusTargetId = 'bkp-error';
+    if (backupsListState) renderBackupsSection(backupsListState);
+  }
 }
 
 // ---------------------------------------------------------------------------
