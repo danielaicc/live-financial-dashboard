@@ -507,7 +507,10 @@ export function createLinkSessionsService({
           return;
         }
 
-        if (retired) return;
+        if (retired) {
+          logErr('exchange finished after stop', new Error('retired'));
+          return;
+        }
 
         // Step 3: write the connection row and mark the session `linked` in ONE
         // database transaction (H2 step 3 & H5).
@@ -707,7 +710,6 @@ export function createLinkSessionsService({
       }
 
       // 3. Further result: gets its own row with `origin_id = session.id`.
-      if (paused) return null;
       const childId = generateSessionId();
       db.prepare(
         `INSERT INTO link_sessions

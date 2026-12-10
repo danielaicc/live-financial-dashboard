@@ -1483,9 +1483,18 @@ test('PR-08 (D5): background exchange promises never produce unhandled rejection
   const tickP = runtime.current.linkSessions.tick({ force: true });
   await exchEntered;
   const stopP = runtime.stop();
-  await new Promise((r) => setTimeout(r, 30));
+  await new Promise((r) => setTimeout(r, 50));
   releaseExch();
   await Promise.all([tickP, stopP]);
+
+  // Verify stop() waited for the exchange to finish and store the bank (single exchange call, no lost token).
+  const checkDb = openDatabase(path.join(dir, 'finance-production.db'));
+  t.after(() => checkDb.close());
+  const savedSess = checkDb.prepare('SELECT status, result_connection_id FROM link_sessions WHERE id = ?').get(created.body.sessionId);
+  assert.equal(savedSess?.status, 'linked', 'stop() must wait for an in-flight exchange so the session finishes linked');
+  assert.ok(savedSess?.result_connection_id, 'stop() must let the in-flight exchange save the connection row');
+  const stopExchanges = fakeAcct.state.calls.filter(([fn]) => fn === 'exchangePublicToken');
+  assert.equal(stopExchanges.length, 1, 'public token must be exchanged exactly once');
 
   // Part B: direct closed-DB throw inside runExchangeForRow (never rejects unhandled; logs ONLY error type, not message!).
   const dbB = openDatabase(':memory:');
@@ -1744,6 +1753,32 @@ test('PR-08 (boundaries & headers): 1-min expiry grace, both halves of 30-min re
   assert.equal(lateRow.public_token, null);
   assert.equal(lateRow.link_token, null);
 
+  // Also prove retryPendingExchange's OWN 30-minute check fails a stale pending-with-token row WITHOUT calling Plaid!
+  retryAcct.state.onExchangePublicToken = null;
+  const callsBeforeStaleRetry = retryAcct.state.calls.filter(([fn]) => fn === 'exchangePublicToken').length;
+  hRetry.db
+    .prepare(
+      `INSERT INTO link_sessions
+         (id, environment, kind, attempt_id, public_token, status, created_at, expires_at)
+       VALUES ('sess-retry-stale-direct', 'production', 'new', 'att-stale-direct', 'pt-stale-direct', 'pending', ?, ?)`
+    )
+    .run(
+      new Date(hRetry.clock.now() - (SESSION_LIFETIME_SECONDS * 1000 + LATE_SAVE_WINDOW_MS + 2 * MIN)).toISOString(),
+      new Date(hRetry.clock.now() - (LATE_SAVE_WINDOW_MS + MIN)).toISOString()
+    );
+  await hRetry.service.tick({ force: true });
+  const staleDirectRow = hRetry.db
+    .prepare('SELECT status, error_code, public_token FROM link_sessions WHERE id = ?')
+    .get('sess-retry-stale-direct');
+  assert.equal(staleDirectRow.status, 'failed');
+  assert.equal(staleDirectRow.error_code, 'LINK_NOT_SAVED');
+  assert.equal(staleDirectRow.public_token, null);
+  assert.equal(
+    retryAcct.state.calls.filter(([fn]) => fn === 'exchangePublicToken').length,
+    callsBeforeStaleRetry,
+    'retryPendingExchange must not call Plaid past the 30-minute window'
+  );
+
   // 3. Direct unit check of checkReloadAllowedForLinkSessions refusing a different client_id.
   const dbCheck = openDatabase(':memory:');
   t.after(() => dbCheck.close());
@@ -1771,7 +1806,7 @@ test('PR-08 (boundaries & headers): 1-min expiry grace, both halves of 30-min re
     )
   );
 
-  // 4. Cache-Control: no-store on pre-guard 401 and 415 responses to /api/link/sessions.
+  // 4. Cache-Control: no-store on pre-guard 401 and 415 responses to /api/link/sessions and /api/link/sessions/:id/...
   const dirPub = mkTmpDir('pfd-pr08-nostore-');
   const rtPub = createRuntime({
     env: {
@@ -1799,12 +1834,16 @@ test('PR-08 (boundaries & headers): 1-min expiry grace, both halves of 30-min re
   const pubBase = `http://127.0.0.1:${pubAddrs.public.port}`;
   const mainBase = `http://127.0.0.1:${pubAddrs.main.port}`;
 
-  // Pre-guard 401 (unauthenticated GET on public port)
+  // Pre-guard 401 on collection and session subpath (unauthenticated GET on public port)
   const res401 = await fetch(`${pubBase}/api/link/sessions`);
   assert.equal(res401.status, 401);
   assert.equal(res401.headers.get('cache-control'), 'no-store');
 
-  // Pre-guard 415 (wrong Content-Type POST on local port)
+  const res401Sub = await fetch(`${pubBase}/api/link/sessions/some-session-id`);
+  assert.equal(res401Sub.status, 401);
+  assert.equal(res401Sub.headers.get('cache-control'), 'no-store');
+
+  // Pre-guard 415 on collection and session subpath (wrong Content-Type POST on local port)
   const res415 = await fetch(`${mainBase}/api/link/sessions`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain' },
@@ -1812,5 +1851,145 @@ test('PR-08 (boundaries & headers): 1-min expiry grace, both halves of 30-min re
   });
   assert.equal(res415.status, 415);
   assert.equal(res415.headers.get('cache-control'), 'no-store');
+
+  const res415Sub = await fetch(`${mainBase}/api/link/sessions/some-session-id/check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: 'not-json',
+  });
+  assert.equal(res415Sub.status, 415);
+  assert.equal(res415Sub.headers.get('cache-control'), 'no-store');
 });
+
+// --- 17. PR-00 / H2 / D5: further result found by an in-flight check during reload is never dropped ---
+
+test('PR-08 (PR-00 + H2 + D5): a further result returned while a check is held across a reload leaving real mode writes a pending child row, refuses with 409 LINK_IN_PROGRESS, and saves the second bank', { timeout: 15_000 }, async (t) => {
+  const dir = mkTmpDir('pfd-pr08-check-race-');
+  const clock = makeClock(BASE_TIME);
+  const fakeAcct = createFakePlaidAccount({
+    clientId: 'client-check-race-1111',
+    sandboxSecret: CANARIES.plaidSandboxSecret,
+    productionSecret: CANARIES.plaidProductionSecret,
+  });
+
+  let holdGetLinkSession = false;
+  let checkEnteredResolve = null;
+  const checkEntered = new Promise((r) => {
+    checkEnteredResolve = r;
+  });
+  let releaseCheck = null;
+
+  const wrappedFactory = (cfg) => {
+    const inner = fakeAcct.factory(cfg);
+    const origGet = inner.getLinkSession.bind(inner);
+    inner.getLinkSession = async (...args) => {
+      if (holdGetLinkSession) {
+        holdGetLinkSession = false;
+        checkEnteredResolve?.();
+        await new Promise((r) => {
+          releaseCheck = r;
+        });
+      }
+      return origGet(...args);
+    };
+    return inner;
+  };
+
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    plaidFactory: wrappedFactory,
+    now: clock.now,
+    autoPollLinkSessions: false,
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    holdGetLinkSession = false;
+    releaseCheck?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  runtime.store.update((s) => {
+    s.mode = 'real';
+    s.plaid.clientId = fakeAcct.account.clientId;
+    s.plaid.secrets.sandbox = fakeAcct.account.sandboxSecret;
+    s.plaid.secrets.production = fakeAcct.account.productionSecret;
+    s.plaid.verifiedAt.sandbox = clock.iso();
+    s.plaid.verifiedAt.production = clock.iso();
+    s.plaid.plan = 'trial';
+    s.plaid.liveSince = clock.iso();
+  });
+
+  const addrs = await runtime.start();
+  const base = `http://127.0.0.1:${addrs.main.port}`;
+  const postJson = async (p, body) => {
+    const r = await fetch(`${base}${p}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+
+  // 1. Create a real-bank session and link the FIRST bank so the session is `linked` and still watched.
+  const created = await postJson('/api/link/sessions', { acknowledgedSlot: true });
+  assert.equal(created.status, 200);
+  fakeAcct.hosted.addResult(created.body.linkToken, {
+    attemptId: 'att-bank-1',
+    publicToken: 'pt-bank-1',
+    finishedAt: clock.iso(),
+  });
+  await runtime.current.linkSessions.tick({ force: true });
+  assert.equal(
+    runtime.current.db.prepare('SELECT status FROM link_sessions WHERE id = ?').get(created.body.sessionId)?.status,
+    'linked'
+  );
+
+  // 2. User finishes a SECOND bank at the same watched address. Start a poll check and hold it inside getLinkSession.
+  fakeAcct.hosted.addResult(created.body.linkToken, {
+    attemptId: 'att-bank-2',
+    publicToken: 'pt-bank-2',
+    finishedAt: clock.iso(),
+  });
+  holdGetLinkSession = true;
+  const checkPromise = runtime.current.linkSessions.checkSession(created.body.sessionId);
+  await checkEntered;
+
+  // 3. Request leaving real mode while the check is actively asking Plaid.
+  const modeSwitchPromise = postJson('/api/setup/plaid/mode', { mode: 'sandbox' });
+  await new Promise((r) => setTimeout(r, 40));
+
+  // 4. Release the check: it must write the pending child row so LINK_IN_PROGRESS refuses leaving real mode!
+  releaseCheck();
+  await checkPromise;
+  const modeRes = await modeSwitchPromise;
+  assert.equal(modeRes.status, 409, 'leaving real mode must be refused when an in-flight check discovers a further bank result');
+  assert.equal(modeRes.body.code, 'LINK_IN_PROGRESS');
+  assert.equal(runtime.current.config.mode, 'real', 'app must remain in real mode so the second bank is never stranded');
+
+  const childBeforeResume = runtime.current.db
+    .prepare('SELECT id, status, public_token FROM link_sessions WHERE origin_id = ? AND attempt_id = ?')
+    .get(created.body.sessionId, 'att-bank-2');
+  assert.ok(childBeforeResume, 'further result must be saved as a child row rather than dropped');
+  assert.equal(childBeforeResume.status, 'pending');
+  assert.equal(childBeforeResume.public_token, 'pt-bank-2');
+
+  // 5. Next poll tick after reload resumes saves the second bank!
+  await runtime.current.linkSessions.tick({ force: true });
+  const childAfterTick = runtime.current.db
+    .prepare('SELECT status, result_connection_id FROM link_sessions WHERE id = ?')
+    .get(childBeforeResume.id);
+  assert.equal(childAfterTick.status, 'linked');
+  assert.ok(childAfterTick.result_connection_id);
+  const totalConns = runtime.current.db
+    .prepare(`SELECT COUNT(*) FROM connections WHERE provider = 'plaid' AND environment = 'production'`)
+    .pluck()
+    .get();
+  assert.equal(totalConns, 2, 'both banks linked at the reused address must be saved');
+});
+
 
