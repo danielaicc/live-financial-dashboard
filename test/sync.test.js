@@ -151,5 +151,6 @@ test('migrations are applied once and re-opening is safe', async () => {
     '006_connection_plaid_client.sql',
     '007_link_sessions.sql',
     '008_personal_assets.sql',
+    '009_credit_profile.sql',
   ]);
 });

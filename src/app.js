@@ -53,6 +53,16 @@ import {
   netWorthBreakdown,
   updateProperty,
 } from './services/properties.js';
+import {
+  CreditProfileError,
+  addCreditFactors,
+  addCreditScore,
+  deleteCreditFactors,
+  deleteCreditScore,
+  getCreditProfile,
+  updateCreditFactors,
+  updateCreditScore,
+} from './services/creditProfile.js';
 
 const MONEY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
 const toCentsParam = (v, name) => {
@@ -497,6 +507,41 @@ export function createApp({
     res.json(r);
   });
 
+  // --- Credit score & credit report profile (Issue #74) ---------------------
+  app.get('/api/credit-profile', (req, res) => {
+    res.json(getCreditProfile(db, env));
+  });
+
+  app.post('/api/credit-profile/scores', (req, res) => {
+    res.status(201).json({ score: addCreditScore(db, req.body ?? {}) });
+  });
+
+  app.post('/api/credit-profile/scores/:id/update', (req, res) => {
+    const score = updateCreditScore(db, req.params.id, req.body ?? {});
+    if (!score) return res.status(404).json({ error: 'Credit score entry not found.' });
+    res.json({ score });
+  });
+
+  app.post('/api/credit-profile/scores/:id/delete', (req, res) => {
+    if (!deleteCreditScore(db, req.params.id)) return res.status(404).json({ error: 'Credit score entry not found.' });
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/credit-profile/factors', (req, res) => {
+    res.status(201).json({ factors: addCreditFactors(db, req.body ?? {}) });
+  });
+
+  app.post('/api/credit-profile/factors/:id/update', (req, res) => {
+    const factors = updateCreditFactors(db, req.params.id, req.body ?? {});
+    if (!factors) return res.status(404).json({ error: 'Credit factors entry not found.' });
+    res.json({ factors });
+  });
+
+  app.post('/api/credit-profile/factors/:id/delete', (req, res) => {
+    if (!deleteCreditFactors(db, req.params.id)) return res.status(404).json({ error: 'Credit factors entry not found.' });
+    res.json({ deleted: true });
+  });
+
   // --- Net worth history & real estate properties ----------------------------
   app.get('/api/balance-history', (req, res) => {
     const rawDays = req.query.days;
@@ -603,7 +648,7 @@ export function createApp({
       return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {

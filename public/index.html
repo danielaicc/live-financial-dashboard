@@ -52,6 +52,7 @@
       <symbol id="i-mark" viewBox="0 0 24 24"><path d="M5 19v-4M10 19V10M15 19v-6M20 19V5"/></symbol>
       <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
       <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7"/><path d="M5 10v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V10"/><path d="M9 21v-6h6v6"/></symbol>
+      <symbol id="i-credit" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
     </defs>
   </svg>
 
@@ -73,6 +74,7 @@
         <a href="#/interest" data-view="interest" class="advanced-only"><svg class="icon"><use href="#i-interest"/></svg>Interest &amp; fees</a>
         <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Cards &amp; groups</a>
         <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
+        <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
         <a href="#/loans" data-view="loans" class="advanced-only"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
         <a href="#/import" data-view="import" class="advanced-only"><svg class="icon"><use href="#i-import"/></svg>Import</a>
         <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
@@ -190,6 +192,10 @@
           <section class="widget" data-widget="cards" data-title="Cards" id="ov-cards-section">
             <div class="section-head"><h2>Cards</h2><span class="muted hint">Tap a card to focus on it</span></div>
             <div id="ov-cards" class="card-list"></div>
+          </section>
+          <section class="widget" data-widget="credit" data-title="Credit">
+            <div class="section-head"><h2>Credit</h2><a href="#/credit" class="link-arrow">Details<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+            <div id="ov-credit" class="ov-credit-body"><div class="skel"></div></div>
           </section>
           <section class="widget" data-widget="upcoming" data-title="Upcoming payments">
             <div class="section-head"><h2>Upcoming payments</h2></div>
@@ -412,6 +418,145 @@
         <div id="as-list" class="property-list"></div>
       </div>
 
+      <!-- CREDIT -->
+      <div class="view" data-view="credit" hidden>
+        <div class="page-head">
+          <h1>Credit profile</h1>
+          <div class="head-actions">
+            <button type="button" id="cr-add-score-btn" class="primary"><svg class="icon"><use href="#i-plus"/></svg>Log score</button>
+          </div>
+        </div>
+        <div class="mode-hint simple-only">
+          <span>Full credit tracking lives in Advanced view. You can still use this page directly anytime.</span>
+          <button type="button" class="link-btn" data-switch-mode="advanced">Switch to Advanced</button>
+        </div>
+
+        <div id="cr-latest" class="credit-bureau-grid"></div>
+
+        <section class="panel">
+          <div class="section-head">
+            <h2>Score trend</h2>
+            <div class="credit-filters">
+              <label class="picker"><span class="sr-only">Bureau</span><select id="cr-filter-bureau">
+                <option value="">All bureaus</option>
+                <option value="experian">Experian</option>
+                <option value="equifax">Equifax</option>
+                <option value="transunion">TransUnion</option>
+                <option value="other">Other</option>
+              </select></label>
+              <label class="picker"><span class="sr-only">Scoring model</span><select id="cr-filter-model">
+                <option value="">All models</option>
+                <option value="fico_8">FICO 8</option>
+                <option value="fico_9">FICO 9</option>
+                <option value="vantagescore_3">VantageScore 3.0</option>
+                <option value="vantagescore_4">VantageScore 4.0</option>
+                <option value="other">Other</option>
+              </select></label>
+            </div>
+          </div>
+          <div id="cr-trend" class="credit-chart"></div>
+          <div id="cr-legend" class="legend"></div>
+        </section>
+
+        <section class="panel">
+          <div class="section-head"><h2>Live credit factors</h2><a href="#/cards" class="link-arrow">Cards &amp; groups<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+          <p class="muted lead">Calculated automatically from your connected credit cards — always matches Overview and Cards.</p>
+          <div id="cr-live-stats" class="stats"></div>
+          <div class="table-wrap"><table class="stack">
+            <thead><tr><th>Card</th><th class="num">Balance</th><th class="num">Limit</th><th>Utilization</th><th class="num">APR</th><th>Next due</th></tr></thead>
+            <tbody id="cr-live-cards"></tbody>
+          </table></div>
+        </section>
+
+        <section class="panel">
+          <h2>Score history</h2>
+          <details id="cr-score-wrap" class="disclosure">
+            <summary><svg class="icon"><use href="#i-plus"/></svg><span id="cr-score-form-title">Log a credit score</span></summary>
+            <form id="cr-score-form" class="entry-form">
+              <input type="hidden" name="id" value="">
+              <label class="field">Score (300–850) <input name="score" type="number" min="300" max="850" step="1" inputmode="numeric" required placeholder="742"></label>
+              <label class="field">Date <input name="as_of_date" type="date" required></label>
+              <label class="field">Bureau
+                <select name="bureau" required>
+                  <option value="experian">Experian</option>
+                  <option value="equifax">Equifax</option>
+                  <option value="transunion">TransUnion</option>
+                  <option value="other">Other</option>
+                </select>
+              </label>
+              <label class="field">Scoring model
+                <select name="model" required>
+                  <option value="fico_8">FICO 8</option>
+                  <option value="fico_9">FICO 9</option>
+                  <option value="vantagescore_3">VantageScore 3.0</option>
+                  <option value="vantagescore_4">VantageScore 4.0</option>
+                  <option value="other">Other</option>
+                </select>
+              </label>
+              <label class="field">Source (optional) <input name="source" maxlength="100" placeholder="Experian, CreditWise, Amex…"></label>
+              <label class="field">Notes (optional) <input name="notes" maxlength="1000" placeholder="After paying down card balance"></label>
+              <div class="wide actions">
+                <button type="submit" class="primary" id="cr-score-submit">Save score</button>
+                <button type="button" class="ghost" id="cr-score-cancel" hidden>Cancel edit</button>
+              </div>
+            </form>
+          </details>
+          <div class="table-wrap"><table class="stack">
+            <thead><tr><th>Date</th><th class="num">Score</th><th>Band</th><th>Bureau</th><th>Model</th><th>Source</th><th>Notes</th><th></th></tr></thead>
+            <tbody id="cr-scores"></tbody>
+          </table></div>
+        </section>
+
+        <section class="panel">
+          <h2>Credit report factors</h2>
+          <p class="muted lead">Optional snapshots copied from your free credit reports. Utilization above stays live automatically.</p>
+          <div id="cr-factors-latest" class="stats"></div>
+          <details id="cr-factors-wrap" class="disclosure">
+            <summary><svg class="icon"><use href="#i-plus"/></svg><span id="cr-factors-form-title">Add a report snapshot</span></summary>
+            <form id="cr-factors-form" class="entry-form">
+              <input type="hidden" name="id" value="">
+              <label class="field">Date <input name="as_of_date" type="date" required></label>
+              <label class="field">Bureau
+                <select name="bureau" required>
+                  <option value="experian">Experian</option>
+                  <option value="equifax">Equifax</option>
+                  <option value="transunion">TransUnion</option>
+                  <option value="other">Other</option>
+                </select>
+              </label>
+              <label class="field">On-time payments (%) <input name="on_time_payment_pct" type="number" min="0" max="100" step="0.1" inputmode="decimal" placeholder="100"></label>
+              <label class="field">Oldest account (months) <input name="oldest_account_months" type="number" min="0" max="1200" step="1" inputmode="numeric" placeholder="96"></label>
+              <label class="field">Average age (months) <input name="average_account_months" type="number" min="0" max="1200" step="1" inputmode="numeric" placeholder="48"></label>
+              <label class="field">Hard inquiries (2 yrs) <input name="hard_inquiries_2y" type="number" min="0" max="200" step="1" inputmode="numeric" placeholder="1"></label>
+              <label class="field">Derogatory marks <input name="derogatory_marks" type="number" min="0" max="200" step="1" inputmode="numeric" placeholder="0"></label>
+              <label class="field">Notes (optional) <input name="notes" maxlength="1000"></label>
+              <div class="wide actions">
+                <button type="submit" class="primary" id="cr-factors-submit">Save snapshot</button>
+                <button type="button" class="ghost" id="cr-factors-cancel" hidden>Cancel edit</button>
+              </div>
+            </form>
+          </details>
+          <div class="table-wrap"><table class="stack">
+            <thead><tr><th>Date</th><th>Bureau</th><th class="num">On-time</th><th class="num">Oldest</th><th class="num">Avg age</th><th class="num">Inquiries</th><th class="num">Derogatory</th><th></th></tr></thead>
+            <tbody id="cr-factors-list"></tbody>
+          </table></div>
+        </section>
+
+        <section class="panel">
+          <div class="section-head">
+            <h2>Free weekly credit reports</h2>
+            <a id="cr-annual-link" href="https://www.annualcreditreport.com" target="_blank" rel="noopener noreferrer" class="button">AnnualCreditReport.com<svg class="icon"><use href="#i-arrow"/></svg></a>
+          </div>
+          <p class="muted lead" id="cr-annual-note">Check your Equifax, Experian, and TransUnion credit reports for free every week at AnnualCreditReport.com.</p>
+          <ul class="credit-checklist" id="cr-checklist">
+            <li><label><input type="checkbox" data-check-bureau="equifax"><span>Checked Equifax report</span></label></li>
+            <li><label><input type="checkbox" data-check-bureau="experian"><span>Checked Experian report</span></label></li>
+            <li><label><input type="checkbox" data-check-bureau="transunion"><span>Checked TransUnion report</span></label></li>
+          </ul>
+          <p class="cr-privacy-note">For your privacy, this dashboard never asks for or stores SSNs, dates of birth, or identity documents.</p>
+        </section>
+      </div>
+
       <!-- LOANS -->
       <div class="view" data-view="loans" hidden>
         <div class="page-head"><h1>Loans &amp; gifts</h1></div>
@@ -626,6 +771,7 @@
     <div class="sheet-grip" aria-hidden="true"></div>
     <nav class="sheet-nav" aria-label="More">
       <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
+      <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
       <a href="#/loans" data-view="loans" class="advanced-only"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
       <a href="#/import" data-view="import" class="advanced-only"><svg class="icon"><use href="#i-import"/></svg>Import</a>
       <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>

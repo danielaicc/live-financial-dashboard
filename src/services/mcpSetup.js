@@ -25,6 +25,9 @@ export const MCP_TOOL_CATALOG = [
   { name: 'interest_report', label: 'Interest & fees', summary: 'Interest and bank fees over time, per card and per month, with yearly pace.' },
   { name: 'report', label: 'Custom reports', summary: 'Filtered totals, category/account/month breakdowns, top merchants, and matching transactions.' },
   { name: 'list_groups', label: 'Account groups', summary: 'Your custom account groups and which accounts belong to each.' },
+  { name: 'list_properties', label: 'Real estate & homes', summary: 'Properties you track, estimated values, multi-source valuations, linked mortgage balance, and home equity.' },
+  { name: 'net_worth_breakdown', label: 'Net worth breakdown', summary: 'Exact asset and debt totals by bucket (cash, investments, real estate, cards, loans, owed to people) without double-counting.' },
+  { name: 'credit_profile', label: 'Credit score & profile', summary: 'Latest credit scores per bureau, score trend, live card utilization and due dates, and recorded credit-report factors.' },
 ];
 
 const sha256Hex = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');

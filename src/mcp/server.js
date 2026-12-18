@@ -24,6 +24,7 @@ import { listProperties, netWorthBreakdown } from '../services/properties.js';
 import { hasManualEntriesTable, loadManualEntries } from '../services/manualEntriesBridge.js';
 import { displayName, listGroups, resolveAccountIds } from '../services/accountSettings.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../services/reports.js';
+import { getCreditProfile } from '../services/creditProfile.js';
 import { readPackageInfo } from '../updates.js';
 import { dashboardMarkdown, dollarsToCents, money, toDollars } from './format.js';
 import { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE, dashboardHtml } from './ui.js';
@@ -33,9 +34,9 @@ export const SERVER_VERSION = readPackageInfo().version;
 
 const INSTRUCTIONS = `The owner's personal finance data, from their own self-hosted app (bank and card accounts linked through Plaid or imported from bank files, real estate properties with multi-source valuations, plus loans and gifts entered by hand).
 - When asked to "show my dashboard" or for the big picture, call show_dashboard.
-- For questions, prefer the specific tools: spending_by_category, search_transactions, cash_flow, list_accounts, balance_history, net_worth_breakdown, list_properties, list_manual_entries, data_status.
+- For questions, prefer the specific tools: spending_by_category, search_transactions, cash_flow, list_accounts, balance_history, net_worth_breakdown, list_properties, credit_profile, list_manual_entries, data_status.
 - Cards have short names (nicknames) and the owner can group accounts (e.g. "Business cards"). Tools that take \`account\` accept a nickname, the last 4 digits, the bank name or an id; \`group\` takes a group name.
-- For credit cards (balance, limit, how much of the limit is used, APR, minimum payment, due date, interest paid), call card_details. For interest and fees over time, call interest_report. For any filtered report over dates, accounts, groups, categories or types (spending, income, interest, fees, transfers), call report.
+- For credit cards (balance, limit, how much of the limit is used, APR, minimum payment, due date, interest paid), call card_details. For credit scores, score trend, live utilization, and credit-report factors, call credit_profile. For interest and fees over time, call interest_report. For any filtered report over dates, accounts, groups, categories or types (spending, income, interest, fees, transfers), call report.
 - APRs, minimum payments and due dates come from the bank through Plaid and may be missing until the owner turns on "interest rates" in the app's Settings; interest actually charged is always available from transactions.
 - Amounts are US dollars. For transactions, positive = money in, negative = money out. Debt balances are positive amounts owed.
 - Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
@@ -452,6 +453,29 @@ export async function createMcpServer({ db, environment, manual, today } = {}) {
     async () => {
       const names = new Map(accountsDetailed(db, environment).map((a) => [a.id, a.display_name]));
       return result({ groups: listGroups(db).map((g) => ({ ...g, accounts: g.account_ids.map((id) => names.get(id) ?? id) })) });
+    }
+  );
+
+  server.registerTool(
+    'credit_profile',
+    {
+      title: 'Credit profile',
+      description:
+        'Latest credit score per bureau with score band and change, full score trend history, live credit card utilization/limits/balances/upcoming due dates, and recorded credit-report factors.',
+      inputSchema: {},
+      annotations: { title: 'Credit profile', ...READ_ONLY },
+    },
+    async () => {
+      const profile = getCreditProfile(db, environment, { today: todayFn() });
+      const latest = profile.latest_score;
+      const util = profile.live.overall_utilization;
+      const parts = [];
+      if (latest) parts.push(`Latest score: ${latest.score} (${latest.band}, ${latest.bureau_label} ${latest.model_label}, ${latest.as_of_date}).`);
+      else parts.push('No credit scores recorded yet.');
+      parts.push(
+        `Live card utilization: ${util == null ? 'n/a' : `${Math.round(util * 1000) / 10}%`} (${money(profile.live.total_revolving_debt_cents)} of ${money(profile.live.total_credit_limit_cents)} across ${profile.live.card_count} card${profile.live.card_count === 1 ? '' : 's'}).`
+      );
+      return result(profile, parts.join(' '));
     }
   );
 
