@@ -205,14 +205,16 @@ export function createApp({
     next();
   });
   // Bank files for import can be a few MB; backup uploads can be larger; everything else stays small.
+  // Large parsers run AFTER webLogin.guard so unauthenticated remote callers are rejected with 401
+  // before the server reads or parses multi-megabyte request bodies.
   const smallJson = express.json({ limit: '100kb' });
   const importJson = express.json({ limit: '15mb' });
   const backupJson = express.json({ limit: '50mb' });
+  const isLargeJsonPath = (p) =>
+    p === '/api/backups/inspect' || p === '/api/backups/restore' || p.startsWith('/api/import');
   app.use((req, res, next) => {
-    if (req.path === '/api/backups/inspect' || req.path === '/api/backups/restore') {
-      return backupJson(req, res, next);
-    }
-    return (req.path.startsWith('/api/import') ? importJson : smallJson)(req, res, next);
+    if (isLargeJsonPath(req.path)) return next();
+    return smallJson(req, res, next);
   });
 
   app.use((req, res, next) => {
@@ -236,6 +238,16 @@ export function createApp({
     webLogin.routes(app);
     app.use(webLogin.guard);
   }
+
+  app.use((req, res, next) => {
+    if (req.path === '/api/backups/inspect' || req.path === '/api/backups/restore') {
+      return backupJson(req, res, next);
+    }
+    if (req.path.startsWith('/api/import')) {
+      return importJson(req, res, next);
+    }
+    return next();
+  });
 
   let syncInFlight = null;
   const runSyncAll = () => {
@@ -554,7 +566,16 @@ export function createApp({
 
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
-    if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big. Download a shorter date range.' });
+    if (err?.type === 'entity.too.large') {
+      if (req.path.startsWith('/api/backups/')) {
+        return res.status(413).json({
+          ok: false,
+          code: 'BACKUP_TOO_LARGE',
+          error: 'This backup file is too large to restore here (maximum 35 MB).',
+        });
+      }
+      return res.status(413).json({ error: 'That file is too big. Download a shorter date range.' });
+    }
     // D6 rule 8 & D12 limit 4: malformed JSON returns a generic 400 and logs only
     // the error type, because Node's JSON SyntaxError message can quote raw input.
     if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400 && 'body' in err)) {

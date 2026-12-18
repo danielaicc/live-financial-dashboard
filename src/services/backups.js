@@ -123,7 +123,7 @@ function removeFileQuiet(filePath) {
  * (`N=32768, r=8, p=1, maxmem=64 MiB`) + AES-256-GCM with the magic, length,
  * and header JSON authenticated as AAD.
  */
-export async function encryptBackupBuffer(sqliteBytes, passphrase, { appVersion = null, createdAt } = {}) {
+export async function encryptBackupBuffer(sqliteBytes, passphrase, { appVersion = null, createdAt, mode = null } = {}) {
   const cleanPass = typeof passphrase === 'string' ? passphrase.trim() : '';
   if (cleanPass.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
     throw new BackupError(
@@ -152,6 +152,7 @@ export async function encryptBackupBuffer(sqliteBytes, passphrase, { appVersion 
     iv: iv.toString('base64url'),
     appVersion: appVersion || null,
     createdAt: createdAt || new Date().toISOString(),
+    ...(mode === 'real' || mode === 'sandbox' ? { mode } : {}),
   };
   const headerBytes = Buffer.from(JSON.stringify(header), 'utf8');
   const lenBuf = Buffer.alloc(4);
@@ -266,7 +267,7 @@ export async function decryptBackupBuffer(rawBuf, passphrase = '') {
  */
 export function inspectSqliteBackupFile(
   sqlitePath,
-  { currentVersion = null, liveConnections = [], encrypted = false, header = null, fallbackCreatedAt = null } = {}
+  { currentVersion = null, currentMode = null, liveConnections = [], encrypted = false, header = null, fallbackCreatedAt = null } = {}
 ) {
   let db;
   try {
@@ -335,10 +336,21 @@ export function inspectSqliteBackupFile(
       (c) => !backupKeys.has(`${c.provider}\0${c.environment}\0${c.provider_item_id}`)
     );
 
+    let backupMode = header?.mode === 'real' || header?.mode === 'sandbox' ? header.mode : null;
+    if (!backupMode && backupConns.length > 0) {
+      const envs = new Set(backupConns.map((c) => c.environment));
+      if (envs.has('sandbox') && !envs.has('production')) backupMode = 'sandbox';
+      else if (envs.has('production') && !envs.has('sandbox')) backupMode = 'real';
+    }
+    const modeMismatch = Boolean(backupMode && currentMode && backupMode !== currentMode);
+
     return {
       encrypted: Boolean(encrypted),
       appVersion: header?.appVersion || null,
       createdAt,
+      backupMode,
+      currentMode: currentMode || null,
+      modeMismatch,
       accountsCount,
       transactionsCount,
       connectionsCount,
@@ -382,8 +394,8 @@ export function createCleanSnapshotBytes(liveDb, tempDir) {
         snapDb
           .prepare(
             `UPDATE link_sessions
-                SET status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END,
-                    finished_at = CASE WHEN status = 'pending' THEN COALESCE(finished_at, datetime('now')) ELSE finished_at END,
+                SET status = CASE WHEN status IN ('pending', 'exchanging') THEN 'expired' ELSE status END,
+                    finished_at = CASE WHEN status IN ('pending', 'exchanging') THEN COALESCE(finished_at, datetime('now')) ELSE finished_at END,
                     link_token = NULL,
                     hosted_url = NULL,
                     public_token = NULL`
@@ -433,14 +445,15 @@ export function prepareRestoredStagingDb({
     migrate(stagingDb, { backupOf: null });
     ensureAuthTables(stagingDb);
 
-    // 1. Link sessions inside the backup: close unfinished ones as expired and
-    //    wipe all link tokens/public tokens without contacting Plaid.
+    // 1. Link sessions inside the backup: close unfinished ones (both pending and
+    //    exchanging) as expired and wipe all link tokens/public tokens without
+    //    contacting Plaid.
     if (tableExists(stagingDb, 'link_sessions')) {
       stagingDb
         .prepare(
           `UPDATE link_sessions
-              SET status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END,
-                  finished_at = CASE WHEN status = 'pending' THEN COALESCE(finished_at, datetime('now')) ELSE finished_at END,
+              SET status = CASE WHEN status IN ('pending', 'exchanging') THEN 'expired' ELSE status END,
+                  finished_at = CASE WHEN status IN ('pending', 'exchanging') THEN COALESCE(finished_at, datetime('now')) ELSE finished_at END,
                   link_token = NULL,
                   hosted_url = NULL,
                   public_token = NULL`
@@ -599,6 +612,10 @@ export function resolveLocalBackupPath(databasePath, filename) {
   ) {
     throw new BackupError('INVALID_FILENAME', 400, 'Invalid backup filename.');
   }
+  const base = path.basename(databasePath, path.extname(databasePath));
+  if (!clean.startsWith(`${base}-`)) {
+    throw new BackupError('BACKUP_NOT_FOUND', 404, 'That backup copy was not found.');
+  }
   const dir = path.join(path.dirname(databasePath), 'backups');
   const full = path.join(dir, clean);
   if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
@@ -647,6 +664,7 @@ export function createBackupsService({
   getActiveDbInfo,
   getCurrentVersion,
   executeRestore,
+  waitForIdle,
   isRemoteRequest,
   isRecentSignIn,
   now = () => Date.now(),
@@ -693,6 +711,7 @@ export function createBackupsService({
 
   async function download(req, body = {}) {
     requireStepUpIfRemote(req);
+    await waitForIdle?.();
     const info = getActiveDbInfo();
     if (!info.db || !info.databasePath || info.databasePath === ':memory:') {
       throw new BackupError('IN_MEMORY_DB', 400, 'Cannot download a backup of an in-memory database.');
@@ -720,11 +739,12 @@ export function createBackupsService({
     const sqliteBytes = createCleanSnapshotBytes(info.db, tempDir);
     const createdAt = new Date(now()).toISOString();
     const dateStamp = createdAt.slice(0, 10);
+    const namePrefix = info.mode === 'sandbox' ? 'finance-practice-backup' : 'finance-backup';
 
     if (wantUnencrypted) {
       return {
         bytes: sqliteBytes,
-        filename: `finance-backup-${dateStamp}.db`,
+        filename: `${namePrefix}-${dateStamp}.db`,
         encrypted: false,
       };
     }
@@ -732,12 +752,34 @@ export function createBackupsService({
     const encryptedBytes = await encryptBackupBuffer(sqliteBytes, body.passphrase, {
       appVersion: getCurrentVersion(),
       createdAt,
+      mode: info.mode,
     });
     return {
       bytes: encryptedBytes,
-      filename: `finance-backup-${dateStamp}.pfdbak`,
+      filename: `${namePrefix}-${dateStamp}.pfdbak`,
       encrypted: true,
     };
+  }
+
+  async function readLiveConnectionsSafe() {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await waitForIdle?.();
+      const live = getActiveDbInfo();
+      if (!live.db) return { mode: live.mode, connections: [] };
+      try {
+        const connections = tableExists(live.db, 'connections')
+          ? live.db.prepare('SELECT provider, environment, provider_item_id, institution_name FROM connections').all()
+          : [];
+        return { mode: live.mode, connections };
+      } catch (err) {
+        if (attempt < 2 && /not open/i.test(String(err?.message || ''))) {
+          await new Promise((r) => setTimeout(r, 15));
+          continue;
+        }
+        throw err;
+      }
+    }
+    return { mode: getActiveDbInfo().mode, connections: [] };
   }
 
   async function inspect(req, body = {}) {
@@ -754,11 +796,11 @@ export function createBackupsService({
     try {
       fs.writeFileSync(tmpFile, sqliteBytes, { mode: 0o600 });
       if (process.platform !== 'win32') fs.chmodSync(tmpFile, 0o600);
-      const liveConnections = tableExists(info.db, 'connections')
-        ? info.db.prepare('SELECT provider, environment, provider_item_id, institution_name FROM connections').all()
-        : [];
+      // Read the currently active open DB *after* awaiting decryption so a concurrent restore never causes a closed-DB 500.
+      const { mode: liveMode, connections: liveConnections } = await readLiveConnectionsSafe();
       const preview = inspectSqliteBackupFile(tmpFile, {
         currentVersion: getCurrentVersion(),
+        currentMode: liveMode,
         liveConnections,
         encrypted,
         header,
@@ -782,15 +824,18 @@ export function createBackupsService({
     const { rawBuf, fallbackCreatedAt } = decodeIncomingSource(body, info.databasePath);
     const { encrypted, sqliteBytes, header } = await decryptBackupBuffer(rawBuf, body?.passphrase);
 
-    // Validate read-only (integrity + version) BEFORE entering the serialized runtime lock.
+    // Validate read-only (integrity + version + mode check) BEFORE entering the serialized runtime lock.
     const tempDir = path.join(path.dirname(info.databasePath), 'backups');
     ensurePrivateDir(tempDir);
     const checkFile = path.join(tempDir, `.check.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+    let preview;
     try {
       fs.writeFileSync(checkFile, sqliteBytes, { mode: 0o600 });
       if (process.platform !== 'win32') fs.chmodSync(checkFile, 0o600);
-      inspectSqliteBackupFile(checkFile, {
+      const liveNow = getActiveDbInfo();
+      preview = inspectSqliteBackupFile(checkFile, {
         currentVersion: getCurrentVersion(),
+        currentMode: liveNow.mode,
         liveConnections: [],
         encrypted,
         header,
@@ -800,8 +845,23 @@ export function createBackupsService({
       removeFileQuiet(checkFile);
     }
 
+    if (preview.modeMismatch && body?.confirmModeMismatch !== true) {
+      const fromLabel = preview.backupMode === 'sandbox' ? 'practice mode (Sandbox)' : 'real-bank mode';
+      const toLabel = preview.currentMode === 'sandbox' ? 'practice mode (Sandbox)' : 'real-bank mode';
+      throw new BackupError(
+        'MODE_MISMATCH',
+        409,
+        `This backup was taken in ${fromLabel}, but you are currently in ${toLabel}. Confirm that you want to replace this mode's data.`
+      );
+    }
+
     const result = await executeRestore({ sqliteBytes });
-    return { ok: true, ...result };
+    return {
+      ok: true,
+      mode: result.mode,
+      safetyBackupFilename: result.safetyBackupFilename ?? null,
+      restored: result.restored ?? null,
+    };
   }
 
   return { list, download, inspect, restore };

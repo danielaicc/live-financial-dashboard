@@ -828,9 +828,9 @@ export function createRuntime({
     gen.mcpApp(req, res);
   }
 
-  function buildGeneration(config) {
+  function buildGeneration(config, { dbPathOverride = null, prebuiltPlaid = null, dryRun = false } = {}) {
     const id = nextGenId++;
-    const db = openDb(config.databasePath);
+    const db = openDb(dbPathOverride || config.databasePath);
     let plaid;
     let webLogin;
     let app;
@@ -1072,14 +1072,14 @@ export function createRuntime({
       }
       // D7 (Item 2): persist the high-water Production connection count from
       // pre-existing rows (e.g. upgraded from main) so deleting a row never lowers "used".
-      if (fp && normalizeDbKey(config.databasePath) === normalizeDbKey(productionDbPath())) {
+      if (!dryRun && fp && normalizeDbKey(config.databasePath) === normalizeDbKey(productionDbPath())) {
         const existingProdCount = readProductionDbCountCached(fp, config, db);
         if (existingProdCount > 0) {
           raiseProductionCounterSafe(fp, existingProdCount);
         }
       }
 
-      plaid = plaidFactory(config.plaid);
+      plaid = prebuiltPlaid || plaidFactory(config.plaid);
       gen.plaid = plaid;
 
       if (config.web.enabled || config.web.loginOnMainPort) {
@@ -1255,6 +1255,7 @@ export function createRuntime({
             restoringBackup: true,
             restoreSqliteBytes: sqliteBytes,
           }),
+        waitForIdle: () => reloadQueue.catch(() => {}),
         isRemoteRequest: (req) => Boolean(webLogin?.isRemote?.(req)),
         isRecentSignIn: (req) => {
           if (!webLogin) return true;
@@ -1427,6 +1428,10 @@ export function createRuntime({
     let openedPublicServer = null;
     let openedPublicAddr = null;
     let openedMcpServer = null;
+    let safetyBackupPath = null;
+    let dbReplacedOnDisk = false;
+    let rolledBackGen = null;
+    const targetDbPath = oldGen.config.databasePath;
 
     try {
       if (linkGuard) {
@@ -1447,15 +1452,28 @@ export function createRuntime({
       schedulePaused = true;
       await oldGen.waitForActiveSyncs();
 
+      // Open any new ports BEFORE staging/closing/replacing DB files on disk.
+      // A taken port fails here with nothing swapped and nothing closed or written.
+      const wantPublicKey = nextConfig.web.enabled ? `${nextConfig.host}:${nextConfig.web.port}` : null;
+      const wantMcpKey = nextConfig.mcp.enabled ? `${nextConfig.mcp.host}:${nextConfig.mcp.port}` : null;
+
+      if (wantPublicKey && wantPublicKey !== publicListenKey) {
+        openedPublicServer = http.createServer((req, res) => dispatchWeb(req, res, { isPublicListener: true }));
+        openedPublicAddr = await listenServer(openedPublicServer, nextConfig.web.port, nextConfig.host, 'web public port');
+      }
+      if (wantMcpKey && wantMcpKey !== mcpListenKey) {
+        openedMcpServer = http.createServer(dispatchMcp);
+        await listenServer(openedMcpServer, nextConfig.mcp.port, nextConfig.mcp.host, 'AI agent (MCP) server');
+      }
+
       // PR-12: when restoring a backup, take an automatic safety backup first,
-      // stage the restored DB (migrated, backup link sessions expired & tokens
-      // cleared, missing live connections preserved with NULL cursor, live
-      // web_sessions & MCP OAuth tokens carried over), close oldGen.db so
-      // renameSync works cleanly on Windows too, clear stale WAL/SHM, and swap.
+      // stage the restored DB, preflight-build the next generation against the
+      // staged copy while `oldGen` and its DB remain completely open, and ONLY
+      // then close `oldGen.db`, swap the file on disk (Windows-safe), and open
+      // the live generation on `targetDbPath`. If anything still fails after
+      // the file swap, `catch` rolls back the safety copy and activates the
+      // rebuilt generation through every start step.
       let restoreResult = null;
-      let safetyBackupPath = null;
-      let dbReplacedOnDisk = false;
-      const targetDbPath = oldGen.config.databasePath;
       if (opts.restoreSqliteBytes) {
         if (!targetDbPath || targetDbPath === ':memory:') {
           throw new Error('Cannot restore into an in-memory database.');
@@ -1465,6 +1483,7 @@ export function createRuntime({
           path.dirname(targetDbPath),
           `.restore.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
         );
+        let prebuiltPlaid = null;
         try {
           restoreResult = prepareRestoredStagingDb({
             sqliteBytes: opts.restoreSqliteBytes,
@@ -1473,6 +1492,32 @@ export function createRuntime({
             passwordChangedAt: oldGen.config.web.passwordChangedAt ?? null,
             nowMs: now(),
           });
+
+          // Preflight: verify Plaid client + full generation build succeed on
+          // the staged DB while `oldGen` and `targetDbPath` are still untouched.
+          prebuiltPlaid = plaidFactory(nextConfig.plaid);
+          const preflightGen = buildGeneration(nextConfig, {
+            dbPathOverride: stagingPath,
+            prebuiltPlaid,
+            dryRun: true,
+          });
+          try {
+            preflightGen.db.pragma('wal_checkpoint(TRUNCATE)');
+            preflightGen.db.pragma('journal_mode = DELETE');
+          } catch {
+            // Ignore pragma errors during preflight teardown.
+          } finally {
+            preflightGen.cancelAllTimers();
+            preflightGen.closeDbNow();
+          }
+          for (const suffix of ['-wal', '-shm']) {
+            try {
+              fs.rmSync(stagingPath + suffix, { force: true });
+            } catch {
+              // Ignore missing sidecar files.
+            }
+          }
+
           oldGen.closeDbNow();
           for (const suffix of ['-wal', '-shm']) {
             try {
@@ -1500,55 +1545,18 @@ export function createRuntime({
           }
           throw stageErr;
         }
-      }
 
-      // Step 5: build the entire next generation first (all or nothing).
-      try {
+        // Step 5 (restore): open the final generation on `targetDbPath`.
+        nextGen = buildGeneration(nextConfig, { prebuiltPlaid });
+      } else {
+        // Step 5 (normal reload): build the entire next generation first (all or nothing).
         nextGen = buildGeneration(nextConfig);
-      } catch (buildErr) {
-        if (dbReplacedOnDisk && safetyBackupPath && fs.existsSync(safetyBackupPath)) {
-          for (const suffix of ['-wal', '-shm']) {
-            try {
-              fs.rmSync(targetDbPath + suffix, { force: true });
-            } catch {
-              // Ignore.
-            }
-          }
-          fs.copyFileSync(safetyBackupPath, targetDbPath);
-          if (process.platform !== 'win32') {
-            try {
-              fs.chmodSync(targetDbPath, 0o600);
-            } catch {
-              // Ignore.
-            }
-          }
-          try {
-            current = buildGeneration(oldGen.config);
-          } catch {
-            // Best-effort recovery.
-          }
-        }
-        throw buildErr;
       }
 
       if (restoreResult?.prodCountsByClient?.length) {
         for (const row of restoreResult.prodCountsByClient) {
           raiseProductionCounterSafe(row.plaid_client, row.cnt);
         }
-      }
-
-      // Step 6: open any new ports BEFORE staging sessions or swapping. A taken
-      // port fails here with nothing swapped and nothing written to either DB.
-      const wantPublicKey = nextConfig.web.enabled ? `${nextConfig.host}:${nextConfig.web.port}` : null;
-      const wantMcpKey = nextConfig.mcp.enabled ? `${nextConfig.mcp.host}:${nextConfig.mcp.port}` : null;
-
-      if (wantPublicKey && wantPublicKey !== publicListenKey) {
-        openedPublicServer = http.createServer((req, res) => dispatchWeb(req, res, { isPublicListener: true }));
-        openedPublicAddr = await listenServer(openedPublicServer, nextConfig.web.port, nextConfig.host, 'web public port');
-      }
-      if (wantMcpKey && wantMcpKey !== mcpListenKey) {
-        openedMcpServer = http.createServer(dispatchMcp);
-        await listenServer(openedMcpServer, nextConfig.mcp.port, nextConfig.mcp.host, 'AI agent (MCP) server');
       }
 
       // Step 7: swap in one synchronous step with no `await` inside: copy
@@ -1710,12 +1718,51 @@ export function createRuntime({
       if (nextGen && current !== nextGen) {
         nextGen.retire();
       }
-      if (schedulePaused && current === oldGen && !oldGen.retired && nextSyncDueAt !== null) {
+      if (dbReplacedOnDisk && !swapped && safetyBackupPath && fs.existsSync(safetyBackupPath)) {
+        try {
+          for (const suffix of ['-wal', '-shm']) {
+            try {
+              fs.rmSync(targetDbPath + suffix, { force: true });
+            } catch {
+              // Ignore.
+            }
+          }
+          fs.copyFileSync(safetyBackupPath, targetDbPath);
+          if (process.platform !== 'win32') {
+            try {
+              fs.chmodSync(targetDbPath, 0o600);
+            } catch {
+              // Ignore.
+            }
+          }
+          const rb = buildGeneration(oldGen.config, { prebuiltPlaid: oldGen.plaid });
+          current = rb;
+          rolledBackGen = rb;
+          retiredGenerations.add(oldGen);
+          try {
+            oldGen.retire();
+          } catch {
+            // Ignore.
+          }
+          if (oldGen.config.syncIntervalHours > 0 && nextSyncDueAt !== null) {
+            rb.startSchedule(nextSyncDueAt);
+          }
+          rb.armFollowUps();
+          try {
+            await rb.linkSessions?.onEnterMode?.();
+            await linkGuard?.onEnterGeneration?.(rb);
+          } catch {
+            // Ignore.
+          }
+        } catch (rbErr) {
+          error('[reload] restore rollback failed:', rbErr instanceof Error ? rbErr.name : 'Error');
+        }
+      } else if (schedulePaused && current === oldGen && !oldGen.retired && nextSyncDueAt !== null) {
         oldGen.startSchedule(nextSyncDueAt);
       }
       throw err;
     } finally {
-      if (swapped) {
+      if (swapped || rolledBackGen) {
         resumeLinkDispatch();
         if (linkGuardPaused) {
           try {

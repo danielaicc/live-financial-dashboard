@@ -198,7 +198,9 @@ https address. See [PLAID.md](PLAID.md#banks-that-log-in-on-their-own-website-oa
 save it in your password manager.
 
 - The downloaded file is encrypted with `scrypt` and `AES-256-GCM`, so it is
-  safe to keep in a synced downloads folder or cloud drive.
+  much safer to keep in a synced downloads folder or cloud drive than a raw
+  copy. It still holds your bank access tokens, so it is only as safe as your
+  passphrase — use a strong, unique passphrase stored in your password manager.
 - It contains your accounts, transactions, manual entries, and bank
   connections — **never** your Plaid keys or sign-in password.
 - To restore, open **Banks & sync → Backups & restore**, choose the backup file

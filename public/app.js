@@ -180,8 +180,8 @@ const prefetch = (path) => { api(path).catch(() => {}); };
  * dashboard password in place, signs in via POST /login, and returns true when
  * verified or false if the user cancelled.
  */
-async function promptStepUp() {
-  let promptText = 'For your safety, enter your dashboard password again to finish this change.';
+async function promptStepUp(actionPhrase = 'to finish this change') {
+  let promptText = `For your safety, enter your dashboard password again ${actionPhrase}.`;
   while (true) {
     const vals = await ask({
       title: 'Confirm your password',
@@ -210,12 +210,12 @@ async function promptStepUp() {
  * prompts for the password in place and retries the exact same request
  * without making the user retype their form inputs.
  */
-async function apiWithStepUp(path, body) {
+async function apiWithStepUp(path, body, { actionPhrase } = {}) {
   try {
     return await api(path, body);
   } catch (err) {
     if (err?.status === 403 && err?.code === 'REAUTH_REQUIRED') {
-      const ok = await promptStepUp();
+      const ok = await promptStepUp(actionPhrase);
       if (!ok) {
         const cancelErr = new Error('Cancelled.');
         cancelErr.cancelled = true;
@@ -2506,7 +2506,7 @@ function arrayBufferToBase64(buf) {
   return btoa(binary);
 }
 
-async function fetchBinaryWithStepUp(path, body) {
+async function fetchBinaryWithStepUp(path, body, { actionPhrase = 'to download this backup' } = {}) {
   const attempt = async () => {
     const res = await fetch(path, {
       method: 'POST',
@@ -2542,7 +2542,7 @@ async function fetchBinaryWithStepUp(path, body) {
     return await attempt();
   } catch (err) {
     if (err?.status === 403 && err?.code === 'REAUTH_REQUIRED') {
-      const ok = await promptStepUp();
+      const ok = await promptStepUp(actionPhrase);
       if (!ok) {
         const cancelErr = new Error('Cancelled.');
         cancelErr.cancelled = true;
@@ -2679,6 +2679,10 @@ function renderBackupsSection(data) {
   wrap.append(dlBlock);
 
   // 2. Restore from a backup file
+  const MAX_CLIENT_BACKUP_BYTES = 35 * 1024 * 1024;
+  const countWord = (n, singular, plural) => `${n} ${n === 1 ? singular : plural}`;
+  const modeLabel = (m) => (m === 'sandbox' ? 'Practice mode (Sandbox)' : m === 'real' ? 'Real accounts' : null);
+
   const restoreBlock = h('div', { class: 'bkp-block' }, h('h3', { text: 'Restore from a backup file' }));
   const restoreForm = h('form', { id: 'bkp-restore-form', class: 'wizard-form', novalidate: '' });
   const fileInput = h('input', {
@@ -2692,10 +2696,20 @@ function renderBackupsSection(data) {
         backupsUi.selectedFile = null;
         return;
       }
+      if (f.size > MAX_CLIENT_BACKUP_BYTES) {
+        backupsUi.selectedFile = null;
+        backupsUi.preview = null;
+        backupsUi.pendingSource = null;
+        backupsUi.error = 'This backup file is too large to upload here (maximum 35 MB).';
+        backupsUi.focusTargetId = 'bkp-error';
+        renderBackupsSection(data);
+        return;
+      }
       const buf = await f.arrayBuffer();
       backupsUi.selectedFile = { name: f.name, dataBase64: arrayBufferToBase64(buf) };
       backupsUi.preview = null;
       backupsUi.pendingSource = null;
+      backupsUi.modeMismatchAck = false;
     },
   });
   restoreForm.append(
@@ -2734,25 +2748,56 @@ function renderBackupsSection(data) {
     const p = backupsUi.preview;
     const when = p.createdAt ? new Date(p.createdAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Unknown date';
     const range = p.firstDate && p.lastDate ? ` (${p.firstDate} to ${p.lastDate})` : '';
+    const backupModeText = modeLabel(p.backupMode);
+    const confirmDisabled = Boolean(backupsUi.busy || (p.modeMismatch && !backupsUi.modeMismatchAck));
+    const confirmBtn = h('button', {
+      id: 'bkp-confirm-restore-btn',
+      type: 'button',
+      class: 'primary',
+      disabled: confirmDisabled ? '' : null,
+      text: backupsUi.busy ? 'Restoring…' : 'Restore this backup',
+      onclick: () => confirmBackupRestore(),
+    });
+    const mismatchBlock = p.modeMismatch
+      ? h(
+          'div',
+          { id: 'bkp-mode-mismatch', class: 'note warn bkp-note', role: 'alert' },
+          h('p', {
+            text: `Different mode: this backup is from ${modeLabel(p.backupMode)}, while you are currently viewing ${modeLabel(p.currentMode)}.`,
+          }),
+          h(
+            'label',
+            { class: 'check-line' },
+            h('input', {
+              id: 'bkp-mismatch-ack',
+              type: 'checkbox',
+              checked: backupsUi.modeMismatchAck ? '' : null,
+              disabled: backupsUi.busy ? '' : null,
+              onchange: (e) => {
+                backupsUi.modeMismatchAck = Boolean(e.target.checked);
+                confirmBtn.disabled = Boolean(backupsUi.busy || !backupsUi.modeMismatchAck);
+              },
+            }),
+            h('span', { text: 'I understand and want to replace this mode’s data with that backup.' })
+          )
+        )
+      : null;
+
     const previewCard = h('div', { id: 'bkp-preview', class: 'bkp-preview', tabindex: '-1' },
       h('strong', { text: backupsUi.pendingSource.localFilename ? `Ready to restore local copy: ${backupsUi.pendingSource.localFilename}` : `Ready to restore: ${backupsUi.pendingSource.filename || 'backup file'}` }),
-      h('p', { text: `Backup date: ${when}${p.encrypted ? ' · Encrypted' : ' · Unencrypted'}` }),
-      h('p', { text: `Contains: ${p.accountsCount} accounts, ${p.transactionsCount} transactions${range}, ${p.connectionsCount} bank connections, ${p.manualEntriesCount} manual entries.` }),
+      h('p', { text: `Backup date: ${when}${p.encrypted ? ' · Encrypted' : ' · Unencrypted'}${backupModeText ? ` · ${backupModeText}` : ''}` }),
+      h('p', {
+        text: `Contains: ${countWord(p.accountsCount, 'account', 'accounts')}, ${countWord(p.transactionsCount, 'transaction', 'transactions')}${range}, ${countWord(p.connectionsCount, 'bank connection', 'bank connections')}, ${countWord(p.manualEntriesCount, 'manual entry', 'manual entries')}.`,
+      }),
       p.preservedConnectionsCount > 0
         ? h('p', { text: `Banks linked since this backup (${p.preservedConnectionsCount}: ${p.preservedConnectionNames.join(', ')}) will be kept and re-synced automatically.` })
         : null,
+      mismatchBlock,
       h('p', { class: 'muted', text: 'An automatic backup of your current database will be saved first. Your current sign-in session stays signed in.' }),
       h(
         'div',
         { class: 'wizard-actions' },
-        h('button', {
-          id: 'bkp-confirm-restore-btn',
-          type: 'button',
-          class: 'primary',
-          disabled: backupsUi.busy ? '' : null,
-          text: backupsUi.busy ? 'Restoring…' : 'Restore this backup',
-          onclick: () => confirmBackupRestore(),
-        }),
+        confirmBtn,
         h('button', {
           id: 'bkp-cancel-restore-btn',
           type: 'button',
@@ -2762,6 +2807,8 @@ function renderBackupsSection(data) {
           onclick: () => {
             backupsUi.preview = null;
             backupsUi.pendingSource = null;
+            backupsUi.modeMismatchAck = false;
+            backupsUi.focusTargetId = 'bkp-file';
             renderBackupsSection(data);
           },
         })
@@ -2927,12 +2974,15 @@ async function submitBackupInspect(data) {
     backupsUi.busy = false;
     backupsUi.preview = res.preview;
     backupsUi.pendingSource = source;
+    backupsUi.modeMismatchAck = false;
     backupsUi.focusTargetId = 'bkp-preview';
     renderBackupsSection(data);
   } catch (err) {
     backupsUi.busy = false;
     backupsUi.preview = null;
     backupsUi.pendingSource = null;
+    backupsUi.selectedFile = null;
+    backupsUi.modeMismatchAck = false;
     backupsUi.error = err?.message || 'Could not open that backup file.';
     backupsUi.focusTargetId = 'bkp-error';
     renderBackupsSection(data);
@@ -2951,12 +3001,14 @@ async function inspectLocalBackup(filename, data) {
     backupsUi.busy = false;
     backupsUi.preview = res.preview;
     backupsUi.pendingSource = source;
+    backupsUi.modeMismatchAck = false;
     backupsUi.focusTargetId = 'bkp-preview';
     renderBackupsSection(data);
   } catch (err) {
     backupsUi.busy = false;
     backupsUi.preview = null;
     backupsUi.pendingSource = null;
+    backupsUi.modeMismatchAck = false;
     backupsUi.error = err?.message || 'Could not open that local backup.';
     backupsUi.focusTargetId = 'bkp-error';
     renderBackupsSection(data);
@@ -2966,21 +3018,34 @@ async function inspectLocalBackup(filename, data) {
 async function confirmBackupRestore() {
   if (backupsUi.busy || !backupsUi.pendingSource) return;
   const source = backupsUi.pendingSource;
+  const confirmModeMismatch = Boolean(backupsUi.preview?.modeMismatch && backupsUi.modeMismatchAck);
   backupsUi.error = null;
   backupsUi.notice = null;
   backupsUi.busy = true;
   if (backupsListState) renderBackupsSection(backupsListState);
   try {
-    const res = await apiWithStepUp('/api/backups/restore', { ...source, confirm: true });
+    const res = await apiWithStepUp(
+      '/api/backups/restore',
+      {
+        ...source,
+        confirm: true,
+        ...(confirmModeMismatch ? { confirmModeMismatch: true } : {}),
+      },
+      { actionPhrase: 'to restore this backup' }
+    );
     backupsUi.busy = false;
     backupsUi.preview = null;
     backupsUi.pendingSource = null;
     backupsUi.selectedFile = null;
-    const keptText = res.restored?.preservedConnectionsCount
-      ? ` Kept ${res.restored.preservedConnectionsCount} bank connection(s) added since that backup.`
+    backupsUi.modeMismatchAck = false;
+    const ac = res.restored?.accountsCount ?? 0;
+    const tc = res.restored?.transactionsCount ?? 0;
+    const kc = res.restored?.preservedConnectionsCount ?? 0;
+    const keptText = kc
+      ? ` Kept ${kc} bank ${kc === 1 ? 'connection' : 'connections'} added since that backup.`
       : '';
     const safetyText = res.safetyBackupFilename ? ` Previous database saved as ${res.safetyBackupFilename}.` : '';
-    backupsUi.notice = `Backup restored (${res.restored?.accountsCount ?? 0} accounts, ${res.restored?.transactionsCount ?? 0} transactions).${keptText}${safetyText}`;
+    backupsUi.notice = `Backup restored (${ac} ${ac === 1 ? 'account' : 'accounts'}, ${tc} ${tc === 1 ? 'transaction' : 'transactions'}).${keptText}${safetyText}`;
     backupsUi.focusTargetId = 'bkp-notice';
     cache.clear();
     await loadStatus();

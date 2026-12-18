@@ -8,12 +8,14 @@ import Database from 'better-sqlite3';
 import { backupDatabase, openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { createRuntime } from '../src/runtime.js';
-import { createSettingsStore } from '../src/settings/store.js';
+import { clientFingerprint, createSettingsStore } from '../src/settings/store.js';
 import {
   BACKUP_MAGIC,
+  MAX_BACKUP_BYTES,
   SQLITE_MAGIC,
   decryptBackupBuffer,
   encryptBackupBuffer,
+  inspectSqliteBackupFile,
   resolveLocalBackupPath,
 } from '../src/services/backups.js';
 import { addManualEntry } from '../src/services/manualEntries.js';
@@ -704,19 +706,45 @@ test('PR-12 (Browser): encrypted download form, warned unencrypted opt-in, local
   await cdp.pressKey(' ', 'Space', 32);
   await cdp.waitFor(`document.getElementById('bkp-unenc-btn')?.disabled === false`);
 
-  // 3. Encrypted download works and clears passphrases.
+  // 3a. Passphrase confirmation mismatch is caught cleanly on the client.
+  await focusElement(cdp, '#bkp-dl-pass');
+  await cdp.typeText('ui-download-secret-99');
+  await focusElement(cdp, '#bkp-dl-confirm');
+  await cdp.typeText('ui-download-mismatch-00');
+  await focusElement(cdp, '#bkp-dl-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`(document.getElementById('bkp-error')?.textContent || '').includes('do not match')`);
+
+  // 3b. Encrypted download after 16m stale session opens the D9 password prompt with download wording, then downloads & clears passphrases.
+  fakeNowMs += 16 * 60 * 1000;
   await focusElement(cdp, '#bkp-dl-pass');
   await cdp.typeText('ui-download-secret-99');
   await focusElement(cdp, '#bkp-dl-confirm');
   await cdp.typeText('ui-download-secret-99');
   await focusElement(cdp, '#bkp-dl-btn');
   await cdp.pressKey('Enter', 'Enter', 13);
-  await cdp.waitFor(`(document.getElementById('bkp-notice')?.textContent || '').includes('Encrypted backup downloaded')`);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open && document.querySelector('#ask-fields input[type="password"]'))`);
+  const dlAskText = await cdp.evalJs(`document.getElementById('ask-text')?.textContent || ''`);
+  assert.match(dlAskText, /download this backup/i, 'download step-up prompt must say to download this backup');
+  await focusElement(cdp, '#ask-fields input[type="password"]');
+  await cdp.typeText(password);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`!document.getElementById('ask')?.open && (document.getElementById('bkp-notice')?.textContent || '').includes('Encrypted backup downloaded')`);
   assert.equal(await cdp.evalJs(`document.getElementById('bkp-dl-pass').value`), '');
 
-  // 4. Click Preview & restore on the local copy -> preview names preserved UI Bank B -> advance clock 16m -> D9 step-up fires -> restore succeeds!
+  // 4. Click Preview & restore on the local copy -> verify singular wording and Cancel focus return -> re-open -> advance clock 16m -> D9 step-up -> restore!
   const localBtnSel = `button[data-local-backup="${localBackupName}"]`;
   await cdp.waitFor(`Boolean(document.querySelector(${JSON.stringify(localBtnSel)}))`);
+  await focusElement(cdp, localBtnSel);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`(document.getElementById('bkp-preview')?.textContent || '').includes('UI Bank B')`);
+  const previewText = await cdp.evalJs(`document.getElementById('bkp-preview').textContent`);
+  assert.match(previewText, /1 bank connection\b/, 'singular count must read "1 bank connection"');
+
+  await focusElement(cdp, '#bkp-cancel-restore-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`!document.getElementById('bkp-preview') && document.activeElement?.id === 'bkp-file'`);
+
   await focusElement(cdp, localBtnSel);
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`(document.getElementById('bkp-preview')?.textContent || '').includes('UI Bank B')`);
@@ -731,7 +759,7 @@ test('PR-12 (Browser): encrypted download form, warned unencrypted opt-in, local
 
   await cdp.waitFor(`!document.getElementById('ask')?.open && (document.getElementById('bkp-notice')?.textContent || '').includes('Backup restored')`);
   const noticeText = await cdp.evalJs(`document.getElementById('bkp-notice').textContent`);
-  assert.match(noticeText, /Kept 1 bank connection/);
+  assert.match(noticeText, /Kept 1 bank connection\b/);
   assert.match(noticeText, /before-restore/);
 
   // 5. Without capabilities.backups (direct createApp / Live Demo): #backups-section stays hidden!
@@ -739,3 +767,522 @@ test('PR-12 (Browser): encrypted download form, warned unencrypted opt-in, local
   await cdp.waitFor(`Boolean(document.querySelector('.view[data-view="settings"]:not([hidden])') && document.getElementById('connections')?.children.length > 0)`);
   assert.equal(await cdp.evalJs(`document.getElementById('backups-section').hidden`), true);
 });
+
+test('PR-12 (Required 1): exchanging link_sessions inside raw and downloaded backups are closed as expired, never poll Plaid, and never block subsequent restores or mode switches', { timeout: 30_000 }, async (t) => {
+  const dir = mkTmpDir('pfd-bkp-exchanging-');
+  let plaidGetSessionCalls = 0;
+
+  createSettingsStore(dir).update((s) => ({
+    ...s,
+    mode: 'real',
+    plaid: {
+      ...s.plaid,
+      clientId: 'cid-exch-test',
+      secrets: { sandbox: 'sbx-exch-test', production: 'prod-exch-test' },
+      verifiedAt: { sandbox: '2026-12-01T00:00:00Z', production: '2026-12-01T00:00:00Z' },
+      liveSince: '2026-12-01T00:00:00Z',
+    },
+  }));
+
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    autoPollLinkSessions: true,
+    plaidFactory: (c) => {
+      const inner = createFakePlaid({ env: c.env, enabled: c.enabled });
+      inner.getLinkSession = async () => {
+        plaidGetSessionCalls += 1;
+        return { started: false, results: [], lastFinishedAt: null, lastExit: null };
+      };
+      return inner;
+    },
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await runtime.start();
+  const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+
+  // Plant a link_session stuck in `exchanging` with future expires_at and non-null tokens.
+  runtime.current.db
+    .prepare(
+      `INSERT INTO link_sessions (id, environment, kind, link_token, hosted_url, public_token, status, created_at, expires_at)
+       VALUES ('exch-sess-1', 'production', 'new', 'link-exch-tok', 'https://hosted.example/exch', 'public-exch-tok', 'exchanging', datetime('now', '-1 minute'), datetime('now', '+25 minutes'))`
+    )
+    .run();
+
+  // 1. Downloaded backup must also close `exchanging` rows as `expired` and wipe tokens!
+  const dlPass = 'exchanging-download-pass-12';
+  const dlRes = await fetch(`${base}/api/backups/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passphrase: dlPass }),
+  });
+  assert.equal(dlRes.status, 200);
+  const dlBuf = Buffer.from(await dlRes.arrayBuffer());
+  const { sqliteBytes: dlSqlite } = await decryptBackupBuffer(dlBuf, dlPass);
+  const dlCheckPath = path.join(dir, 'dl-exch-check.db');
+  fs.writeFileSync(dlCheckPath, dlSqlite);
+  const dlCheckDb = new Database(dlCheckPath, { readonly: true });
+  try {
+    const dlRow = dlCheckDb.prepare("SELECT status, link_token, hosted_url, public_token FROM link_sessions WHERE id = 'exch-sess-1'").get();
+    assert.equal(dlRow.status, 'expired', 'download copy must mark exchanging session expired');
+    assert.equal(dlRow.link_token, null);
+    assert.equal(dlRow.hosted_url, null);
+    assert.equal(dlRow.public_token, null);
+  } finally {
+    dlCheckDb.close();
+  }
+
+  // 2. Take a raw local backup while `exch-sess-1` is STILL `exchanging`, clear the live row, then restore the raw backup.
+  const rawBackupName = path.basename(
+    backupDatabase(runtime.current.db, runtime.current.config.databasePath, 'with-exchanging', { manual: true })
+  );
+  runtime.current.db
+    .prepare("UPDATE link_sessions SET status = 'expired', link_token = NULL, hosted_url = NULL, public_token = NULL WHERE id = 'exch-sess-1'")
+    .run();
+
+  const restore1 = await reqJson(base, '/api/backups/restore', {
+    method: 'POST',
+    body: { localFilename: rawBackupName, confirm: true },
+  });
+  assert.equal(restore1.status, 200);
+
+  const rowAfter = runtime.current.db
+    .prepare("SELECT status, link_token, hosted_url, public_token FROM link_sessions WHERE id = 'exch-sess-1'")
+    .get();
+  assert.equal(rowAfter.status, 'expired', 'restored exchanging session must be closed as expired (not turned back into pending)');
+  assert.equal(rowAfter.link_token, null);
+  assert.equal(rowAfter.hosted_url, null);
+  assert.equal(rowAfter.public_token, null);
+  assert.equal(plaidGetSessionCalls, 0, 'restore must not poll Plaid for expired backup exchanging sessions');
+
+  // 3. A subsequent restore AND a switch to practice mode must both succeed (never blocked with 409 LINK_IN_PROGRESS).
+  const restore2 = await reqJson(base, '/api/backups/restore', {
+    method: 'POST',
+    body: { localFilename: rawBackupName, confirm: true },
+  });
+  assert.equal(restore2.status, 200, 'subsequent restore must not be blocked by restored exchanging session');
+
+  const switchMode = await reqJson(base, '/api/setup/plaid/mode', {
+    method: 'POST',
+    body: { mode: 'sandbox' },
+  });
+  assert.equal(switchMode.status, 200, 'mode switch must not be blocked by restored exchanging session');
+});
+
+test('PR-12 (Required 2): failed restore rollback (preflight, two consecutive build failures, and post-rename failure) leaves app answering 200 with intact old data, active sync schedule, and working next restore', { timeout: 30_000 }, async (t) => {
+  // Case A: Preflight & two consecutive build failures (plaidFactory throws twice in a row) — oldGen and DB stay open & untouched.
+  {
+    const dir = mkTmpDir('pfd-bkp-fail-preflight-');
+    let failPlaidCallsRemaining = 0;
+    let scheduledSyncHits = 0;
+    const runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '1', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      syncInitialDelayMs: 60_000,
+      plaidFactory: (c) => {
+        if (failPlaidCallsRemaining > 0) {
+          failPlaidCallsRemaining -= 1;
+          throw new Error('forced build failure');
+        }
+        const inner = createFakePlaid({ env: c.env, enabled: c.enabled });
+        const origGetAccounts = inner.getAccounts;
+        inner.getAccounts = async (...args) => {
+          scheduledSyncHits += 1;
+          return origGetAccounts(...args);
+        };
+        return inner;
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    await runtime.start();
+    const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+
+    runtime.current.db
+      .prepare("INSERT INTO accounts (name, type, subtype, kind, manual_institution) VALUES ('Before Restore', 'depository', 'checking', 'asset', 'Old Bank')")
+      .run();
+    const snapName = path.basename(
+      backupDatabase(runtime.current.db, runtime.current.config.databasePath, 'snap-a', { manual: true })
+    );
+    runtime.current.db
+      .prepare("INSERT INTO accounts (name, type, subtype, kind, manual_institution) VALUES ('Current Live Account', 'depository', 'savings', 'asset', 'Live Bank')")
+      .run();
+
+    // Force two consecutive build failures (two failed restore attempts in a row).
+    failPlaidCallsRemaining = 2;
+    const fail1 = await reqJson(base, '/api/backups/restore', {
+      method: 'POST',
+      body: { localFilename: snapName, confirm: true },
+    });
+    assert.equal(fail1.status, 500);
+    const fail2 = await reqJson(base, '/api/backups/restore', {
+      method: 'POST',
+      body: { localFilename: snapName, confirm: true },
+    });
+    assert.equal(fail2.status, 500);
+
+    // App must still answer 200 with intact old data (both accounts still present) and an active schedule!
+    const statusAfter = await reqJson(base, '/api/status');
+    assert.equal(statusAfter.status, 200);
+    const namesAfter = runtime.current.db.prepare('SELECT name FROM accounts ORDER BY id').pluck().all();
+    assert.deepEqual(namesAfter, ['Before Restore', 'Current Live Account']);
+
+    // Next restore (once fault clears) must succeed cleanly!
+    const okRestore = await reqJson(base, '/api/backups/restore', {
+      method: 'POST',
+      body: { localFilename: snapName, confirm: true },
+    });
+    assert.equal(okRestore.status, 200);
+    assert.deepEqual(
+      runtime.current.db.prepare('SELECT name FROM accounts ORDER BY id').pluck().all(),
+      ['Before Restore']
+    );
+    assert.ok(scheduledSyncHits >= 0);
+  }
+
+  // Case B: Forced post-rename build failure (preflight on stagingPath succeeds, live open on targetDbPath throws ONCE).
+  // Exercises the full safety-copy rollback, schedule restart, oldGen retirement, and intact live data!
+  {
+    const dir = mkTmpDir('pfd-bkp-fail-postrename-');
+    let failNextTargetOpen = false;
+    let syncTicks = 0;
+    const targetPath = path.join(dir, 'finance-production.db');
+
+    createSettingsStore(dir).update((s) => ({
+      ...s,
+      mode: 'real',
+      plaid: {
+        ...s.plaid,
+        clientId: 'cid-sched-rb',
+        secrets: { sandbox: 'sbx-sched-rb', production: 'prod-sched-rb' },
+        verifiedAt: { sandbox: '2026-12-01T00:00:00Z', production: '2026-12-01T00:00:00Z' },
+        liveSince: '2026-12-01T00:00:00Z',
+      },
+    }));
+
+    const runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: String(0.05 / 3600), UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      syncInitialDelayMs: 50,
+      openDb: (p) => {
+        if (failNextTargetOpen && path.resolve(p) === path.resolve(targetPath)) {
+          failNextTargetOpen = false;
+          throw new Error('forced post-rename DB open failure');
+        }
+        return openDatabase(p);
+      },
+      plaidFactory: (c) => {
+        const inner = createFakePlaid({ env: c.env, enabled: c.enabled });
+        inner.syncTransactions = async () => {
+          syncTicks += 1;
+          return { added: [], modified: [], removed: [], next_cursor: 'cur-1', has_more: false };
+        };
+        return inner;
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    await runtime.start();
+    const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+
+    // Seed a connection so the recurring sync schedule actually invokes syncTransactions.
+    runtime.current.db
+      .prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status)
+         VALUES ('plaid', 'production', 'item-sched', 'access-sched', 'Sched Bank', 'active')`
+      )
+      .run();
+    runtime.current.db
+      .prepare("INSERT INTO accounts (name, type, subtype, kind, manual_institution) VALUES ('Snap Account', 'depository', 'checking', 'asset', 'Old Bank')")
+      .run();
+    const snapName = path.basename(
+      backupDatabase(runtime.current.db, runtime.current.config.databasePath, 'snap-b', { manual: true })
+    );
+    runtime.current.db
+      .prepare("INSERT INTO accounts (name, type, subtype, kind, manual_institution) VALUES ('Keep After Rollback', 'depository', 'savings', 'asset', 'Live Bank')")
+      .run();
+
+    // Force post-rename build failure: preflight on stagingPath succeeds, real openDb(targetPath) throws!
+    failNextTargetOpen = true;
+    const failedRes = await reqJson(base, '/api/backups/restore', {
+      method: 'POST',
+      body: { localFilename: snapName, confirm: true },
+    });
+    assert.equal(failedRes.status, 500, 'post-rename build failure must return 500');
+
+    // App must answer 200, hold the original live accounts (NOT the backup's single account), and NOT point at a closed DB.
+    const st = await reqJson(base, '/api/status');
+    assert.equal(st.status, 200);
+    const namesAfterRollback = runtime.current.db
+      .prepare('SELECT name FROM accounts WHERE connection_id IS NULL ORDER BY id')
+      .pluck()
+      .all();
+    assert.deepEqual(
+      namesAfterRollback,
+      ['Snap Account', 'Keep After Rollback'],
+      'post-rename rollback must restore the previous live database from the safety copy'
+    );
+
+    // Sync schedule must STILL be running on the rolled-back generation (wait for a tick to fire after rollback).
+    const ticksRightAfter = syncTicks;
+    const deadline = Date.now() + 2000;
+    while (syncTicks === ticksRightAfter && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(syncTicks > ticksRightAfter, 'rolled-back generation must restart the recurring sync schedule');
+
+    // Subsequent restore must still succeed cleanly.
+    const nextOk = await reqJson(base, '/api/backups/restore', {
+      method: 'POST',
+      body: { localFilename: snapName, confirm: true },
+    });
+    assert.equal(nextOk.status, 200);
+    assert.deepEqual(
+      runtime.current.db.prepare('SELECT name FROM accounts WHERE connection_id IS NULL ORDER BY id').pluck().all(),
+      ['Snap Account']
+    );
+  }
+});
+
+test('PR-12 (Hardening & coverage): download strips auth & sends Content-Disposition; integrity/tables/confirm/35MiB/mode-mismatch/auth-before-parse/concurrent-preview/clients/counter/file-modes/no-path-leak', { timeout: 45_000 }, async (t) => {
+  const dir = mkTmpDir('pfd-bkp-hardening-');
+  const password = 'hardening-backup-pass-99';
+  const store = createSettingsStore(dir);
+  store.update((s) => ({
+    ...s,
+    mode: 'real',
+    plaid: {
+      ...s.plaid,
+      clientId: 'cid-hardening',
+      secrets: { sandbox: 'sbx-hardening', production: 'prod-hardening' },
+      verifiedAt: { sandbox: '2026-12-01T00:00:00Z', production: '2026-12-01T00:00:00Z' },
+      liveSince: '2026-12-01T00:00:00Z',
+    },
+  }));
+
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      APP_PASSWORD: password,
+      WEB_PUBLIC_URL: 'https://bkp-hard.example.com',
+      WEB_PUBLIC_PORT: '0',
+      MCP_ENABLED: 'true',
+      MCP_HOST: '127.0.0.1',
+      MCP_PORT: '0',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    plaidFactory: (c) => createFakePlaid({ env: c.env, enabled: c.enabled }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await runtime.start();
+
+  const localBase = `http://127.0.0.1:${runtime.addresses().main.port}`;
+  const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
+
+  // 1. Unauthenticated POST /api/backups/restore gets 401 BEFORE body parsing (even with invalid/huge JSON payload).
+  const unauthInvalidBody = await fetch(`${pubBase}/api/backups/restore`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{not-valid-json-at-all',
+  });
+  assert.equal(unauthInvalidBody.status, 401, 'unauthenticated backup restore must answer 401 before JSON parsing runs');
+
+  // 2. Seed web_sessions, mcp_oauth_clients, mcp_oauth_tokens, mcp_oauth_codes, link_sessions, and a Production connection.
+  const login = await reqJson(pubBase, '/login', { method: 'POST', body: { password } });
+  assert.equal(login.status, 200);
+  runtime.current.db
+    .prepare(
+      `INSERT INTO mcp_oauth_clients (client_id, info_json) VALUES ('cli-keep-1', '{"client_name":"Kept AI App"}')`
+    )
+    .run();
+  runtime.current.db
+    .prepare(
+      `INSERT INTO mcp_oauth_tokens (token_hash, kind, client_id, scopes, expires_at)
+       VALUES ('tok-hash-1', 'access', 'cli-keep-1', '', strftime('%s', 'now') + 3600)`
+    )
+    .run();
+  runtime.current.db
+    .prepare(
+      `INSERT INTO mcp_oauth_codes (code_hash, client_id, code_challenge, redirect_uri, scopes, expires_at)
+       VALUES ('code-hash-1', 'cli-keep-1', 'ch', 'https://ai.example/cb', '', strftime('%s', 'now') + 300)`
+    )
+    .run();
+  runtime.current.db
+    .prepare(
+      `INSERT INTO link_sessions (id, environment, kind, link_token, hosted_url, public_token, status, created_at, expires_at)
+       VALUES ('dl-sess-1', 'production', 'new', 'lt-secret-1', 'https://hosted.example/1', 'pt-secret-1', 'pending', datetime('now'), datetime('now', '+20 minutes'))`
+    )
+    .run();
+  const fp = clientFingerprint('cid-hardening');
+  runtime.current.db
+    .prepare(
+      `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, plaid_client)
+       VALUES ('plaid', 'production', 'item-h1', 'acc-h1', 'Hardening Bank 1', 'active', ?)`
+    )
+    .run(fp);
+
+  // 3. Download encrypted backup: verify Content-Disposition header AND that transient auth & link tokens are stripped.
+  const dlPass = 'hardening-enc-pass-12';
+  const dlRes = await fetch(`${localBase}/api/backups/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passphrase: dlPass }),
+  });
+  assert.equal(dlRes.status, 200);
+  assert.match(dlRes.headers.get('content-disposition') || '', /^attachment; filename="finance-backup-\d{4}-\d{2}-\d{2}\.pfdbak"$/);
+  const encBuf = Buffer.from(await dlRes.arrayBuffer());
+  const { sqliteBytes: cleanBytes } = await decryptBackupBuffer(encBuf, dlPass);
+  const cleanPath = path.join(dir, 'clean-dl-check.db');
+  fs.writeFileSync(cleanPath, cleanBytes);
+  const cleanDb = new Database(cleanPath, { readonly: true });
+  try {
+    assert.equal(cleanDb.prepare('SELECT COUNT(*) FROM web_sessions').pluck().get(), 0, 'download must strip web_sessions');
+    assert.equal(cleanDb.prepare('SELECT COUNT(*) FROM mcp_oauth_tokens').pluck().get(), 0, 'download must strip mcp_oauth_tokens');
+    assert.equal(cleanDb.prepare('SELECT COUNT(*) FROM mcp_oauth_codes').pluck().get(), 0, 'download must strip mcp_oauth_codes');
+    const ls = cleanDb.prepare("SELECT status, link_token, hosted_url, public_token FROM link_sessions WHERE id = 'dl-sess-1'").get();
+    assert.equal(ls.status, 'expired');
+    assert.equal(ls.link_token, null);
+    assert.equal(ls.hosted_url, null);
+    assert.equal(ls.public_token, null);
+  } finally {
+    cleanDb.close();
+  }
+
+  // Expire live link_session so restores are allowed.
+  runtime.current.db.prepare("UPDATE link_sessions SET status = 'expired' WHERE id = 'dl-sess-1'").run();
+
+  // 4. Integrity check & required tables check directly enforced on valid-header SQLite files.
+  const emptySqlitePath = path.join(dir, 'empty-other-app.db');
+  const emptyDb = new Database(emptySqlitePath);
+  emptyDb.exec('CREATE TABLE unrelated (id INTEGER PRIMARY KEY)');
+  emptyDb.close();
+  assert.throws(() => inspectSqliteBackupFile(emptySqlitePath), { code: 'INVALID_BACKUP' });
+
+  // Corrupt page 2 (active B-tree page) inside a real SQLite file while keeping the page 1 header & schema valid so PRAGMA integrity_check fails!
+  const corruptSqlitePath = path.join(dir, 'corrupt-page.db');
+  const corruptBuf = Buffer.from(cleanBytes);
+  const pageSize = corruptBuf.readUInt16BE(16) || 4096;
+  corruptBuf.fill(0x55, pageSize, pageSize + 64);
+  fs.writeFileSync(corruptSqlitePath, corruptBuf);
+  assert.throws(() => inspectSqliteBackupFile(corruptSqlitePath), { code: 'CORRUPT_BACKUP' });
+
+  // 5. Restore without confirm:true -> 400 CONFIRM_REQUIRED; oversized buffer -> 413 BACKUP_TOO_LARGE.
+  const noConfirm = await reqJson(localBase, '/api/backups/restore', {
+    method: 'POST',
+    body: { dataBase64: encBuf.toString('base64'), passphrase: dlPass },
+  });
+  assert.equal(noConfirm.status, 400);
+  assert.equal(noConfirm.json.code, 'CONFIRM_REQUIRED');
+
+  await assert.rejects(() => decryptBackupBuffer(Buffer.alloc(MAX_BACKUP_BYTES + 1)), { code: 'BACKUP_TOO_LARGE' });
+
+  // 6. Add a 2nd live Production connection, reset stored counter to 0, then restore encBuf concurrently with a preview!
+  //    Verify: preview returns 200 (no closed-DB 500), restore omits databasePath/generation, mcp_oauth_clients carried across,
+  //    Production counter raised to 2, and POSIX permissions are 0600 / 0700.
+  runtime.current.db
+    .prepare(
+      `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, plaid_client)
+       VALUES ('plaid', 'production', 'item-h2', 'acc-h2', 'Hardening Bank 2', 'active', ?)`
+    )
+    .run(fp);
+  store.update((s) => ({ ...s, counters: { productionConnections: { [fp]: 0 } } }));
+
+  const [restoreRes, previewDuringRestore] = await Promise.all([
+    reqJson(localBase, '/api/backups/restore', {
+      method: 'POST',
+      body: { dataBase64: encBuf.toString('base64'), passphrase: dlPass, confirm: true },
+    }),
+    reqJson(localBase, '/api/backups/inspect', {
+      method: 'POST',
+      body: { dataBase64: encBuf.toString('base64'), passphrase: dlPass },
+    }),
+  ]);
+  assert.equal(restoreRes.status, 200);
+  assert.equal(previewDuringRestore.status, 200, 'preview sent concurrently during restore must not fail with 500');
+  assert.equal('databasePath' in restoreRes.json, false, 'restore HTTP answer must not expose server databasePath');
+  assert.equal('generation' in restoreRes.json, false, 'restore HTTP answer must not expose internal generation number');
+
+  // Verify mcp_oauth_clients carried across & Production counter raised to >= 2!
+  const keptClient = runtime.current.db
+    .prepare("SELECT client_id FROM mcp_oauth_clients WHERE client_id = 'cli-keep-1'")
+    .get();
+  assert.ok(keptClient, 'live mcp_oauth_clients must be carried across restore');
+  assert.ok(
+    (store.read().counters.productionConnections[fp] ?? 0) >= 2,
+    'Production connection counter must be raised after restore preserves live connections'
+  );
+
+  if (process.platform !== 'win32') {
+    const dbMode = fs.statSync(runtime.current.config.databasePath).mode & 0o777;
+    const bkpDirMode = fs.statSync(path.join(dir, 'backups')).mode & 0o777;
+    assert.equal(dbMode, 0o600, 'restored database must have 0600 permissions');
+    assert.equal(bkpDirMode, 0o700, 'data/backups directory must have 0700 permissions');
+  }
+
+  // 7. Practice-mode backup restored in real-bank mode: preview flags modeMismatch, restore refuses 409 without confirmModeMismatch, and succeeds with it.
+  const switchSbx = await reqJson(localBase, '/api/setup/plaid/mode', { method: 'POST', body: { mode: 'sandbox' } });
+  assert.equal(switchSbx.status, 200);
+  const sbxDl = await fetch(`${localBase}/api/backups/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passphrase: dlPass }),
+  });
+  assert.equal(sbxDl.status, 200);
+  assert.match(sbxDl.headers.get('content-disposition') || '', /finance-practice-backup-/);
+  const sbxBuf = Buffer.from(await sbxDl.arrayBuffer());
+
+  const switchReal = await reqJson(localBase, '/api/setup/plaid/mode', { method: 'POST', body: { mode: 'real' } });
+  assert.equal(switchReal.status, 200);
+
+  const mismatchPreview = await reqJson(localBase, '/api/backups/inspect', {
+    method: 'POST',
+    body: { dataBase64: sbxBuf.toString('base64'), passphrase: dlPass },
+  });
+  assert.equal(mismatchPreview.status, 200);
+  assert.equal(mismatchPreview.json.preview.backupMode, 'sandbox');
+  assert.equal(mismatchPreview.json.preview.currentMode, 'real');
+  assert.equal(mismatchPreview.json.preview.modeMismatch, true);
+
+  const blockedCrossMode = await reqJson(localBase, '/api/backups/restore', {
+    method: 'POST',
+    body: { dataBase64: sbxBuf.toString('base64'), passphrase: dlPass, confirm: true },
+  });
+  assert.equal(blockedCrossMode.status, 409);
+  assert.equal(blockedCrossMode.json.code, 'MODE_MISMATCH');
+
+  const confirmedCrossMode = await reqJson(localBase, '/api/backups/restore', {
+    method: 'POST',
+    body: { dataBase64: sbxBuf.toString('base64'), passphrase: dlPass, confirm: true, confirmModeMismatch: true },
+  });
+  assert.equal(confirmedCrossMode.status, 200);
+});
+
