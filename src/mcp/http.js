@@ -81,9 +81,6 @@ export function createMcpRouter({
     publicHostnames,
   });
 
-  let cachedHref = null;
-  let cachedRouter = null;
-
   function buildInnerRouter(baseUrl) {
     const mcpUrl = new URL('/mcp', baseUrl);
     const router = express.Router();
@@ -127,34 +124,36 @@ export function createMcpRouter({
     return router;
   }
 
-  function getRouter() {
+  // Build eagerly at init time (and only rebuild via explicit refresh() after
+  // listening on an ephemeral port) so express-rate-limit instances are never
+  // created inside a request handler.
+  const initialBaseUrl = resolveBaseUrl();
+  let cachedHref = initialBaseUrl.href;
+  let cachedRouter = buildInnerRouter(initialBaseUrl);
+
+  function refresh() {
     const baseUrl = resolveBaseUrl();
-    if (!cachedRouter || cachedHref !== baseUrl.href) {
+    if (cachedHref !== baseUrl.href) {
       cachedHref = baseUrl.href;
       cachedRouter = buildInnerRouter(baseUrl);
     }
     return cachedRouter;
   }
 
-  // Initialize eagerly when the base URL is already known so express-rate-limit
-  // instances are created at app setup rather than inside a request handler.
-  if (staticBaseUrl) getRouter();
-
-  const initialBaseUrl = staticBaseUrl || new URL(`http://localhost:${port || 3100}`);
   const mcpUrl = new URL('/mcp', initialBaseUrl);
 
   // Single root-level dispatch middleware so Express 5 route enumerators (canary
   // tests) don't trip on mcpAuthRouter's internal path-mounted sub-routers.
   const middleware = (req, res, next) => {
     if (!isMcpPath(req.path)) return next();
-    return getRouter()(req, res, next);
+    return cachedRouter(req, res, next);
   };
 
   return {
     provider,
     mcpUrl,
     getMcpUrl: () => new URL('/mcp', resolveBaseUrl()),
-    refresh: () => getRouter(),
+    refresh,
     middleware,
   };
 }

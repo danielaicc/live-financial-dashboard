@@ -57,7 +57,7 @@ test('Issue #76 browser UI: toggle, tabs/copy cards, one-time token cleared on r
     await runtime.stop();
     demoServer?.close();
     demoDb.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   demoServer = await new Promise((resolve) => {
