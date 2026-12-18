@@ -1216,9 +1216,22 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
             body: { currentPassword: CANARIES.appPassword, newPassword: 'canary-new-password-1234' },
             failBody: { newPassword: 'short' },
           },
+          'GET /api/backups': {},
+          'POST /api/backups/download': {
+            body: { passphrase: 'canary-backup-passphrase-12' },
+            failBody: { passphrase: 'short' },
+          },
+          'POST /api/backups/inspect': {
+            body: { localFilename: 'canary-missing.db' },
+            failBody: {},
+          },
+          'POST /api/backups/restore': {
+            body: { localFilename: 'canary-missing.db', confirm: true },
+            failBody: { localFilename: 'canary-missing.db', confirm: false },
+          },
         },
       });
-      assert.equal(routeCount, 54, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 58, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

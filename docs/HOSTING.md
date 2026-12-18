@@ -197,8 +197,30 @@ for details and optional advanced settings.
 
 ## Backups
 
-Everything is in the database file. It holds bank access tokens, so store
-backups somewhere private.
+**Recommended:** open **Banks & sync → Backups & restore** and click
+**Download encrypted backup**. Choose a passphrase (at least 12 characters) and
+save it in your password manager.
+
+- The downloaded file is encrypted with `scrypt` and `AES-256-GCM`, so it is
+  much safer to keep in a synced downloads folder or cloud drive than a raw
+  copy. It still holds your bank access tokens, so it is only as safe as your
+  passphrase — use a strong, unique passphrase stored in your password manager.
+- It contains your accounts, transactions, manual entries, and bank
+  connections — **never** your Plaid keys or sign-in password.
+- To restore, open **Banks & sync → Backups & restore**, choose the backup file
+  (or any automatic local copy in `data/backups/`), preview its contents, and
+  confirm. The dashboard automatically saves a backup of your current database
+  first, keeps any bank linked after the backup was taken (and re-syncs it),
+  and keeps your current sign-in session.
+
+> **Important warning about raw folder copies and disk snapshots:** a raw copy
+> of the `data/` folder (or a host's disk snapshot) holds **both** your bank
+> access tokens (`finance-production.db`) **and** your Plaid keys
+> (`settings.json`) together. Anyone who reads that copy has both. Prefer the
+> encrypted in-app download above for off-machine backups, and store any raw
+> folder copy or disk snapshot somewhere strictly private.
+
+If you ever need to copy the raw folder directly while the app is stopped:
 
 - **Node.js:** stop the app and copy the `data/` folder.
 - **Docker:**
@@ -209,7 +231,7 @@ backups somewhere private.
   docker compose start
   ```
 
-To restore, put the files back the same way before starting.
+To restore a raw copy, put the files back the same way before starting.
 
 ## Changing or resetting the password
 
