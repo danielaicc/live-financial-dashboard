@@ -124,8 +124,11 @@ Anything that runs a Dockerfile with a saved disk works. Give it:
   — just note that a host's disk snapshot holds your bank access tokens and
   your Plaid keys together on the same volume, so treat snapshots as private
   and keep encrypted in-app downloads for off-host copies.
-- **AI apps (MCP):** the AI link uses a second port, which one-address hosts
-  like these do not open. Use a server from [HOSTING.md](HOSTING.md) for it.
+- **AI apps (MCP):** works right on your main cloud address at
+  `https://<your-app-address>/mcp` — no second port needed. Open **Banks & sync
+  → AI Agent (MCP)** to turn it on, copy your Connector URL and setup guide for
+  Claude, ChatGPT, or Claude Code, and manage or disconnect connected apps. See
+  [MCP.md](MCP.md).
 - **Plaid on a phone:** no redirect address is needed by default. On a phone,
   tablet or home-screen app, Plaid automatically opens in a new tab (Hosted
   Link) so banks that sign in on their own site work out of the box. A redirect

@@ -117,6 +117,18 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         hash: CANARIES.passwordHash,
         changedAt: 1796400000,
       };
+      s.mcp = {
+        enabled: false,
+        publicUrl: null,
+        tokens: [
+          {
+            id: 'tok_canary_seed',
+            name: 'Canary Seeded Token',
+            hash: 'CANARY_MCP_TOKEN_HASH_77441122',
+            createdAt: '2026-12-04T18:00:00Z',
+          },
+        ],
+      };
     });
 
     let failExchange500 = false;
@@ -135,6 +147,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         HOST: '127.0.0.1',
         REQUIRE_LOGIN: 'true',
         APP_PASSWORD: CANARIES.appPassword,
+        MCP_STANDALONE: 'false',
         SYNC_INTERVAL_HOURS: '0',
         UPDATE_CHECK: 'false',
       },
@@ -204,6 +217,16 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
            (id, environment, kind, connection_id, add_products, link_token, hosted_url, public_token, status, created_at, expires_at)
          VALUES (?, 'production', 'update', ?, '', ?, ?, ?, 'pending', '2026-12-04T12:00:00Z', '2099-01-01T00:00:00Z')`
       ).run(seededLinkSessionId, connId, CANARIES.linkToken, CANARIES.hostedLinkUrl, CANARIES.publicToken);
+      db.exec(
+        `CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+          client_id TEXT PRIMARY KEY,
+          info_json TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
+      );
+      db.prepare(
+        `INSERT INTO mcp_oauth_clients (client_id, info_json) VALUES (?, ?)`
+      ).run('client-canary-mcp-1', JSON.stringify({ client_id: 'client-canary-mcp-1', client_name: 'Canary Claude' }));
       const seededBackupFilename = path.basename(
         backupDatabase(db, runtime.current.config.databasePath, 'canary', { manual: true })
       );
@@ -229,6 +252,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         CANARIES.linkToken,
         CANARIES.hostedLinkUrl,
         CANARIES.itemId,
+        'CANARY_MCP_TOKEN_HASH_77441122',
       ];
 
       // Every single registered route is given valid inputs and its exact expected 2xx status.
@@ -445,10 +469,38 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             body: { localFilename: seededBackupFilename, confirm: true },
             failBody: { localFilename: seededBackupFilename, confirm: false },
           },
+          // Issue #26 / #76 AI Agent (MCP) setup routes (6)
+          'GET /api/mcp/status': { expectedStatus: 200 },
+          'POST /api/mcp/settings': {
+            expectedStatus: 200,
+            body: { enabled: true, publicUrl: 'https://mcp-canary.example.com' },
+            failBody: { publicUrl: 'http://insecure.example.com' },
+          },
+          'POST /api/mcp/tokens': {
+            expectedStatus: 201,
+            body: { name: 'Canary Swept Token' },
+            failBody: { name: '' },
+          },
+          'POST /api/mcp/tokens/:id/revoke': {
+            expectedStatus: 200,
+            params: { id: 'tok_canary_seed' },
+            body: {},
+            failParams: { id: 'tok_missing_canary' },
+          },
+          'POST /api/mcp/clients/:clientId/revoke': {
+            expectedStatus: 200,
+            params: { clientId: 'client-canary-mcp-1' },
+            body: {},
+            failParams: { clientId: 'client-missing-canary' },
+          },
+          'POST /api/mcp/clients/revoke-all': {
+            expectedStatus: 200,
+            body: { includeTokens: true },
+          },
         },
       });
 
-      assert.equal(routeCount, 58, `expected all 58 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 64, `expected all 64 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

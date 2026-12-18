@@ -488,6 +488,7 @@ async function route() {
     $('env-note').hidden = name !== 'settings';
     if (name !== 'overview') setEditing(false);
     if (name !== 'reports') clearTimeout(reportTypeTimer);
+    if (name !== 'settings' && mcpUi.newToken) mcpUi.newToken = null;
   };
   if (switching && document.startViewTransition && !reduceMotion() && currentView) {
     const vt = document.startViewTransition(show);
@@ -2596,6 +2597,22 @@ async function renderSettings() {
     if (pwStatus) renderPasswordSection(pwStatus);
   }
 
+  const mcpSection = $('mcp-section');
+  if (mcpSection) {
+    let mcpStatus = null;
+    if (status.capabilities?.mcpSetup) {
+      try {
+        cache.delete('/api/mcp/status');
+        mcpStatus = await api('/api/mcp/status');
+      } catch {
+        mcpStatus = null;
+      }
+    }
+    mcpSetupStatus = mcpStatus;
+    mcpSection.hidden = !mcpStatus;
+    if (mcpStatus) renderMcpSection(mcpStatus);
+  }
+
   const bkpSection = $('backups-section');
   if (bkpSection) {
     let bkpList = null;
@@ -2861,6 +2878,715 @@ async function submitPasswordForm(pwStatus) {
     }
     passwordUi.focusTargetId = 'pw-error';
     await renderSettings();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// AI Agent (MCP) setup & connected apps (Issue #26, Issue #76)
+
+let mcpSetupStatus = null;
+const mcpUi = {
+  tab: 'claude', // 'claude' | 'chatgpt' | 'cli' | 'stdio' | 'token'
+  busy: false,
+  error: null,
+  notice: null,
+  newToken: null, // { id, name, token, createdAt } — shown once, never persisted
+  tokenNameDraft: '',
+  publicUrlDraft: null,
+  focusTargetId: null,
+};
+
+function formatMcpDate(value) {
+  if (!value) return 'Unknown date';
+  const iso = typeof value === 'string' && !value.includes('T') ? `${value.replace(' ', 'T')}Z` : value;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function makeMcpCopyButton(label, getText, id) {
+  return h('button', {
+    id: id || null,
+    type: 'button',
+    class: 'small',
+    onclick: async () => {
+      const ok = await copyText(getText());
+      showMessage(ok ? 'Copied to clipboard.' : 'Could not copy. Select the text and copy it manually.', !ok);
+    },
+  }, icon('copy'), h('span', { text: label }));
+}
+
+function renderMcpSection(mcpStatus) {
+  const host = $('mcp-panel');
+  if (!host) return;
+  const wrap = h('div', { class: 'mcp-panel' });
+
+  // Header + status badge + Enable/Disable toggle
+  const head = h('div', { class: 'mcp-head' });
+  const titleWrap = h('div', { class: 'mcp-head-title' }, h('h2', { text: 'AI Agent (MCP)' }));
+  titleWrap.append(
+    h('span', {
+      id: 'mcp-state-badge',
+      class: `mcp-state-badge${mcpStatus.enabled ? ' on' : ''}`,
+      text: mcpStatus.enabled ? 'On' : 'Off',
+    })
+  );
+  if (mcpStatus.enabledManagedBy === 'environment') {
+    titleWrap.append(
+      h('span', {
+        id: 'mcp-env-locked',
+        class: 'mcp-state-badge locked',
+        text: 'Managed by .env',
+      })
+    );
+  }
+  head.append(titleWrap);
+
+  const toggleBtn = h('button', {
+    id: 'mcp-toggle',
+    type: 'button',
+    class: mcpStatus.enabled ? 'ghost' : 'primary',
+    disabled: mcpUi.busy || mcpStatus.enabledManagedBy === 'environment' ? '' : null,
+    'aria-pressed': mcpStatus.enabled ? 'true' : 'false',
+    text: mcpUi.busy ? 'Saving…' : mcpStatus.enabled ? 'Turn off' : 'Turn on AI access',
+    onclick: () => toggleMcpEnabled(mcpStatus),
+  });
+  head.append(toggleBtn);
+  wrap.append(head);
+
+  wrap.append(
+    h('p', {
+      class: 'muted lead',
+      style: 'margin:0',
+      text: 'Read-only access. Whatever an AI agent reads is sent to that AI provider. AI agents cannot move money, change your data, or see your Plaid keys, bank tokens, or password.',
+    })
+  );
+
+  if (mcpUi.error) {
+    wrap.append(h('p', { id: 'mcp-error', class: 'note error', role: 'alert', tabindex: '-1', text: mcpUi.error }));
+  }
+  if (mcpUi.notice) {
+    wrap.append(h('p', { id: 'mcp-notice', class: 'note', role: 'status', tabindex: '-1', text: mcpUi.notice }));
+  }
+
+  if (mcpStatus.lockedReason) {
+    wrap.append(h('p', { class: 'note mcp-note-warn', text: mcpStatus.lockedReason }));
+  }
+
+  if (!mcpStatus.hasPassword) {
+    wrap.append(
+      h(
+        'p',
+        { id: 'mcp-password-required', class: 'note mcp-note-warn' },
+        h('strong', { text: 'Password required first. ' }),
+        'Set a dashboard password above (or APP_PASSWORD in your environment) before turning on remote AI agent access. Local desktop stdio setup below works without a password.'
+      )
+    );
+  }
+
+  // Connector URL & optional public HTTPS URL config
+  const urlBlock = h('div', { class: 'mcp-block' });
+  urlBlock.append(h('h3', { text: 'Connector URL' }));
+  const urlRow = h(
+    'div',
+    { class: 'mcp-url-row' },
+    h('code', { id: 'mcp-connector-url', class: 'mcp-url-code', text: mcpStatus.connectorUrl }),
+    makeMcpCopyButton('Copy URL', () => mcpStatus.connectorUrl, 'mcp-copy-url')
+  );
+  urlBlock.append(urlRow);
+  urlBlock.append(
+    h('p', {
+      class: 'muted',
+      style: 'font-size:13px',
+      text: mcpStatus.isPublicUrl
+        ? 'Cloud AI apps (Claude, ChatGPT, Claude Code) connect directly to this HTTPS address and ask for your dashboard password once.'
+        : 'No public HTTPS address is set yet, so this URL only works on this computer. Use the Local desktop tab below, or add your HTTPS tunnel/proxy address below to connect from your phone or cloud AI apps.',
+    })
+  );
+  if (mcpStatus.standalonePort) {
+    urlBlock.append(
+      h('p', {
+        class: 'muted',
+        style: 'font-size:12.5px',
+        text: `Standalone port ${mcpStatus.standalonePort} is also active for older setups; new connections can use the main /mcp address above.`,
+      })
+    );
+  }
+
+  if (mcpStatus.publicUrlManagedBy !== 'environment') {
+    const draftVal = mcpUi.publicUrlDraft !== null ? mcpUi.publicUrlDraft : (mcpStatus.publicUrl || '');
+    const publicInput = h('input', {
+      id: 'mcp-public-url-input',
+      type: 'text',
+      value: draftVal,
+      placeholder: 'https://finance.example.com (optional)',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      oninput: (e) => {
+        mcpUi.publicUrlDraft = e.target.value;
+      },
+    });
+    const publicForm = h(
+      'form',
+      {
+        class: 'mcp-public-form',
+        onsubmit: (e) => {
+          e.preventDefault();
+          saveMcpPublicUrl(mcpStatus, publicInput.value);
+        },
+      },
+      h('label', {}, h('span', { text: 'Public HTTPS address override (optional)' }), publicInput),
+      h('button', {
+        id: 'mcp-save-url',
+        type: 'submit',
+        class: 'small',
+        disabled: mcpUi.busy ? '' : null,
+        text: 'Save address',
+      })
+    );
+    urlBlock.append(publicForm);
+  }
+  wrap.append(urlBlock);
+
+  // Tabbed setup guides
+  const guidesBlock = h('div', { class: 'mcp-block' });
+  guidesBlock.append(h('h3', { text: 'Connect an AI agent' }));
+
+  const tabDefs = [
+    { id: 'claude', label: 'Claude' },
+    { id: 'chatgpt', label: 'ChatGPT' },
+    { id: 'cli', label: 'Claude Code / CLI' },
+    { id: 'stdio', label: 'Local desktop (stdio)' },
+    { id: 'token', label: 'Static Bearer token' },
+  ];
+
+  const tablist = h('div', { class: 'mcp-tabs', role: 'tablist', 'aria-label': 'AI agent setup guides' });
+  for (const t of tabDefs) {
+    const selected = mcpUi.tab === t.id;
+    tablist.append(
+      h('button', {
+        id: `mcp-tab-${t.id}`,
+        type: 'button',
+        role: 'tab',
+        class: 'mcp-tab',
+        'aria-selected': selected ? 'true' : 'false',
+        'aria-controls': `mcp-tabpanel-${t.id}`,
+        tabindex: selected ? '0' : '-1',
+        text: t.label,
+        onclick: () => {
+          mcpUi.tab = t.id;
+          renderMcpSection(mcpStatus);
+        },
+        onkeydown: (e) => {
+          const idx = tabDefs.findIndex((x) => x.id === t.id);
+          let nextIdx = idx;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabDefs.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabDefs.length) % tabDefs.length;
+          else return;
+          e.preventDefault();
+          mcpUi.tab = tabDefs[nextIdx].id;
+          mcpUi.focusTargetId = `mcp-tab-${mcpUi.tab}`;
+          renderMcpSection(mcpStatus);
+        },
+      })
+    );
+  }
+  guidesBlock.append(tablist);
+
+  const panel = h('div', {
+    id: `mcp-tabpanel-${mcpUi.tab}`,
+    class: 'mcp-tabpanel',
+    role: 'tabpanel',
+    'aria-labelledby': `mcp-tab-${mcpUi.tab}`,
+  });
+
+  if (mcpUi.tab === 'claude') {
+    panel.append(
+      h('p', { class: 'muted', style: 'font-size:13.5px', text: 'Works in Claude web, desktop, and mobile.' }),
+      h(
+        'ol',
+        {},
+        h('li', {}, 'Open ', h('strong', { text: 'Settings → Connectors' }), ' and add a custom connector.'),
+        h('li', {}, 'Name it ', h('strong', { text: 'Finances' }), ' and paste your Connector URL below.'),
+        h('li', {}, 'When Claude connects, enter your dashboard password on the approval page and click ', h('strong', { text: 'Allow' }), '.')
+      ),
+      h(
+        'div',
+        { class: 'mcp-url-row' },
+        h('code', { class: 'mcp-url-code', text: mcpStatus.connectorUrl }),
+        makeMcpCopyButton('Copy Connector URL', () => mcpStatus.connectorUrl, 'mcp-copy-claude')
+      ),
+      h('p', {
+        class: 'muted',
+        style: 'font-size:13px',
+        text: 'Try asking: "Show my finance dashboard", "Compare my restaurant spending this month vs last month", or "Which bank needs attention?"',
+      })
+    );
+  } else if (mcpUi.tab === 'chatgpt') {
+    panel.append(
+      h('p', { class: 'muted', style: 'font-size:13.5px', text: 'Some ChatGPT plans require developer mode to add a custom MCP connector.' }),
+      h(
+        'ol',
+        {},
+        h('li', {}, 'Add a new custom MCP connector using the Connector URL below.'),
+        h('li', {}, 'Select ', h('strong', { text: 'OAuth' }), ' sign-in (leave client ID/secret empty for dynamic registration).'),
+        h('li', {}, 'Enter your dashboard password on the approval page to grant read-only access.')
+      ),
+      h(
+        'div',
+        { class: 'mcp-url-row' },
+        h('code', { class: 'mcp-url-code', text: mcpStatus.connectorUrl }),
+        makeMcpCopyButton('Copy Connector URL', () => mcpStatus.connectorUrl, 'mcp-copy-chatgpt')
+      )
+    );
+  } else if (mcpUi.tab === 'cli') {
+    const cliCmd = `claude mcp add --transport http finances ${mcpStatus.connectorUrl}`;
+    panel.append(
+      h('p', { class: 'muted', style: 'font-size:13.5px', text: 'Run this command in your terminal to connect Claude Code via OAuth:' }),
+      h(
+        'div',
+        { class: 'mcp-code-wrap' },
+        h('pre', { id: 'mcp-cli-code', class: 'mcp-pre', text: cliCmd }),
+        h('div', {}, makeMcpCopyButton('Copy command', () => cliCmd, 'mcp-copy-cli'))
+      ),
+      h('p', {
+        class: 'muted',
+        style: 'font-size:13px',
+        text: 'You can also pass a static Bearer token header from the next tab for headless scripts or clients without OAuth.',
+      })
+    );
+  } else if (mcpUi.tab === 'stdio') {
+    const stdioJson = JSON.stringify(
+      {
+        mcpServers: {
+          finances: {
+            command: 'node',
+            args: [mcpStatus.localStdioPath],
+          },
+        },
+      },
+      null,
+      2
+    );
+    panel.append(
+      h('p', {
+        class: 'muted',
+        style: 'font-size:13.5px',
+        text: 'For desktop agents on this same computer (Claude Desktop, Cursor, Windsurf, Antigravity). No internet exposure or password required.',
+      }),
+      h(
+        'div',
+        { class: 'mcp-code-wrap' },
+        h('pre', { id: 'mcp-stdio-code', class: 'mcp-pre', text: stdioJson }),
+        h('div', {}, makeMcpCopyButton('Copy JSON config', () => stdioJson, 'mcp-copy-stdio'))
+      )
+    );
+  } else if (mcpUi.tab === 'token') {
+    panel.append(
+      h('p', {
+        class: 'muted',
+        style: 'font-size:13.5px',
+        text: 'For clients or scripts that only accept an Authorization: Bearer <token> header. Tokens are shown once when created and stored hashed only.',
+      }),
+      h('p', {
+        class: 'muted',
+        style: 'font-size:13px',
+        text: 'Changing your dashboard password disconnects OAuth apps immediately, but named static tokens (and MCP_API_TOKEN in .env) stay active until you revoke them below.',
+      })
+    );
+
+    if (mcpUi.newToken) {
+      const box = h(
+        'div',
+        { id: 'mcp-new-token-box', class: 'mcp-token-once', role: 'alert', tabindex: '-1' },
+        h('strong', { text: `Copy your new token for "${mcpUi.newToken.name}" now` }),
+        h('p', { style: 'font-size:13px', text: 'For your safety, this token is only shown once and cannot be retrieved again.' }),
+        h('code', { id: 'mcp-new-token-value', text: mcpUi.newToken.token }),
+        h(
+          'div',
+          { class: 'wizard-actions' },
+          makeMcpCopyButton('Copy token', () => mcpUi.newToken?.token || '', 'mcp-copy-new-token'),
+          h('button', {
+            id: 'mcp-dismiss-new-token',
+            type: 'button',
+            class: 'ghost small',
+            text: 'Dismiss',
+            onclick: () => {
+              mcpUi.newToken = null;
+              renderMcpSection(mcpStatus);
+            },
+          })
+        )
+      );
+      panel.append(box);
+    }
+
+    const nameInput = h('input', {
+      id: 'mcp-token-name',
+      type: 'text',
+      value: mcpUi.tokenNameDraft,
+      placeholder: 'Claude Code laptop',
+      maxlength: '60',
+      required: '',
+      autocomplete: 'off',
+      oninput: (e) => {
+        mcpUi.tokenNameDraft = e.target.value;
+      },
+    });
+    panel.append(
+      h(
+        'form',
+        {
+          id: 'mcp-token-form',
+          class: 'mcp-token-form',
+          onsubmit: (e) => {
+            e.preventDefault();
+            createMcpToken(mcpStatus, nameInput.value);
+          },
+        },
+        h('label', {}, h('span', { text: 'Token name' }), nameInput),
+        h('button', {
+          id: 'mcp-create-token',
+          type: 'submit',
+          class: 'primary small',
+          disabled: mcpUi.busy ? '' : null,
+          text: 'Create token',
+        })
+      )
+    );
+  }
+
+  guidesBlock.append(panel);
+  wrap.append(guidesBlock);
+
+  // Connected AI apps & static tokens manager
+  const appsBlock = h('div', { class: 'mcp-block' });
+  const totalConnected = mcpStatus.clients.length + mcpStatus.tokens.length;
+  const appsHead = h(
+    'div',
+    { class: 'mcp-head' },
+    h('h3', { text: 'Connected AI apps' })
+  );
+  if (totalConnected > 0) {
+    appsHead.append(
+      h('button', {
+        id: 'mcp-revoke-all',
+        type: 'button',
+        class: 'danger small',
+        disabled: mcpUi.busy ? '' : null,
+        text: 'Disconnect all',
+        onclick: () => revokeAllMcpAccess(mcpStatus),
+      })
+    );
+  }
+  appsBlock.append(appsHead);
+
+  if (!totalConnected && !mcpStatus.envTokenSet) {
+    appsBlock.append(h('p', { class: 'muted', style: 'font-size:13.5px', text: 'No AI apps or static tokens are connected yet.' }));
+  } else {
+    const list = h('ul', { id: 'mcp-connected-list', class: 'mcp-list' });
+    for (const c of mcpStatus.clients) {
+      list.append(
+        h(
+          'li',
+          { 'data-client-id': c.clientId },
+          h(
+            'div',
+            { class: 'mcp-list-meta' },
+            h('strong', { text: c.name || 'Unnamed app' }),
+            h('span', {
+              class: 'mcp-list-sub',
+              text: `OAuth app · Added ${formatMcpDate(c.createdAt)} · ${c.liveTokens > 0 ? 'Active' : 'No active session'}`,
+            })
+          ),
+          h('button', {
+            type: 'button',
+            class: 'danger small',
+            disabled: mcpUi.busy ? '' : null,
+            text: 'Disconnect',
+            onclick: () => revokeMcpClient(mcpStatus, c),
+          })
+        )
+      );
+    }
+    for (const t of mcpStatus.tokens) {
+      list.append(
+        h(
+          'li',
+          { 'data-token-id': t.id },
+          h(
+            'div',
+            { class: 'mcp-list-meta' },
+            h('strong', { text: t.name }),
+            h('span', {
+              class: 'mcp-list-sub',
+              text: `Static token · Created ${formatMcpDate(t.createdAt)} · ${t.lastUsedAt ? `Last used ${formatMcpDate(t.lastUsedAt)}` : 'Never used'}`,
+            })
+          ),
+          h('button', {
+            type: 'button',
+            class: 'danger small',
+            disabled: mcpUi.busy ? '' : null,
+            text: 'Disconnect',
+            onclick: () => revokeMcpToken(mcpStatus, t),
+          })
+        )
+      );
+    }
+    if (mcpStatus.envTokenSet) {
+      list.append(
+        h(
+          'li',
+          { id: 'mcp-env-token-row' },
+          h(
+            'div',
+            { class: 'mcp-list-meta' },
+            h('strong', { text: 'Static token set in .env' }),
+            h('span', {
+              class: 'mcp-list-sub',
+              text: 'Managed by MCP_API_TOKEN. Edit your environment settings and restart the app to change or remove it.',
+            })
+          ),
+          h('span', { class: 'mcp-state-badge locked', text: 'Environment' })
+        )
+      );
+    }
+    appsBlock.append(list);
+  }
+  wrap.append(appsBlock);
+
+  // Plain-language catalog of what AI agents can read
+  const tools = Array.isArray(mcpStatus.tools) ? mcpStatus.tools : [];
+  const toolsBlock = h('div', { class: 'mcp-block' });
+  const details = h(
+    'details',
+    { class: 'bkp-details' },
+    h('summary', { text: `What AI agents can read (${tools.length} read-only tools)` }),
+    h('p', {
+      class: 'muted',
+      style: 'font-size:13px',
+      text: 'Never exposed: Plaid client ID or secrets, bank access tokens, your dashboard password, password hashes, or static Bearer tokens. Agents cannot add, edit, or delete data.',
+    }),
+    h(
+      'ul',
+      { class: 'mcp-tools-list' },
+      ...tools.map((tool) => h('li', {}, h('code', { text: tool.name }), ' — ', tool.summary))
+    )
+  );
+  toolsBlock.append(details);
+  wrap.append(toolsBlock);
+
+  host.replaceChildren(wrap);
+
+  if (mcpUi.focusTargetId) {
+    const target = $(mcpUi.focusTargetId);
+    mcpUi.focusTargetId = null;
+    if (target) target.focus();
+  }
+}
+
+async function toggleMcpEnabled(mcpStatus) {
+  if (mcpUi.busy) return;
+  const next = !mcpStatus.enabled;
+  if (next && !mcpStatus.hasPassword) {
+    mcpUi.error = 'Set a dashboard password first before turning on AI agent access.';
+    mcpUi.notice = null;
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+    return;
+  }
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp('/api/mcp/settings', { enabled: next }, { actionPhrase: 'to change AI agent access' });
+    mcpUi.busy = false;
+    mcpUi.notice = next ? 'AI agent access is now on.' : 'AI agent access is now off.';
+    mcpUi.focusTargetId = 'mcp-notice';
+    if (res?.status) {
+      mcpSetupStatus = res.status;
+      renderMcpSection(res.status);
+    } else {
+      await renderSettings();
+    }
+    showMessage(mcpUi.notice);
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'No changes were made.' : (err?.message || 'Could not update AI agent settings.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+  }
+}
+
+async function saveMcpPublicUrl(mcpStatus, rawUrl) {
+  if (mcpUi.busy) return;
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp(
+      '/api/mcp/settings',
+      { publicUrl: rawUrl.trim() || null },
+      { actionPhrase: 'to update the AI agent address' }
+    );
+    mcpUi.busy = false;
+    mcpUi.publicUrlDraft = null;
+    mcpUi.notice = rawUrl.trim() ? 'Public HTTPS address saved.' : 'Public HTTPS address cleared.';
+    mcpUi.focusTargetId = 'mcp-notice';
+    if (res?.status) {
+      mcpSetupStatus = res.status;
+      renderMcpSection(res.status);
+    } else {
+      await renderSettings();
+    }
+    showMessage(mcpUi.notice);
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'No changes were made.' : (err?.message || 'Could not save that address.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+  }
+}
+
+async function createMcpToken(mcpStatus, rawName) {
+  if (mcpUi.busy) return;
+  const name = rawName.trim();
+  if (!name) {
+    mcpUi.error = 'Give this token a short name, like "Claude Code laptop".';
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+    return;
+  }
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp('/api/mcp/tokens', { name }, { actionPhrase: 'to create an AI access token' });
+    mcpUi.busy = false;
+    mcpUi.tokenNameDraft = '';
+    mcpUi.tab = 'token';
+    mcpUi.newToken = { id: res.id, name: res.name, token: res.token, createdAt: res.createdAt };
+    mcpUi.focusTargetId = 'mcp-new-token-box';
+    cache.delete('/api/mcp/status');
+    const fresh = await api('/api/mcp/status');
+    mcpSetupStatus = fresh;
+    renderMcpSection(fresh);
+    showMessage('Token created. Copy it now.');
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'Token was not created.' : (err?.message || 'Could not create token.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+  }
+}
+
+async function revokeMcpToken(mcpStatus, token) {
+  if (mcpUi.busy) return;
+  const ok = await ask({
+    title: 'Disconnect static token?',
+    text: `"${token.name}" will stop working immediately.`,
+    ok: 'Disconnect',
+    danger: true,
+  });
+  if (!ok) return;
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp(
+      `/api/mcp/tokens/${encodeURIComponent(token.id)}/revoke`,
+      {},
+      { actionPhrase: 'to disconnect this token' }
+    );
+    mcpUi.busy = false;
+    if (mcpUi.newToken?.id === token.id) mcpUi.newToken = null;
+    mcpUi.notice = `Disconnected "${token.name}".`;
+    mcpUi.focusTargetId = 'mcp-notice';
+    if (res?.status) {
+      mcpSetupStatus = res.status;
+      renderMcpSection(res.status);
+    }
+    showMessage(mcpUi.notice);
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'No changes were made.' : (err?.message || 'Could not disconnect token.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+  }
+}
+
+async function revokeMcpClient(mcpStatus, client) {
+  if (mcpUi.busy) return;
+  const ok = await ask({
+    title: 'Disconnect AI app?',
+    text: `"${client.name || 'Unnamed app'}" will lose access immediately and will need to sign in again.`,
+    ok: 'Disconnect',
+    danger: true,
+  });
+  if (!ok) return;
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp(
+      `/api/mcp/clients/${encodeURIComponent(client.clientId)}/revoke`,
+      {},
+      { actionPhrase: 'to disconnect this AI app' }
+    );
+    mcpUi.busy = false;
+    mcpUi.notice = `Disconnected "${client.name || 'Unnamed app'}".`;
+    mcpUi.focusTargetId = 'mcp-notice';
+    if (res?.status) {
+      mcpSetupStatus = res.status;
+      renderMcpSection(res.status);
+    }
+    showMessage(mcpUi.notice);
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'No changes were made.' : (err?.message || 'Could not disconnect AI app.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+  }
+}
+
+async function revokeAllMcpAccess(mcpStatus) {
+  if (mcpUi.busy) return;
+  const ok = await ask({
+    title: 'Disconnect all AI apps and tokens?',
+    text: 'Every OAuth AI app and every named static token created here will lose access immediately. If MCP_API_TOKEN is set in .env, remove it there to disable it.',
+    ok: 'Disconnect all',
+    danger: true,
+  });
+  if (!ok) return;
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp(
+      '/api/mcp/clients/revoke-all',
+      { includeTokens: true },
+      { actionPhrase: 'to disconnect all AI apps and tokens' }
+    );
+    mcpUi.busy = false;
+    mcpUi.newToken = null;
+    mcpUi.notice = 'Disconnected all AI apps and named static tokens.';
+    mcpUi.focusTargetId = 'mcp-notice';
+    if (res?.status) {
+      mcpSetupStatus = res.status;
+      renderMcpSection(res.status);
+    }
+    showMessage(mcpUi.notice);
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'No changes were made.' : (err?.message || 'Could not disconnect all AI apps.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
   }
 }
 
