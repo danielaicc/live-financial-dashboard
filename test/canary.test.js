@@ -415,10 +415,19 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             body: {},
             failParams: { id: 'nonexistent-session-id' },
           },
+          // PR-10 In-app password routes (2)
+          'GET /api/setup/password': { expectedStatus: 200 },
+          'POST /api/setup/password': {
+            expectedStatus: 409,
+            cannotSucceedReason:
+              'APP_PASSWORD is set in env for this sweep (app-managed 200 change is swept in test/password.test.js)',
+            body: { currentPassword: CANARIES.appPassword, newPassword: 'canary-new-password-1234' },
+            failBody: { newPassword: 'short' },
+          },
         },
       });
 
-      assert.equal(routeCount, 52, `expected all 52 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 54, `expected all 54 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {
