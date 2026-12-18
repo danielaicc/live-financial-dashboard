@@ -110,7 +110,7 @@ test('Issue #34 browser: typed Min/Max kept, jump clears Search, real keyboard d
   let cdp = null;
 
   try {
-    cdp = await createCdpClient(chromePath, { prefix: 'pfd-rep-chrome-' });
+    cdp = await createCdpClient(chromePath, { prefix: 'pfd-rep-chrome-', signal: t.signal });
 
     // 1. Type 500 in Min, Tab, 1000 in Max -> both kept and applied.
     await cdp.send('Page.navigate', { url: `${base}/#/reports?range=all` });
