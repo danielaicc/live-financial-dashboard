@@ -1088,7 +1088,7 @@ test('PR-08 (D5 + runtime): LINK_IN_PROGRESS matrix, reload waits for exchange &
     releaseInFlightExchange?.();
     releaseInFlightExchange = null;
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   // Configure app-managed real mode with both keys & liveSince.
@@ -1349,7 +1349,7 @@ test('PR-08 (D5 / I15): an in-flight createLinkToken held alongside a sync canno
     releaseCreate?.();
     releaseSync?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   runtime.store.update((s) => {
@@ -1457,7 +1457,7 @@ test('PR-08 (D5): background exchange promises never produce unhandled rejection
     fakeAcct.state.onExchangePublicToken = null;
     releaseExch?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   runtime.store.update((s) => {
@@ -1589,7 +1589,7 @@ test('PR-08 (I8 + H6 runtime): start() and mode switch invoke onEnterMode() to s
   });
   t.after(async () => {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   runtime.store.update((s) => {
@@ -1831,7 +1831,7 @@ test('PR-08 (boundaries & headers): 1-min expiry grace, both halves of 30-min re
   });
   t.after(async () => {
     await rtPub.stop();
-    fs.rmSync(dirPub, { recursive: true, force: true });
+    fs.rmSync(dirPub, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
   const pubAddrs = await rtPub.start();
   const pubBase = `http://127.0.0.1:${pubAddrs.public.port}`;
@@ -1923,7 +1923,7 @@ test('PR-08 (PR-00 + H2 + D5): a further result returned while a check is held a
     holdGetLinkSession = false;
     releaseCheck?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   runtime.store.update((s) => {
@@ -2061,7 +2061,7 @@ test('PR-08 (#64): stop pauses link work, saves slow exchanges within stopExchan
   t.after(async () => {
     releaseExchA?.();
     await rtA.stop();
-    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirA, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   rtA.store.update((s) => {
@@ -2158,7 +2158,7 @@ test('PR-08 (#64): stop pauses link work, saves slow exchanges within stopExchan
   t.after(async () => {
     releaseExchB?.();
     await rtB.stop();
-    fs.rmSync(dirB, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   rtB.store.update((s) => {
@@ -2279,7 +2279,7 @@ test('PR-08 (#64): queued createSession succeeds across an allowed reload (no 50
     releaseCreate?.();
     releaseCheck?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   runtime.store.update((s) => {

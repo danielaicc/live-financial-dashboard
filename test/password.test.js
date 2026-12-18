@@ -210,7 +210,7 @@ test('PR-10: create is refused from remote, allowed locally, never writes plain 
 
   t.after(async () => {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -344,7 +344,7 @@ test('PR-10: HOST=0.0.0.0, WEB_PUBLIC_URL, and MCP_ENABLED all accept an in-app 
 
   t.after(async () => {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -700,7 +700,7 @@ test('PR-10: changedAt numeric comparison works identically in non-UTC time zone
         await runtime.stop();
       }
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   `;
 
@@ -736,7 +736,7 @@ test('PR-10: with APP_PASSWORD in env, POST /api/setup/password returns 409 MANA
 
   t.after(async () => {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -768,8 +768,8 @@ test('PR-10: npm run mcp:setup works without .env and never writes APP_PASSWORD 
   const dir1 = mkTmpDir('pfd-mcpsetup-noenv-');
   const dir2 = mkTmpDir('pfd-mcpsetup-apppw-');
   t.after(() => {
-    fs.rmSync(dir1, { recursive: true, force: true });
-    fs.rmSync(dir2, { recursive: true, force: true });
+    fs.rmSync(dir1, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    fs.rmSync(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   // Case 1: No .env file AND no password anywhere -> creates .env and writes APP_PASSWORD + MCP_ENABLED + MCP_API_TOKEN.
@@ -855,7 +855,7 @@ test('PR-10 canary (Invariant I1): app-managed passwords, scrypt hashes, and sal
 
   t.after(async () => {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await captureLogs(async () => {
@@ -943,8 +943,8 @@ test('PR-10 (Browser): create locally, remote change with D9 step-up prompt reus
     await cdp?.close();
     await runtime.stop();
     await envRuntime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.rmSync(envDir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    fs.rmSync(envDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -953,7 +953,7 @@ test('PR-10 (Browser): create locally, remote change with D9 step-up prompt reus
   const localBase = `http://127.0.0.1:${runtime.addresses().main.port}`;
   const envBase = `http://127.0.0.1:${envRuntime.addresses().main.port}`;
 
-  cdp = await createCdpClient(chromePath, { prefix: 'pfd-pw-ui-cdp-' });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-pw-ui-cdp-', signal: t.signal });
 
   // 1. Local browser creates first password through the Settings UI (real keyboard input).
   await cdp.send('Page.navigate', { url: `${localBase}/#/settings` });
@@ -1125,7 +1125,7 @@ test('PR-10 (Concurrency & shared limiter): simultaneous wrong-password bursts a
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
     await runtime.start();
     const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
@@ -1185,7 +1185,7 @@ test('PR-10 (Concurrency & shared limiter): simultaneous wrong-password bursts a
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
     await runtime.start();
     const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
@@ -1234,7 +1234,7 @@ test('PR-10 (Concurrency & shared limiter): simultaneous wrong-password bursts a
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
     await runtime.start();
     const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
@@ -1325,7 +1325,7 @@ test('PR-10 (Revocation edge cases): direct changedAt check rejects old MCP toke
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
     await runtime.start();
     const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
@@ -1377,7 +1377,7 @@ test('PR-10 (Revocation edge cases): direct changedAt check rejects old MCP toke
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
     await runtime.start();
     const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
@@ -1426,7 +1426,7 @@ test('PR-10 (Reload safety): unrelated reload keeps in-progress MCP OAuth codes;
   t.after(async () => {
     await runtime.stop();
     await new Promise((resolve) => blocker.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
   await runtime.start();
   const localBase = `http://127.0.0.1:${runtime.addresses().main.port}`;

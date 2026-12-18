@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     name: ${{ matrix.name }}
@@ -29,6 +33,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - if: matrix.name == 'test (22)'
+        run: npm run demo:build
 
   bare-install:
     name: install on a bare computer

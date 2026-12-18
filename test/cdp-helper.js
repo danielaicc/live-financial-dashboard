@@ -55,8 +55,8 @@ export async function createCdpClient(
   chromePath,
   {
     prefix = 'pfd-chrome-',
-    retries = process.platform === 'win32' ? 1 : 0,
-    totalTimeoutMs = 20_000,
+    retries = 1,
+    totalTimeoutMs = 35_000,
     signal,
   } = {}
 ) {
@@ -78,7 +78,7 @@ export async function createCdpClient(
       if (signal?.aborted || !isSlowStart || attempt >= retries || Date.now() >= deadline) throw err;
     }
   }
-  throw lastErr || new Error('Chrome DevTools did not start');
+  throw lastErr || new Error(`Chrome DevTools did not start (${chromePath})`);
 }
 
 async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 20_000, signal } = {}) {
@@ -106,7 +106,7 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
     {
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: useProcessGroup,
-      env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: '/dev/null' },
+      env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'disabled:' },
     }
   );
   // Keep a no-op error handler attached so late spawn errors can never surface as uncaughtException.
@@ -221,7 +221,7 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
         fn(value);
       };
       const timer = setTimeout(
-        () => done(reject, new Error(`Chrome DevTools did not start: ${stderr}`)),
+        () => done(reject, new Error(`Chrome DevTools did not start (${chromePath}): ${stderr}`)),
         timeoutMs
       );
       timer.unref?.();
@@ -231,10 +231,10 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
         if (m) done(resolve, m[1]);
       };
       const onExit = (code) => {
-        done(reject, new Error(`Chrome exited early (${code}): ${stderr}`));
+        done(reject, new Error(`Chrome exited early (${code}, ${chromePath}): ${stderr}`));
       };
       const onError = (err) => {
-        done(reject, new Error(`Chrome failed to start (${err?.code || err?.message || err})`));
+        done(reject, new Error(`Chrome failed to start (${chromePath}, ${err?.code || err?.message || err})`));
       };
       const onAbort = () => {
         done(reject, abortError());

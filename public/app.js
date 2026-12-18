@@ -377,6 +377,79 @@ for (const b of document.querySelectorAll('[data-theme-set]')) b.onclick = () =>
 applyThemeButtons();
 
 // ---------------------------------------------------------------------------
+// Experience mode: 'simple' (default) vs. 'advanced', saved in ui_settings.
+
+const EXPERIENCE_MODE_KEY = 'experience-mode';
+const layoutKeyForMode = (mode) => (mode === 'advanced' ? 'overview-layout-advanced' : 'overview-layout');
+let experienceMode = document.documentElement.dataset.experienceMode === 'advanced' ? 'advanced' : 'simple';
+const layoutCache = { simple: null, advanced: null };
+
+function normalizeExperienceMode(value) {
+  const mode = typeof value === 'string' ? value : value?.mode;
+  return mode === 'advanced' ? 'advanced' : 'simple';
+}
+
+function applyExperienceModeButtons() {
+  document.documentElement.dataset.experienceMode = experienceMode;
+  for (const b of document.querySelectorAll('[data-mode-set]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.modeSet === experienceMode));
+  }
+}
+
+async function loadExperienceMode() {
+  try {
+    const { value } = await request(`/api/ui-settings/${EXPERIENCE_MODE_KEY}`);
+    experienceMode = normalizeExperienceMode(value);
+  } catch {
+    experienceMode = 'simple';
+  }
+  applyExperienceModeButtons();
+}
+
+function setExperienceMode(nextMode, { persist = true, announce = false } = {}) {
+  const target = nextMode === 'advanced' ? 'advanced' : 'simple';
+  if (target === experienceMode) return;
+  flushSaveLayout();
+  layoutCache[experienceMode] = structuredClone(layout);
+  experienceMode = target;
+  applyExperienceModeButtons();
+
+  if (layoutCache[target]) {
+    layout = structuredClone(layoutCache[target]);
+    applyLayout();
+  } else {
+    loadLayout(target);
+  }
+
+  if (persist) {
+    request(`/api/ui-settings/${EXPERIENCE_MODE_KEY}`, { value: { mode: target } })
+      .catch((err) => showMessage(`Couldn't save view mode: ${err.message}`, true));
+  }
+  if (announce) {
+    showMessage(`Switched to ${target === 'advanced' ? 'Advanced' : 'Simple'} view.`);
+  }
+}
+
+for (const b of document.querySelectorAll('[data-mode-set]')) {
+  b.onclick = () => setExperienceMode(b.dataset.modeSet);
+  b.addEventListener('keydown', (e) => {
+    const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
+    if (!keys.includes(e.key)) return;
+    e.preventDefault();
+    const buttons = [...b.closest('.mode-switch').querySelectorAll('[data-mode-set]')];
+    const i = buttons.indexOf(b);
+    const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+    const next = buttons[(i + dir + buttons.length) % buttons.length];
+    next.focus();
+    setExperienceMode(next.dataset.modeSet);
+  });
+}
+for (const b of document.querySelectorAll('[data-switch-mode]')) {
+  b.onclick = () => setExperienceMode(b.dataset.switchMode, { announce: true });
+}
+applyExperienceModeButtons();
+
+// ---------------------------------------------------------------------------
 // Account pickers (all, all cards, a group, or one account)
 
 const accountName = (id) => meta.accounts.find((a) => a.id === Number(id))?.display_name ?? `Account ${id}`;
@@ -572,21 +645,46 @@ function normalizeLayout(saved) {
   return out;
 }
 
-async function loadLayout() {
+async function loadLayout(mode = experienceMode) {
+  const key = layoutKeyForMode(mode);
+  let loaded;
   try {
-    const { value } = await request('/api/ui-settings/overview-layout');
-    layout = normalizeLayout(value);
+    const { value } = await request(`/api/ui-settings/${key}`);
+    loaded = normalizeLayout(value);
   } catch {
-    layout = structuredClone(DEFAULT_LAYOUT);
+    loaded = structuredClone(DEFAULT_LAYOUT);
   }
-  applyLayout();
+  layoutCache[mode] = structuredClone(loaded);
+  if (mode === experienceMode) {
+    layout = loaded;
+    applyLayout();
+  }
 }
 
 let saveTimer;
+let pendingSaveMode = null;
+function flushSaveLayout() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const mode = pendingSaveMode || experienceMode;
+  pendingSaveMode = null;
+  const snapshot = structuredClone(layout);
+  layoutCache[mode] = snapshot;
+  request(`/api/ui-settings/${layoutKeyForMode(mode)}`, { value: { widgets: snapshot } })
+    .catch((err) => showMessage(`Couldn't save the layout: ${err.message}`, true));
+}
+
 function saveLayout() {
+  layoutCache[experienceMode] = structuredClone(layout);
+  pendingSaveMode = experienceMode;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    request('/api/ui-settings/overview-layout', { value: { widgets: layout } })
+    saveTimer = null;
+    const mode = pendingSaveMode || experienceMode;
+    pendingSaveMode = null;
+    const snapshot = structuredClone(layoutCache[mode] || layout);
+    request(`/api/ui-settings/${layoutKeyForMode(mode)}`, { value: { widgets: snapshot } })
       .catch((err) => showMessage(`Couldn't save the layout: ${err.message}`, true));
   }, 400);
 }
@@ -5250,6 +5348,10 @@ function paletteSource() {
   if (status?.plaidEnabled) add('Actions', 'Add a bank account', 'plus', () => { go('settings'); setTimeout(() => openLink(), 50); });
   add('Actions', 'Add a loan or gift', 'loans', () => { go('loans'); setTimeout(() => { $('me-form-wrap').open = true; }, 50); });
   add('Actions', 'Customize the overview', 'edit', () => { go('overview'); setTimeout(() => setEditing(true), 50); });
+  add('Actions', 'Switch to Simple view', 'overview', () => setExperienceMode('simple', { announce: true }),
+    { hint: experienceMode === 'simple' ? 'Current' : 'Shift+E' });
+  add('Actions', 'Switch to Advanced view', 'reports', () => setExperienceMode('advanced', { announce: true }),
+    { hint: experienceMode === 'advanced' ? 'Current' : 'Shift+E' });
   add('Actions', 'Light theme', 'sun', () => setTheme('light'));
   add('Actions', 'Dark theme', 'moon', () => setTheme('dark'));
   add('Actions', 'Match device theme', 'system', () => setTheme('system'));
@@ -5331,6 +5433,11 @@ document.addEventListener('keydown', (e) => {
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName);
   if (typing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]')) return;
   if (e.key === '/') { e.preventDefault(); openPalette(); }
+  if (e.shiftKey && e.key.toLowerCase() === 'e') {
+    e.preventDefault();
+    setExperienceMode(experienceMode === 'simple' ? 'advanced' : 'simple', { announce: true });
+    return;
+  }
   if (e.key === 'Escape' && editing) setEditing(false);
   // On the overview, [ and ] step through months.
   if (currentView === 'overview' && (e.key === '[' || e.key === ']')) {
@@ -5396,7 +5503,7 @@ window.addEventListener('resize', () => {
 
 (async () => {
   try {
-    await Promise.all([loadStatus(), loadMeta(), loadLayout()]);
+    await Promise.all([loadStatus(), loadMeta(), loadExperienceMode().then(() => loadLayout())]);
     // H2: resume any in-page link completion saved in sessionStorage across a
     // reload or a forced sign-in redirect.
     const pendingComplete = readPendingComplete();

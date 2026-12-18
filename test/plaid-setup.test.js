@@ -223,7 +223,7 @@ test('PR-06: key-check table covers every outcome offline, trims quotes, validat
     assert.ok(validProd.json.status.keys.production.verifiedAt);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -358,7 +358,7 @@ test('PR-06: Sandbox self-test succeeds without touching DB, fails at each step,
     releaseHeldTimeout?.();
     await timeoutRuntime?.stop();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -456,7 +456,7 @@ test('PR-06: saving Sandbox keys in real mode preserves bank-file data and mode,
     assert.equal(st.json.capabilities.plaidSetup, true);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -512,7 +512,7 @@ test('PR-06: environment-managed keys make status read-only (nextStep done) and 
     }
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -608,7 +608,7 @@ test('PR-06: different client_id with Production connections requires confirm RE
     assert.equal(runtime.current.db.prepare('SELECT COUNT(*) FROM connections').pluck().get(), 1);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -717,7 +717,7 @@ test('PR-06 (D9): filling empty key slots needs no step-up; overwriting, changin
     assert.equal(removeFresh.status, 200);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -834,7 +834,7 @@ test('PR-06 (D7): Production connection counter never drops on delete, ignores o
     assert.equal(allowedPaid.status, 200);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -901,7 +901,7 @@ test('PR-06: NO_ACCOUNTS marks connection needs_reauth (offers Reconnect) and er
     assert.doesNotMatch(`${notCfg.title} ${notCfg.action}`, /\.env/i);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -969,7 +969,7 @@ test('PR-06: advanced saves and clears linkMode and redirectUri, refuses http://
     assert.equal(cleared.json.status.advanced.redirectUri, null);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 
   // Env-managed advanced fields are refused individually (D2), and redirectUriToRegister is null when no https URL is known.
@@ -1007,7 +1007,7 @@ test('PR-06: advanced saves and clears linkMode and redirectUri, refuses http://
     assert.equal((await jsonReq(base, '/api/setup/plaid/advanced', { method: 'POST', body: { redirectUri: null } })).status, 409);
   } finally {
     await rtEnv.stop();
-    fs.rmSync(dir2, { recursive: true, force: true });
+    fs.rmSync(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1061,7 +1061,7 @@ test('PR-06: /api/link/sessions retries without Liabilities when missing, record
     assert.equal((await jsonReq(base, '/api/setup/plaid')).json.products.sandbox.liabilities, 'ok');
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1119,7 +1119,7 @@ test('PR-06: POST /api/backups creates manual copies kept apart from automatic o
     assert.equal(autoFilesAfter.length, 5, 'manual backup pruning must not delete automatic backups');
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1170,7 +1170,7 @@ test('PR-06: key checks are rate-limited to 6 per 10 minutes across the app and 
     assert.equal(eighth.status, 200);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1227,7 +1227,7 @@ test('PR-06: if reload fails during a setup mutation, the previous settings file
     assert.equal(fs.readFileSync(runtime.store.path, 'utf8'), before, 'settings file must be restored when reload fails');
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1296,7 +1296,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
     t.after(async () => {
       releaseModeReload?.();
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -1378,7 +1378,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
     } finally {
       releaseModeReload?.();
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 
@@ -1426,7 +1426,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
     t.after(async () => {
       releaseExchange?.();
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -1502,7 +1502,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
     } finally {
       releaseExchange?.();
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 
@@ -1536,7 +1536,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -1568,7 +1568,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       );
     } finally {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 
@@ -1592,7 +1592,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -1607,7 +1607,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       assert.equal(fs.existsSync(runtime.store.path), false, 'first-ever save rollback must not leave settings.json behind');
     } finally {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 
@@ -1635,7 +1635,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -1654,7 +1654,7 @@ test('PR-06 (Item 1): serialized settings mutations prevent rollback clobbering 
       assert.equal(after.plaid.secrets.sandbox, null);
     } finally {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 });
@@ -1729,7 +1729,7 @@ test('PR-06 (Item 2): upgrade from main persists pre-existing Production row cou
     assert.equal((await jsonReq(base, '/api/status')).json.productionConnectionsUsed, 3);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1791,7 +1791,7 @@ test('PR-06 (Item 3): damaged settings.json after startup does not 500 GET /api/
     assert.equal(count, 1, 'connection row must still be saved in SQLite when settings.json is damaged');
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1843,7 +1843,7 @@ test('PR-06 (Item 4): practice mode /api/status and /api/setup/plaid trigger 0 o
     assert.equal((await jsonReq(base, '/api/setup/plaid')).status, 200);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1908,7 +1908,7 @@ test('PR-06 (Item 5): POST /api/backups while in practice mode backs up finance-
     }
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1948,7 +1948,7 @@ test('PR-06 (Item 6): self-test and key-check enforce deadline, abort slow calls
     releaseHang?.();
     await runtime?.stop();
     await setupRuntime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   try {
@@ -2040,7 +2040,7 @@ test('PR-06 (Item 6): self-test and key-check enforce deadline, abort slow calls
     releaseHang?.();
     await runtime?.stop();
     await setupRuntime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -2100,7 +2100,7 @@ test('PR-06 (Item 7): self-test has its own 6-per-10-minute rate limit apart fro
     assert.equal((await jsonReq(base, '/api/setup/plaid/self-test', { method: 'POST', body: {} })).status, 200);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -2138,7 +2138,7 @@ test('PR-06 (Item 8): real Plaid RATE_LIMIT_EXCEEDED / RATE_LIMIT maps to TRY_AG
     assert.equal(help.json.title, 'Too many requests');
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -2205,7 +2205,7 @@ test('PR-06 (Item 9): step-up and other-account checks are re-enforced inside th
     releaseStepUpBarrier?.();
     releaseOtherAcct?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   try {
@@ -2299,7 +2299,7 @@ test('PR-06 (Item 9): step-up and other-account checks are re-enforced inside th
     releaseStepUpBarrier?.();
     releaseOtherAcct?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -2397,7 +2397,7 @@ test('PR-06 (Item 10): Cache-Control: no-store is present on guard responses acr
     assert.equal(r403Reauth.headers.get('cache-control'), 'no-store');
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -2436,7 +2436,7 @@ test('PR-06 (Item 11): createRuntime mutatePlaidAndReload callback only receives
     assert.deepEqual(seenKeys, [['mode', 'plaid']], 'runtime mutatePlaidAndReload must pass ONLY { mode, plaid }');
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -2479,7 +2479,7 @@ test('PR-06 (Item 12): backupDatabase tightens existing backups/ to 0700, sets 0
     }
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -2553,7 +2553,7 @@ test('PR-06 (Item 13): changing client_id when saving Production secret clears l
     assert.equal(switched.json.status.plaidEnabled, false);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -2768,7 +2768,7 @@ test('PR-06 (Item 17): input guards, self-test verifiedAt rules, counter semanti
     assert.match(broken.error_help?.action || '', /Reconnect/i);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 
   // Also check mode: 'sandbox' refused with 409 DATABASE_PATH_FIXED when DATABASE_PATH is set.
@@ -2796,7 +2796,7 @@ test('PR-06 (Item 17): input guards, self-test verifiedAt rules, counter semanti
     assert.equal(res.json.code, 'DATABASE_PATH_FIXED');
   } finally {
     await rtFixed.stop();
-    fs.rmSync(dirFixed, { recursive: true, force: true });
+    fs.rmSync(dirFixed, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -2862,7 +2862,7 @@ test('PR-06 (#57): connection count holds NULL-fingerprint rows, exchange TRIAL_
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -2919,7 +2919,7 @@ test('PR-06 (#57): connection count holds NULL-fingerprint rows, exchange TRIAL_
       );
     } finally {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 
@@ -2942,7 +2942,7 @@ test('PR-06 (#57): connection count holds NULL-fingerprint rows, exchange TRIAL_
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -3017,7 +3017,7 @@ test('PR-06 (#57): connection count holds NULL-fingerprint rows, exchange TRIAL_
       );
     } finally {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 });
@@ -3190,7 +3190,7 @@ test('PR-06 (#57): 10-minute key-check window, 30s default limits, abort signal/
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -3244,7 +3244,7 @@ test('PR-06 (#57): 10-minute key-check window, 30s default limits, abort signal/
       );
     } finally {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 });
@@ -3307,7 +3307,7 @@ test('PR-06 (#57): status fields, cloud lockedReason, self-test institution/prod
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -3320,7 +3320,7 @@ test('PR-06 (#57): status fields, cloud lockedReason, self-test institution/prod
       assert.strictEqual(st.json.connections.pending, 0);
     } finally {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 
@@ -3375,7 +3375,7 @@ test('PR-06 (#57): status fields, cloud lockedReason, self-test institution/prod
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -3462,7 +3462,7 @@ test('PR-06 (#57): status fields, cloud lockedReason, self-test institution/prod
       );
     } finally {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 });
@@ -3587,7 +3587,7 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
     });
     t.after(async () => {
       await rtEnv.stop();
-      fs.rmSync(dirEnv, { recursive: true, force: true });
+      fs.rmSync(dirEnv, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -3613,7 +3613,7 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
       );
     } finally {
       await rtEnv.stop();
-      fs.rmSync(dirEnv, { recursive: true, force: true });
+      fs.rmSync(dirEnv, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
 
     // App-managed keys + damaged settings.json -> recording Liabilities status must NOT break /api/link/sessions!
@@ -3643,7 +3643,7 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
     });
     t.after(async () => {
       await rtDmg.stop();
-      fs.rmSync(dirDmg, { recursive: true, force: true });
+      fs.rmSync(dirDmg, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -3666,7 +3666,7 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
       assert.equal((await jsonReq(base, '/api/link/sessions', { method: 'POST', body: {} })).status, 200);
     } finally {
       await rtDmg.stop();
-      fs.rmSync(dirDmg, { recursive: true, force: true });
+      fs.rmSync(dirDmg, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 
@@ -3682,7 +3682,7 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
       } catch {
         // Already closed.
       }
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -3750,7 +3750,7 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
       assert.equal(fs.existsSync(justMade), true, 'the backup copy just made must never be the one deleted');
     } finally {
       db.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
 
     // 4. POST /api/backups response carries ONLY ok, filename (basename, no path), and createdAt.
@@ -3766,7 +3766,7 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
     });
     t.after(async () => {
       await rtApi.stop();
-      fs.rmSync(dirApi, { recursive: true, force: true });
+      fs.rmSync(dirApi, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
     try {
       const addrs = await rtApi.start();
@@ -3782,7 +3782,7 @@ test('PR-06 (#57): Liabilities retry scope, real client payload, env-managed mem
       assert.equal(res.json.filename.includes('\\'), false);
     } finally {
       await rtApi.stop();
-      fs.rmSync(dirApi, { recursive: true, force: true });
+      fs.rmSync(dirApi, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 });
