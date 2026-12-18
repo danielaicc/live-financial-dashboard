@@ -60,6 +60,7 @@ export function defaultSettings() {
     },
     password: null,
     web: { publicUrl: null },
+    mcp: { enabled: false, publicUrl: null, tokens: [] },
     counters: { productionConnections: {} },
     onboarding: { completedAt: null },
   };
@@ -138,6 +139,32 @@ function normalizeSettings(raw, filePath) {
   }
 
   const web = expectObjectOrAbsent(raw.web, 'web', filePath);
+  const mcp = expectObjectOrAbsent(raw.mcp, 'mcp', filePath);
+  if (!isAbsent(mcp.enabled) && typeof mcp.enabled !== 'boolean') {
+    throw damagedError(filePath, 'mcp.enabled must be true or false');
+  }
+  const mcpEnabled = isAbsent(mcp.enabled) ? false : mcp.enabled;
+  const mcpPublicUrl = expectStringOrAbsent(mcp.publicUrl, 'mcp.publicUrl', filePath);
+  let mcpTokens = [];
+  if (!isAbsent(mcp.tokens)) {
+    if (!Array.isArray(mcp.tokens)) {
+      throw damagedError(filePath, 'mcp.tokens must be a list');
+    }
+    mcpTokens = mcp.tokens.map((item, idx) => {
+      if (!isPlainObject(item)) {
+        throw damagedError(filePath, `mcp.tokens[${idx}] must be an object`);
+      }
+      const id = expectStringOrAbsent(item.id, `mcp.tokens[${idx}].id`, filePath);
+      const name = expectStringOrAbsent(item.name, `mcp.tokens[${idx}].name`, filePath);
+      const hash = expectStringOrAbsent(item.hash, `mcp.tokens[${idx}].hash`, filePath);
+      const createdAt = expectStringOrAbsent(item.createdAt, `mcp.tokens[${idx}].createdAt`, filePath);
+      if (!id || !name || !hash || !createdAt) {
+        throw damagedError(filePath, `mcp.tokens[${idx}] is missing required fields`);
+      }
+      return { id, name, hash, createdAt };
+    });
+  }
+
   const counters = expectObjectOrAbsent(raw.counters, 'counters', filePath);
   const prodConns = expectObjectOrAbsent(counters.productionConnections, 'counters.productionConnections', filePath);
   const normalizedCounters = {};
@@ -181,6 +208,11 @@ function normalizeSettings(raw, filePath) {
     password,
     web: {
       publicUrl: expectStringOrAbsent(web.publicUrl, 'web.publicUrl', filePath),
+    },
+    mcp: {
+      enabled: mcpEnabled,
+      publicUrl: mcpPublicUrl,
+      tokens: mcpTokens,
     },
     counters: {
       productionConnections: normalizedCounters,
@@ -237,6 +269,15 @@ export function buildPublicView(settings) {
     },
     web: {
       publicUrl: s.web?.publicUrl ?? null,
+    },
+    mcp: {
+      enabled: Boolean(s.mcp?.enabled),
+      publicUrl: s.mcp?.publicUrl ?? null,
+      tokens: (Array.isArray(s.mcp?.tokens) ? s.mcp.tokens : []).map((t) => ({
+        id: t.id,
+        name: t.name,
+        createdAt: t.createdAt,
+      })),
     },
     onboarding: {
       completedAt: s.onboarding?.completedAt ?? null,

@@ -660,6 +660,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       password: false,
       diagnostics: false,
       backups: false,
+      mcpSetup: false,
     });
   } finally {
     linkSessions.retire();
@@ -1229,9 +1230,29 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
             body: { localFilename: 'canary-missing.db', confirm: true },
             failBody: { localFilename: 'canary-missing.db', confirm: false },
           },
+          'GET /api/mcp/status': {},
+          'POST /api/mcp/settings': {
+            body: { enabled: false },
+            failBody: { publicUrl: 'http://insecure.example.com' },
+          },
+          'POST /api/mcp/tokens': {
+            body: { name: 'Canary Swept Token' },
+            failBody: { name: '' },
+          },
+          'POST /api/mcp/tokens/:id/revoke': {
+            params: { id: 'tok_missing_canary' },
+            body: {},
+          },
+          'POST /api/mcp/clients/:clientId/revoke': {
+            params: { clientId: 'client_missing_canary' },
+            body: {},
+          },
+          'POST /api/mcp/clients/revoke-all': {
+            body: {},
+          },
         },
       });
-      assert.equal(routeCount, 58, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 64, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

@@ -70,7 +70,7 @@ function filterFromQuery(db, q) {
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-const CAPABILITY_NAMES = ['plaidSetup', 'linkSessions', 'password', 'diagnostics', 'backups'];
+const CAPABILITY_NAMES = ['plaidSetup', 'linkSessions', 'password', 'diagnostics', 'backups', 'mcpSetup'];
 
 /**
  * Checks whether an `Origin` header matches the request's `Host` header
@@ -103,8 +103,10 @@ function isAllowedOrigin(originHeader, hostHeader, publicHostnames) {
  * allows for life (10 on the free Trial plan); 0 means no limit. `updates` is
  * the checker from updates.js; without it the app never looks for new versions.
  * `routes` is an optional list of route-group registrars handed in by the
- * runtime (architecture D12), and `capabilities` declares which optional
- * groups are active.
+ * runtime (architecture D12), `preAuthRoutes` mounts protocol endpoints such
+ * as `/mcp` and OAuth 2.1 after the Host allow-list and security headers but
+ * before the dashboard JSON-only gate and `webLogin.guard`, and `capabilities`
+ * declares which optional groups are active.
  */
 export function createApp({
   db,
@@ -119,11 +121,15 @@ export function createApp({
   updates,
   version,
   instanceId,
+  preAuthRoutes = [],
   routes = [],
   capabilities = {},
 }) {
   const app = express();
   app.disable('x-powered-by');
+  // Reverse proxies / tunnels / cloud hosts connect from loopback and pass the
+  // visitor's address in X-Forwarded-For; trust only that local hop.
+  app.set('trust proxy', 'loopback');
   const env = plaid.env;
   const appMode = mode ?? (env === 'sandbox' ? 'sandbox' : 'real');
   const hosts = new Set([...LOCAL_HOSTS, ...allowedHosts.map((h) => h.toLowerCase())]);
@@ -142,16 +148,26 @@ export function createApp({
       ? () => getProductionConnectionsUsed()
       : () => productionConnectionsUsed(db, clientFingerprint);
 
-  // Setup, Plaid help, link session, and backup routes must NEVER be cached —
+  // Setup, Plaid help, link session, backup, and MCP/OAuth routes must NEVER be cached —
   // including 401, 403, 415, and 400 answers produced by guards before the route handler runs.
   app.use((req, res, next) => {
+    const p = req.path;
     if (
-      req.path.startsWith('/api/setup/') ||
-      req.path.startsWith('/api/plaid/') ||
-      req.path === '/api/link/sessions' ||
-      req.path.startsWith('/api/link/sessions/') ||
-      req.path === '/api/backups' ||
-      req.path.startsWith('/api/backups/')
+      p.startsWith('/api/setup/') ||
+      p.startsWith('/api/plaid/') ||
+      p === '/api/link/sessions' ||
+      p.startsWith('/api/link/sessions/') ||
+      p === '/api/backups' ||
+      p.startsWith('/api/backups/') ||
+      p === '/api/mcp' ||
+      p.startsWith('/api/mcp/') ||
+      p === '/mcp' ||
+      p === '/authorize' ||
+      p.startsWith('/authorize/') ||
+      p === '/token' ||
+      p === '/register' ||
+      p === '/revoke' ||
+      p.startsWith('/.well-known/oauth-')
     ) {
       res.setHeader('Cache-Control', 'no-store');
     }
@@ -165,6 +181,18 @@ export function createApp({
     if (!anyHost && !hosts.has(host)) return res.status(403).send('Host not allowed. Add it to ALLOWED_HOSTS in .env.');
     next();
   });
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
+  // Protocol routes mounted before dashboard JSON-only & cookie-login guards
+  // (e.g. Bearer-authenticated /mcp and OAuth 2.1 form-encoded endpoints).
+  for (const register of preAuthRoutes) {
+    register(app);
+  }
 
   // Refuse cross-site state changes twice over (architecture D10).
   const CROSS_SITE_ERROR =
@@ -206,12 +234,6 @@ export function createApp({
   app.use((req, res, next) => {
     if (isLargeJsonPath(req.path)) return next();
     return smallJson(req, res, next);
-  });
-
-  app.use((req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    next();
   });
 
   // Health check for the local launcher, Docker and cloud hosts. No sign-in
