@@ -51,8 +51,42 @@ export function requireChrome(t) {
   return null;
 }
 
-export async function createCdpClient(chromePath, { prefix = 'pfd-chrome-' } = {}) {
+export async function createCdpClient(
+  chromePath,
+  {
+    prefix = 'pfd-chrome-',
+    retries = process.platform === 'win32' ? 1 : 0,
+    totalTimeoutMs = 20_000,
+    signal,
+  } = {}
+) {
+  const deadline = Date.now() + totalTimeoutMs;
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error('Chrome startup aborted');
+    }
+    const attemptsLeft = retries - attempt + 1;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const attemptTimeoutMs = Math.max(1000, Math.floor(remaining / attemptsLeft));
+    try {
+      return await launchCdpOnce(chromePath, { prefix, timeoutMs: attemptTimeoutMs, signal });
+    } catch (err) {
+      lastErr = err;
+      const isSlowStart = err instanceof Error && err.message.startsWith('Chrome DevTools did not start');
+      if (signal?.aborted || !isSlowStart || attempt >= retries || Date.now() >= deadline) throw err;
+    }
+  }
+  throw lastErr || new Error('Chrome DevTools did not start');
+}
+
+async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 20_000, signal } = {}) {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Chrome startup aborted');
+  }
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const useProcessGroup = process.platform !== 'win32';
   const proc = spawn(
     chromePath,
     [
@@ -71,61 +105,184 @@ export async function createCdpClient(chromePath, { prefix = 'pfd-chrome-' } = {
     ],
     {
       stdio: ['ignore', 'ignore', 'pipe'],
+      detached: useProcessGroup,
       env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: '/dev/null' },
     }
   );
+  // Keep a no-op error handler attached so late spawn errors can never surface as uncaughtException.
+  proc.on('error', () => {});
 
-  const killAndRemoveProfile = () => {
+  let exited = false;
+  const exitPromise = new Promise((resolve) => {
+    proc.once('exit', () => {
+      exited = true;
+      resolve();
+    });
+    proc.once('error', () => {
+      exited = true;
+      resolve();
+    });
+  });
+
+  const killChrome = () => {
+    try {
+      proc.stderr?.destroy?.();
+    } catch {
+      // Ignore.
+    }
+    if (useProcessGroup && proc.pid) {
+      try {
+        process.kill(-proc.pid, 'SIGKILL');
+      } catch {
+        // Ignore if process group already exited.
+      }
+    }
     try {
       proc.kill('SIGKILL');
     } catch {
       // Ignore if already exited.
     }
     try {
-      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      proc.unref?.();
+    } catch {
+      // Ignore.
+    }
+  };
+
+  const removeProfile = () => {
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
     } catch {
       // Ignore leftover lock.
     }
   };
 
+  const killAndRemoveProfile = () => {
+    killChrome();
+    removeProfile();
+    if (!exited) {
+      exitPromise.then(() => removeProfile());
+    }
+  };
+
+  const cleanupAfterFailure = async () => {
+    killChrome();
+    if (!exited) {
+      let t;
+      await Promise.race([
+        exitPromise,
+        new Promise((resolve) => {
+          t = setTimeout(resolve, 300);
+          t.unref?.();
+        }),
+      ]);
+      clearTimeout(t);
+    }
+    removeProfile();
+  };
+
   let wsUrl;
   let browserWs;
-  try {
-    wsUrl = await new Promise((resolve, reject) => {
-      let stderr = '';
-      const timer = setTimeout(() => reject(new Error(`Chrome DevTools did not start: ${stderr}`)), 20_000);
-      timer.unref?.();
-      proc.stderr.on('data', (chunk) => {
-        stderr += chunk.toString('utf8');
-        const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-        if (m) {
-          clearTimeout(timer);
-          resolve(m[1]);
-        }
-      });
-      proc.once('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Chrome exited early (${code}): ${stderr}`));
-      });
-    });
+  const pending = new Map();
+  let closedErr = null;
+  const rejectAllPending = (err) => {
+    if (!closedErr) closedErr = err;
+    for (const [id, entry] of pending) {
+      pending.delete(id);
+      entry.reject(err);
+    }
+  };
 
-    browserWs = new WebSocket(wsUrl);
-    await new Promise((resolve, reject) => {
-      browserWs.addEventListener('open', resolve, { once: true });
-      browserWs.addEventListener('error', reject, { once: true });
-    });
-  } catch (err) {
+  const abortError = () =>
+    signal?.reason instanceof Error ? signal.reason : new Error('Chrome startup aborted');
+  const onSignalAbort = () => {
+    rejectAllPending(abortError());
     try {
       browserWs?.close();
     } catch {
       // Ignore.
     }
     killAndRemoveProfile();
+  };
+  signal?.addEventListener('abort', onSignalAbort, { once: true });
+
+  try {
+    wsUrl = await new Promise((resolve, reject) => {
+      let stderr = '';
+      let settled = false;
+      const done = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        proc.stderr?.off?.('data', onData);
+        proc.off('exit', onExit);
+        proc.off('error', onError);
+        signal?.removeEventListener('abort', onAbort);
+        fn(value);
+      };
+      const timer = setTimeout(
+        () => done(reject, new Error(`Chrome DevTools did not start: ${stderr}`)),
+        timeoutMs
+      );
+      timer.unref?.();
+      const onData = (chunk) => {
+        stderr += chunk.toString('utf8');
+        const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) done(resolve, m[1]);
+      };
+      const onExit = (code) => {
+        done(reject, new Error(`Chrome exited early (${code}): ${stderr}`));
+      };
+      const onError = (err) => {
+        done(reject, new Error(`Chrome failed to start (${err?.code || err?.message || err})`));
+      };
+      const onAbort = () => {
+        done(reject, abortError());
+      };
+      proc.stderr.on('data', onData);
+      proc.once('exit', onExit);
+      proc.once('error', onError);
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+
+    if (signal?.aborted) throw abortError();
+
+    browserWs = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      const onOpen = () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onErr = (ev) => {
+        signal?.removeEventListener('abort', onAbort);
+        reject(ev);
+      };
+      const onAbort = () => reject(abortError());
+      browserWs.addEventListener('open', onOpen, { once: true });
+      browserWs.addEventListener('error', onErr, { once: true });
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  } catch (err) {
+    signal?.removeEventListener('abort', onSignalAbort);
+    rejectAllPending(err);
+    try {
+      browserWs?.close();
+    } catch {
+      // Ignore.
+    }
+    await cleanupAfterFailure();
     throw err;
   }
 
   let nextId = 1;
-  const pending = new Map();
   browserWs.addEventListener('message', (ev) => {
     const msg = JSON.parse(String(ev.data));
     if (msg.id && pending.has(msg.id)) {
@@ -135,13 +292,35 @@ export async function createCdpClient(chromePath, { prefix = 'pfd-chrome-' } = {
       else resolve(msg.result);
     }
   });
+  browserWs.addEventListener('close', () => {
+    rejectAllPending(new Error('Chrome DevTools connection closed'));
+  });
+  browserWs.addEventListener('error', () => {
+    rejectAllPending(new Error('Chrome DevTools connection error'));
+  });
+  proc.once('exit', (code) => {
+    rejectAllPending(new Error(`Chrome exited unexpectedly (${code})`));
+  });
 
   const send = (method, params = {}, sessionId = undefined) =>
     new Promise((resolve, reject) => {
+      if (closedErr) {
+        reject(closedErr);
+        return;
+      }
+      if (browserWs.readyState !== WebSocket.OPEN) {
+        reject(new Error('Chrome DevTools socket is not open'));
+        return;
+      }
       const id = nextId++;
       pending.set(id, { resolve, reject });
       const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-      browserWs.send(JSON.stringify(payload));
+      try {
+        browserWs.send(JSON.stringify(payload));
+      } catch (err) {
+        pending.delete(id);
+        reject(err);
+      }
     });
 
   let sessionId;
@@ -156,15 +335,19 @@ export async function createCdpClient(chromePath, { prefix = 'pfd-chrome-' } = {
       { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] },
       sessionId
     );
+    if (signal?.aborted) throw abortError();
   } catch (err) {
+    signal?.removeEventListener('abort', onSignalAbort);
+    rejectAllPending(err);
     try {
       browserWs.close();
     } catch {
       // Ignore.
     }
-    killAndRemoveProfile();
+    await cleanupAfterFailure();
     throw err;
   }
+  signal?.removeEventListener('abort', onSignalAbort);
 
   const evalJs = async (expression) => {
     const res = await send(
@@ -254,35 +437,54 @@ export async function createCdpClient(chromePath, { prefix = 'pfd-chrome-' } = {
 
   const close = async () => {
     try {
-      await Promise.race([send('Browser.close'), new Promise((r) => setTimeout(r, 500))]);
+      let t;
+      await Promise.race([
+        send('Browser.close'),
+        new Promise((r) => {
+          t = setTimeout(r, 500);
+          t.unref?.();
+        }),
+      ]);
+      clearTimeout(t);
     } catch {
       // Ignore.
     }
+    rejectAllPending(new Error('Chrome DevTools client closed'));
     try {
       browserWs.close();
     } catch {
       // Ignore.
     }
-    await Promise.race([
-      new Promise((r) => proc.once('exit', r)),
-      new Promise((r) => setTimeout(r, 500)),
-    ]);
-    if (proc.exitCode === null && proc.signalCode === null) {
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        // Ignore.
-      }
+    if (!exited) {
+      let t;
       await Promise.race([
-        new Promise((r) => proc.once('exit', r)),
-        new Promise((r) => setTimeout(r, 1000)),
+        exitPromise,
+        new Promise((r) => {
+          t = setTimeout(r, 500);
+          t.unref?.();
+        }),
       ]);
+      clearTimeout(t);
     }
-    try {
-      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    } catch {
-      // Ignore leftover lock.
+    if (!exited) {
+      killChrome();
+      let t;
+      await Promise.race([
+        exitPromise,
+        new Promise((r) => {
+          t = setTimeout(r, 1000);
+          t.unref?.();
+        }),
+      ]);
+      clearTimeout(t);
+    } else if (useProcessGroup && proc.pid) {
+      try {
+        process.kill(-proc.pid, 'SIGKILL');
+      } catch {
+        // Ignore if process group already exited.
+      }
     }
+    removeProfile();
   };
 
   return { send: (m, p) => send(m, p, sessionId), evalJs, pressKey, typeText, waitFor, close };
