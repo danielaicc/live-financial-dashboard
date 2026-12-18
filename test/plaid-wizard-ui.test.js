@@ -724,12 +724,14 @@ test('PR-07 (#65 Browser): spaces-only client_id keeps secret, failed mode switc
     error: () => {},
   });
 
-  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-65-cdp-' });
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
+
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-65-cdp-', signal: t.signal });
 
   await runtime.start();
   const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
