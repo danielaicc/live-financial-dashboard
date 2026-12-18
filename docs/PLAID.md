@@ -118,8 +118,9 @@ address is needed by default:**
 
 - On a **phone, tablet, home-screen app, in-app browser, or plain `http://`
   address**, the dashboard automatically opens Plaid in a new tab (Hosted
-  Link). Plaid handles the bank's own sign-in in that tab and returns you to
-  the dashboard when finished.
+  Link). Plaid handles the bank's own sign-in in that tab and returns to a
+  confirmation page that checks the status and tells you to go back to your
+  dashboard tab.
 - On a **desktop computer** over `https://` or `http://localhost`, Plaid opens
   in the page. If a pop-up blocker or ad blocker stops it, the dashboard offers
   **Open Plaid in a new tab instead** for the same link session — no extra

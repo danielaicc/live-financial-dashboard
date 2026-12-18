@@ -53,14 +53,23 @@
   }
   const encodedId = encodeURIComponent(sessionId.trim());
 
+  let lastRenderedKey = null;
+
+  function showStateOnce(key, state) {
+    if (lastRenderedKey === key) return;
+    lastRenderedKey = key;
+    showState(state);
+  }
+
   function handleStatus(data) {
     if (!data || typeof data !== 'object' || !data.status) {
+      lastRenderedKey = null;
       showSignedOutOrUnknown();
       return;
     }
 
     if (data.status === 'linked' || data.status === 'repaired') {
-      showState({
+      showStateOnce(`done:${data.status}`, {
         title: 'Bank connected',
         message: 'Your bank is connected. Go back to your dashboard tab.',
       });
@@ -68,7 +77,7 @@
     }
 
     if (data.status === 'exchanging' || data.saving === true) {
-      showState({
+      showStateOnce('saving', {
         title: 'Saving your bank…',
         message: 'Saving your bank…',
       });
@@ -77,13 +86,31 @@
     }
 
     if (data.status === 'pending') {
-      const exitHelp = data.lastExit?.code ? data.lastExit.help : null;
-      showState({
-        title: 'Not finished',
-        message: 'You left Plaid before finishing. Go back to your dashboard tab to try again.',
-        detail: exitHelp?.action || '',
-        linkUrl: exitHelp?.link || null,
+      if (data.sync?.ok === false) {
+        const syncHelp = data.sync.help || null;
+        showStateOnce(`sync-err:${data.sync.errorCode || ''}:${syncHelp?.title || ''}`, {
+          title: syncHelp?.title || 'The bank still needs you to sign in again',
+          message: syncHelp?.action || data.sync.error || 'Go back to your dashboard tab and try Reconnect again.',
+          linkUrl: syncHelp?.link || null,
+          isError: true,
+        });
+        return;
+      }
+      if (data.lastExit) {
+        const exitHelp = data.lastExit.code ? data.lastExit.help : null;
+        showStateOnce(`exit:${data.lastExit.at || ''}:${data.lastExit.code || ''}`, {
+          title: 'Not finished',
+          message: 'You left Plaid before finishing. Go back to your dashboard tab to try again.',
+          detail: exitHelp?.action || '',
+          linkUrl: exitHelp?.link || null,
+        });
+        return;
+      }
+      showStateOnce('pending:checking', {
+        title: 'Checking with Plaid…',
+        message: 'Waiting for Plaid to confirm your bank connection…',
       });
+      pollTimer = setTimeout(pollStatus, 2000);
       return;
     }
 
@@ -93,7 +120,7 @@
         data.status === 'expired'
           ? 'This link session expired before finishing. Go back to your dashboard tab to start again.'
           : 'Go back to your dashboard tab to try again.';
-      showState({
+      showStateOnce(`term:${data.status}:${data.code || ''}`, {
         title: data.help?.title || fallbackTitle,
         message: data.help?.action || fallbackAction,
         linkUrl: data.help?.link || null,
@@ -102,6 +129,7 @@
       return;
     }
 
+    lastRenderedKey = null;
     showSignedOutOrUnknown();
   }
 

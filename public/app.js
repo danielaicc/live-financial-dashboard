@@ -3006,6 +3006,21 @@ function showHostedWaitingStep(session) {
       noteEl.replaceChildren();
       return;
     }
+    if (data.status === 'pending' && data.sync?.ok === false) {
+      statusEl.textContent = 'Finish in the Plaid tab. This page updates by itself.';
+      const syncHelp = data.sync.help || null;
+      const syncDetail = syncHelp?.action || data.sync.error || 'Try signing in again in the Plaid tab, or click Open Plaid again.';
+      const nodes = [
+        h('strong', { text: syncHelp?.title || 'The bank still needs you to sign in again' }),
+        h('span', { text: syncDetail }),
+      ];
+      if (typeof syncHelp?.link === 'string' && syncHelp.link.startsWith('https://')) {
+        nodes.push(h('a', { href: syncHelp.link, target: '_blank', rel: 'noopener noreferrer', text: 'Open Plaid Dashboard' }));
+      }
+      noteEl.hidden = false;
+      noteEl.replaceChildren(h('div', { class: 'wizard-help', role: 'alert' }, ...nodes));
+      return;
+    }
     if (data.status === 'pending' && data.lastExit) {
       statusEl.textContent = 'Finish in the Plaid tab. This page updates by itself.';
       noteEl.hidden = false;
@@ -3272,7 +3287,11 @@ async function deliverPendingLinkComplete(entry) {
       await loadStatus().catch(() => {});
       await loadMeta().catch(() => {});
       route();
-      showMessage(data.sync?.error || 'The bank still needs you to sign in again.', true);
+      const syncHelp = data.sync?.help;
+      const syncMsg = syncHelp?.title
+        ? (syncHelp.action ? `${syncHelp.title} ${syncHelp.action}` : syncHelp.title)
+        : (data.sync?.error || 'The bank still needs you to sign in again.');
+      showMessage(syncMsg, true);
       return;
     }
   } finally {
@@ -3344,15 +3363,29 @@ async function showRealBankAgreementDialog() {
       );
     }
 
-    const nextSlot = (status.productionConnectionsUsed || 0) + 1;
-    const countText = status.connectionLimit
-      ? `This will use ${nextSlot} of your ${status.connectionLimit} lifetime connections (${status.productionConnectionsUsed} used so far). Removing a connection does not give the slot back.`
-      : 'Depending on your Plaid plan, each linked bank may count toward a limit or a fee.';
-    bodyNodes.push(h('p', { id: 'link-slot-warning', text: countText }));
+    const used = status.productionConnectionsUsed || 0;
+    const limit = status.connectionLimit || 0;
+    const atLimit = limit > 0 && used >= limit;
+    const nextSlot = used + 1;
+    const countText = atLimit
+      ? `You have used all ${limit} lifetime bank connections on Plaid's Trial plan (${used} used so far). Removing a connection does not give a slot back. If you upgraded at Plaid, switch your plan under Manage Plaid keys & setup steps.`
+      : limit > 0
+        ? `This will use ${nextSlot} of your ${limit} lifetime connections (${used} used so far). Removing a connection does not give the slot back.`
+        : 'Depending on your Plaid plan, each linked bank may count toward a limit or a fee.';
+    bodyNodes.push(
+      h('p', {
+        id: 'link-slot-warning',
+        class: atLimit ? 'wizard-help' : undefined,
+        role: atLimit ? 'alert' : undefined,
+        text: countText,
+      })
+    );
     if (linked.length) {
       bodyNodes.push(h('p', { class: 'muted', text: `Already linked: ${linked.join(', ')}.` }));
     }
-    bodyNodes.push(h('p', { class: 'muted', text: 'One login can include several accounts, like checking and a credit card at the same bank.' }));
+    if (!atLimit) {
+      bodyNodes.push(h('p', { class: 'muted', text: 'One login can include several accounts, like checking and a credit card at the same bank.' }));
+    }
 
     const cancelBtn = h('button', {
       type: 'button',
@@ -3377,11 +3410,11 @@ async function showRealBankAgreementDialog() {
     });
 
     renderLinkDialog({
-      title: 'Link a real bank login?',
+      title: atLimit ? 'Bank connection limit reached' : 'Link a real bank login?',
       bodyNodes,
-      actionNodes: [cancelBtn, altBtn, mainBtn],
+      actionNodes: atLimit ? [cancelBtn] : [cancelBtn, altBtn, mainBtn],
       onCancel: () => finish(null),
-      focusId: needsReauth.length ? null : 'link-go-btn',
+      focusId: needsReauth.length ? null : (atLimit ? 'link-cancel-btn' : 'link-go-btn'),
     });
   });
 }
@@ -3448,11 +3481,13 @@ async function openLink(connectionId, { addProducts } = {}) {
     localStorage.setItem('plaidLink', JSON.stringify({
       sessionId: session.sessionId,
       linkToken: session.linkToken,
-      url: session.url,
       connectionId: session.connectionId,
     }));
     await startEmbeddedLink(session);
   } catch (err) {
+    if (err?.data?.code === 'TRIAL_CONNECTION_LIMIT') {
+      loadStatus().catch(() => {});
+    }
     showMessage(formatHelpMessage(err), true);
   }
 }
