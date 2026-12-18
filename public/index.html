@@ -51,6 +51,7 @@
       <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
       <symbol id="i-mark" viewBox="0 0 24 24"><path d="M5 19v-4M10 19V10M15 19v-6M20 19V5"/></symbol>
       <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7"/><path d="M5 10v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V10"/><path d="M9 21v-6h6v6"/></symbol>
     </defs>
   </svg>
 
@@ -71,6 +72,7 @@
         <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
         <a href="#/interest" data-view="interest" class="advanced-only"><svg class="icon"><use href="#i-interest"/></svg>Interest &amp; fees</a>
         <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Cards &amp; groups</a>
+        <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
         <a href="#/loans" data-view="loans" class="advanced-only"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
         <a href="#/import" data-view="import" class="advanced-only"><svg class="icon"><use href="#i-import"/></svg>Import</a>
         <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
@@ -147,6 +149,30 @@
           </section>
           <section class="widget" data-widget="month" data-title="This month">
             <div id="ov-tiles" class="stats"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
+          </section>
+          <section class="widget" data-widget="networth" data-title="Net worth over time">
+            <div class="section-head nw-head">
+              <div>
+                <h2 id="nw-title">Net worth over time</h2>
+                <p id="nw-meta" class="muted hint"></p>
+              </div>
+              <div class="nw-controls">
+                <div class="range-pills" id="nw-ranges" role="group" aria-label="History range">
+                  <button type="button" data-days="30">30d</button>
+                  <button type="button" data-days="90" class="active">90d</button>
+                  <button type="button" data-days="365">1y</button>
+                  <button type="button" data-days="all">All</button>
+                </div>
+                <select id="nw-account" class="scope-select" aria-label="Account history">
+                  <option value="">All accounts</option>
+                </select>
+                <label class="switch advanced-only"><input type="checkbox" id="nw-breakdown" checked> Assets &amp; debt</label>
+              </div>
+            </div>
+            <div id="ov-networth" class="chart"></div>
+            <div id="nw-legend" class="legend"></div>
+            <ul id="nw-events" class="nw-events advanced-only" hidden></ul>
+            <div id="nw-accounts" class="nw-accounts"></div>
           </section>
           <section class="widget" data-widget="trend" data-title="Last 12 months">
             <div class="section-head"><h2>Last 12 months</h2><span class="muted hint">Tap a month to open it</span></div>
@@ -325,6 +351,67 @@
         </section>
       </div>
 
+      <!-- ASSETS & REAL ESTATE -->
+      <div class="view" data-view="assets" hidden>
+        <div class="page-head">
+          <h1>Assets &amp; home</h1>
+          <div class="head-actions">
+            <button type="button" id="as-add-toggle" class="primary"><svg class="icon"><use href="#i-plus"/></svg>Add home</button>
+          </div>
+        </div>
+        <div id="as-summary" class="stats panel"></div>
+        <section class="panel" id="as-add-panel" hidden>
+          <h2>Add a home or property</h2>
+          <p class="muted lead">Enter an address to track its value and home equity. Works with or without a RentCast API key — add Zillow, Redfin, appraisal, or manual estimates anytime.</p>
+          <form id="as-add-form" class="entry-form">
+            <label class="field wide">Street address <input name="address_line1" required placeholder="742 Maple Ridge Dr" maxlength="160"></label>
+            <label class="field">Unit / Apt (optional) <input name="address_line2" placeholder="Unit 2B" maxlength="80"></label>
+            <label class="field">City <input name="city" required placeholder="Austin" maxlength="80"></label>
+            <label class="field">State <input name="state" required placeholder="TX" maxlength="40"></label>
+            <label class="field">ZIP / Postal code <input name="postal_code" required placeholder="78704" maxlength="20"></label>
+            <label class="field">Display name (optional) <input name="name" placeholder="Primary home" maxlength="60"></label>
+            <label class="field">Property type
+              <select name="property_type" id="as-property-type">
+                <option value="single_family">Single-family home</option>
+                <option value="condo">Condo</option>
+                <option value="townhouse">Townhouse</option>
+                <option value="multi_family">Multi-family</option>
+                <option value="land">Land</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <label class="field">Beds <input name="beds" type="number" step="0.5" min="0" placeholder="3"></label>
+            <label class="field">Baths <input name="baths" type="number" step="0.5" min="0" placeholder="2.5"></label>
+            <label class="field">Sq ft <input name="sqft" type="number" step="1" min="0" placeholder="2100"></label>
+            <label class="field">Year built <input name="year_built" type="number" step="1" min="1600" max="2100" placeholder="2015"></label>
+            <label class="field">Estimated value ($) <input name="initial_value" inputmode="decimal" placeholder="450000"></label>
+            <label class="field">Estimate source
+              <select name="initial_source">
+                <option value="manual">Manual estimate</option>
+                <option value="zillow">Zillow Zestimate</option>
+                <option value="redfin">Redfin Estimate</option>
+                <option value="realtor">Realtor.com</option>
+                <option value="appraisal">Appraisal</option>
+                <option value="tax_assessment">Tax assessment</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <label class="field">Linked mortgage (optional)
+              <select name="linked_mortgage_account_id" id="as-mortgage-select">
+                <option value="">None</option>
+              </select>
+            </label>
+            <label class="field">Purchase price ($) <input name="purchase_price" inputmode="decimal" placeholder="395000"></label>
+            <label class="field">Purchase date <input name="purchase_date" type="date"></label>
+            <div class="wide actions">
+              <button type="submit" class="primary">Save property</button>
+              <button type="button" id="as-add-cancel" class="ghost">Cancel</button>
+            </div>
+          </form>
+        </section>
+        <div id="as-list" class="property-list"></div>
+      </div>
+
       <!-- LOANS -->
       <div class="view" data-view="loans" hidden>
         <div class="page-head"><h1>Loans &amp; gifts</h1></div>
@@ -333,7 +420,7 @@
           <div class="stats">
             <div class="stat"><span>Still owed on loans</span><strong id="me-owed">—</strong></div>
             <div class="stat"><span>Gifts received</span><strong id="me-gifts">—</strong></div>
-            <div class="stat"><span>Cash after loans owed</span><strong id="me-net">—</strong></div>
+            <div class="stat"><span>Cash minus cards, loans &amp; owed to people</span><strong id="me-net">—</strong></div>
           </div>
           <ul id="me-people" class="people"></ul>
 
@@ -446,6 +533,9 @@
           <p class="muted lead">Plaid can share each card's APR, last statement, minimum payment and due date. If a bank shows a button here, it needs a one-time OK: click it, approve in Plaid, done. It does <strong>not</strong> count as a new bank connection.</p>
           <ul id="apr-connections" class="connections"></ul>
         </section>
+        <section class="panel advanced-only" id="rentcast-section" hidden>
+          <div id="rentcast-panel"></div>
+        </section>
         <section class="panel" id="password-section" hidden>
           <div id="password-panel"></div>
         </section>
@@ -532,6 +622,7 @@
   <div id="more-sheet" class="sheet" popover>
     <div class="sheet-grip" aria-hidden="true"></div>
     <nav class="sheet-nav" aria-label="More">
+      <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
       <a href="#/loans" data-view="loans" class="advanced-only"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
       <a href="#/import" data-view="import" class="advanced-only"><svg class="icon"><use href="#i-import"/></svg>Import</a>
       <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>

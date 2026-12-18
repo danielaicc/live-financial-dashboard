@@ -778,3 +778,77 @@ table.stack td > .tag { align-self: flex-start; }
 .link-btn:hover { opacity: 0.85; }
 .link-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 
+/* ---------- Net worth bar & over-time chart (#20) ---------- */
+.sheet-bar .cash { background: var(--c-income); }
+.sheet-bar .investments { background: var(--s0); }
+.sheet-bar .real_estate { background: var(--s5); }
+.sheet-bar .other_assets { background: var(--s4); }
+.sheet-bar .credit_cards { background: var(--c-interest); }
+.sheet-bar .loans { background: var(--s2); }
+.sw.c-real-estate, .line-end-dot.c-real-estate, .hover-dot.c-real-estate { background: var(--s5); fill: var(--s5); }
+.sw.c-other, .line-end-dot.c-other, .hover-dot.c-other { background: var(--s4); fill: var(--s4); }
+.sw.c-s1 { background: var(--s1); }
+.sw.c-s2 { background: var(--s2); }
+.sw.c-net, .line-end-dot.c-net, .hover-dot.c-net { background: var(--accent); fill: var(--accent); }
+.sw.c-assets, .line-end-dot.c-assets, .hover-dot.c-assets { background: var(--c-income); fill: var(--c-income); }
+.sw.c-debt, .line-end-dot.c-debt, .hover-dot.c-debt { background: var(--c-interest); fill: var(--c-interest); }
+
+.nw-head { align-items: flex-start; gap: 12px; }
+.nw-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.range-pills { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: var(--surface-3); }
+.range-pills button {
+  height: 28px; padding: 0 10px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--muted); font-size: 13px; font-weight: 550;
+}
+.range-pills button:hover { background: color-mix(in oklch, var(--surface) 60%, transparent); color: var(--text); }
+.range-pills button.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px oklch(0 0 0 / 0.08); }
+
+.line-svg { display: block; overflow: visible; touch-action: pan-y; }
+.line-path { stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
+.line-path.c-net { stroke: var(--accent); }
+.line-path.c-assets { stroke: var(--c-income); stroke-width: 1.75; }
+.line-path.c-debt { stroke: var(--c-interest); stroke-width: 1.75; }
+.line-path.dashed { stroke-dasharray: 5 4; }
+.line-area.c-net { fill: color-mix(in oklch, var(--accent) 12%, transparent); }
+.event-guide { stroke: var(--s1); stroke-width: 1.25; stroke-dasharray: 3 3; opacity: 0.75; }
+.event-dot { fill: var(--s1); }
+.hover-guide { stroke: var(--line-strong); stroke-width: 1; }
+.hover-dot { stroke: var(--surface); stroke-width: 2; }
+.tip-event { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); color: var(--warn); font-size: 12px; display: block !important; }
+
+.nw-events { list-style: none; margin: 10px 0 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line); display: grid; gap: 4px; font-size: 13px; }
+.nw-events li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.nw-events .event-tag { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); }
+.nw-accounts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.nw-acct-pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px;
+  border-radius: 999px; font-size: 12.5px; background: var(--surface-2); border: 1px solid var(--line); color: var(--text);
+}
+.nw-acct-pill:hover { border-color: var(--line-strong); background: var(--surface-3); }
+.nw-acct-pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+
+/* ---------- Assets & real estate (#73) ---------- */
+.property-list { display: grid; gap: 16px; }
+.property-card { display: grid; gap: 14px; }
+.property-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.property-head h2 { margin: 0 0 2px; font-size: 1.15rem; }
+.property-meta { font-size: 13.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.property-stats { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+.property-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.property-links .button { height: 32px; font-size: 13px; padding: 0 12px; }
+.property-advanced { border-top: 1px solid var(--line); padding-top: 14px; display: grid; gap: 14px; }
+.property-strategy-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: end; }
+.property-range-note { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.stale-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 550; padding: 2px 8px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); }
+.rc-panel { display: grid; gap: 12px; }
+.rc-panel h2 { margin: 0; }
+.rc-panel p { margin: 0; }
+.rc-quota { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 13.5px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line); }
+
+@media (max-width: 640px) {
+  .nw-controls { width: 100%; }
+  .nw-controls .scope-select { flex: 1 1 140px; min-width: 0; }
+  .property-stats .stat { border-left: 0; border-top: 1px solid var(--line); }
+  .property-stats .stat:first-child { border-top: 0; }
+}
+

@@ -12,6 +12,8 @@ import { addFileAccount } from '../src/services/accounts.js';
 import { saveGroup } from '../src/services/accountSettings.js';
 import { addManualEntry, addRepayment } from '../src/services/manualEntries.js';
 import { commitImport, planImport, readFile } from '../src/services/imports.js';
+import { addPropertyValuation, createProperty } from '../src/services/properties.js';
+import { createFakePropertyProvider } from '../src/properties/fake.js';
 import {
   CANARIES,
   assertNoCanaries,
@@ -108,6 +110,8 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       s.plaid.secrets.production = CANARIES.plaidProductionSecret;
       s.plaid.verifiedAt.production = '2026-12-04T18:00:00Z';
       s.plaid.liveSince = '2026-12-04T18:05:00Z';
+      s.rentcast.apiKey = CANARIES.rentcastApiKey;
+      s.rentcast.verifiedAt = '2026-12-04T18:00:00Z';
       s.password = {
         algo: 'scrypt',
         N: 32768,
@@ -141,6 +145,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       loadDotenv: false,
       dataDir: dir,
       plaidFactory: (cfg) => createPlaidClient({ ...cfg, adapter }),
+      propertyProvider: createFakePropertyProvider(),
     });
 
     try {
@@ -207,6 +212,25 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       const seededBackupFilename = path.basename(
         backupDatabase(db, runtime.current.config.databasePath, 'canary', { manual: true })
       );
+      const seededProperty = createProperty(db, {
+        name: 'Canary Home',
+        address_line1: '100 Canary Way',
+        city: 'Austin',
+        state: 'TX',
+        postal_code: '78704',
+        initial_value_cents: 45000000,
+      }, { environment: 'production' });
+      const seededValuation = addPropertyValuation(db, seededProperty.id, {
+        source: 'zillow',
+        value_cents: 45500000,
+      }, { environment: 'production' });
+      const seededPropertyToDelete = createProperty(db, {
+        name: 'Delete Me Home',
+        address_line1: '200 Delete Ln',
+        city: 'Austin',
+        state: 'TX',
+        postal_code: '78704',
+      }, { environment: 'production' });
 
       const base = `http://127.0.0.1:${addrs.main.port}`;
       const loginRes = await fetch(`${base}/login`, {
@@ -229,6 +253,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         CANARIES.linkToken,
         CANARIES.hostedLinkUrl,
         CANARIES.itemId,
+        CANARIES.rentcastApiKey,
       ];
 
       // Every single registered route is given valid inputs and its exact expected 2xx status.
@@ -445,10 +470,67 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             body: { localFilename: seededBackupFilename, confirm: true },
             failBody: { localFilename: seededBackupFilename, confirm: false },
           },
+          // #20 + #73 Balance history, real estate properties & RentCast setup routes (12)
+          'GET /api/balance-history': { expectedStatus: 200 },
+          'GET /api/properties': { expectedStatus: 200 },
+          'POST /api/properties': {
+            expectedStatus: 201,
+            body: {
+              name: 'Sweep Home',
+              address_line1: '300 Sweep Rd',
+              city: 'Austin',
+              state: 'TX',
+              postal_code: '78704',
+            },
+            failBody: { address_line1: '' },
+          },
+          'POST /api/properties/:id/update': {
+            expectedStatus: 200,
+            params: { id: seededProperty.id },
+            body: { beds: 4, baths: 3 },
+            failBody: { estimate_strategy: 'bogus' },
+          },
+          'POST /api/properties/:id/valuations': {
+            expectedStatus: 201,
+            params: { id: seededProperty.id },
+            body: { source: 'redfin', value: '460000' },
+            failBody: { source: 'bogus', value: -5 },
+          },
+          'POST /api/properties/:id/valuations/:valId/delete': {
+            expectedStatus: 200,
+            params: { id: seededProperty.id, valId: seededValuation.valuation_id },
+            body: {},
+          },
+          'POST /api/properties/:id/refresh': {
+            expectedStatus: 200,
+            params: { id: seededProperty.id },
+            body: {},
+          },
+          'POST /api/properties/:id/delete': {
+            expectedStatus: 200,
+            params: { id: seededPropertyToDelete.id },
+            body: {},
+          },
+          'GET /api/setup/rentcast': { expectedStatus: 200 },
+          'POST /api/setup/rentcast/key': {
+            expectedStatus: 200,
+            body: { apiKey: CANARIES.rentcastApiKey },
+            failBody: { apiKey: '' },
+          },
+          'POST /api/setup/rentcast/settings': {
+            expectedStatus: 200,
+            body: { monthlyCap: 40, autoRefresh: true },
+            failBody: { monthlyCap: 99 },
+          },
+          'POST /api/setup/rentcast/remove': {
+            expectedStatus: 200,
+            body: { confirm: true },
+            failBody: { confirm: false },
+          },
         },
       });
 
-      assert.equal(routeCount, 58, `expected all 58 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 70, `expected all 70 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

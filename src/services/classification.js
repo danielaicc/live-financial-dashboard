@@ -54,6 +54,7 @@ export function accountGroup(a) {
   if (a.kind === 'liability') return a.type === 'credit' ? 'credit_cards' : 'loans';
   if (a.type === 'depository') return 'cash';
   if (a.type === 'investment') return 'investments';
+  if (a.type === 'real_estate') return 'real_estate';
   return 'other_assets';
 }
 
@@ -61,12 +62,14 @@ export function accountGroup(a) {
  * Net worth and its parts, from the latest balance of each account plus
  * `owedToPeopleCents`, the money still owed on manual loans (money someone
  * paid for you that you'll repay). Gifts are not owed, so they don't change
- * net worth.
+ * net worth. Mortgages stay in `loans_cents` while properties stay in
+ * `real_estate_cents` so home equity is never double-counted.
  */
 export function balanceSheet(accounts, owedToPeopleCents = 0) {
   const t = {
     cash_cents: 0,
     investments_cents: 0,
+    real_estate_cents: 0,
     other_assets_cents: 0,
     credit_cards_cents: 0,
     loans_cents: 0,
@@ -77,7 +80,7 @@ export function balanceSheet(accounts, owedToPeopleCents = 0) {
     t[`${accountGroup(a)}_cents`] += a.current_cents;
   }
   t.owed_to_people_cents = Math.max(0, owedToPeopleCents || 0);
-  const assets = t.cash_cents + t.investments_cents + t.other_assets_cents;
+  const assets = t.cash_cents + t.investments_cents + t.real_estate_cents + t.other_assets_cents;
   const debt = t.credit_cards_cents + t.loans_cents + t.owed_to_people_cents;
   return { ...t, total_assets_cents: assets, total_debt_cents: debt, net_worth_cents: assets - debt };
 }

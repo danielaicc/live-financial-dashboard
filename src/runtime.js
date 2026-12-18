@@ -64,6 +64,8 @@ import {
   createBackupsService,
   prepareRestoredStagingDb,
 } from './services/backups.js';
+import { createRentCastClient } from './properties/rentcast.js';
+import { createRentCastService, createRentCastSetupRoutes } from './properties/setup.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FOLLOW_UP_WINDOW_MS = 10 * 60 * 1000;
@@ -301,6 +303,7 @@ export function createRuntime({
   createPlaid = createPlaidClient,
   plaidFactory = createPlaid,
   createPlaidSetup = createPlaidSetupService,
+  propertyProvider = createRentCastClient(),
   createMcpApp = createMcpHttpApp,
   createRouteGroups,
   linkGuard,
@@ -601,6 +604,8 @@ export function createRuntime({
           const cur = store.read();
           const hasOtherData =
             Object.keys(cur.counters.productionConnections).length > 0 ||
+            Object.keys(cur.counters.rentcastCalls || {}).length > 0 ||
+            Boolean(cur.rentcast?.apiKey) ||
             Boolean(cur.password) ||
             Boolean(cur.web.publicUrl) ||
             Boolean(cur.onboarding.completedAt);
@@ -655,6 +660,8 @@ export function createRuntime({
           const cur = store.read();
           const hasOtherData =
             Object.keys(cur.counters.productionConnections).length > 0 ||
+            Object.keys(cur.counters.rentcastCalls || {}).length > 0 ||
+            Boolean(cur.rentcast?.apiKey) ||
             Boolean(cur.plaid.clientId) ||
             Boolean(cur.plaid.secrets.sandbox) ||
             Boolean(cur.plaid.secrets.production) ||
@@ -1416,6 +1423,68 @@ export function createRuntime({
       });
       const backupRoutes = createBackupRoutes({ backupsService });
 
+      const rentcastService = createRentCastService({
+        provider: propertyProvider,
+        now,
+        getPublicView(monthKey) {
+          return buildPublicViewFromStore(monthKey);
+        },
+        readRentCastSecret() {
+          return store.read().rentcast?.apiKey ?? null;
+        },
+        saveApiKey({ apiKey, verifiedAt }) {
+          store.update((s) => {
+            s.rentcast.apiKey = apiKey;
+            s.rentcast.verifiedAt = verifiedAt;
+          });
+        },
+        saveSettings(patch) {
+          store.update((s) => {
+            if (patch.monthlyCap !== undefined) s.rentcast.monthlyCap = patch.monthlyCap;
+            if (patch.autoRefresh !== undefined) s.rentcast.autoRefresh = patch.autoRefresh;
+          });
+        },
+        removeApiKey() {
+          store.update((s) => {
+            s.rentcast.apiKey = null;
+            s.rentcast.verifiedAt = null;
+          });
+        },
+        reserveMonthlyCall(monthKey) {
+          let result = { allowed: false, used: 0, cap: 45 };
+          store.update((s) => {
+            const cap = s.rentcast.monthlyCap ?? 45;
+            const used = s.counters.rentcastCalls[monthKey] ?? 0;
+            if (used >= cap) {
+              result = { allowed: false, used, cap };
+              return;
+            }
+            s.counters.rentcastCalls[monthKey] = used + 1;
+            result = { allowed: true, used: used + 1, cap };
+          });
+          return result;
+        },
+        isRemoteRequest: (req) => Boolean(req?.isPublicListener || webLogin?.isRemote?.(req)),
+        isRecentSignIn: (req) => {
+          if (!webLogin) return true;
+          return Boolean(webLogin.checkRecentSignIn(req));
+        },
+      });
+      function buildPublicViewFromStore(monthKey) {
+        const s = store.read();
+        const cap = s.rentcast?.monthlyCap ?? 45;
+        const used = s.counters?.rentcastCalls?.[monthKey] ?? 0;
+        return {
+          configured: Boolean(s.rentcast?.apiKey),
+          verifiedAt: s.rentcast?.verifiedAt ?? null,
+          monthlyCap: cap,
+          callsUsedThisMonth: used,
+          callsRemaining: Math.max(0, cap - used),
+          autoRefresh: Boolean(s.rentcast?.autoRefresh),
+        };
+      }
+      const rentcastRoutes = createRentCastSetupRoutes({ rentcastService });
+
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
       // never the settings store, the resolved configuration, or the runtime.
       const builtInRoutes = [
@@ -1424,6 +1493,7 @@ export function createRuntime({
         linkSessionRoutes,
         passwordRoutes,
         backupRoutes,
+        rentcastRoutes,
       ];
       const extra = createRouteGroups
         ? createRouteGroups({
@@ -1448,6 +1518,7 @@ export function createRuntime({
         clientFingerprint: fp,
         connectionLimit: config.plaid.connectionLimit,
         getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
+        refreshProperty: (id) => rentcastService.refreshProperty(db, config.plaid.env, id),
         allowedHosts: config.allowedHosts,
         routes: [...builtInRoutes, ...(extra.routes || [])],
         capabilities: {
@@ -1456,6 +1527,7 @@ export function createRuntime({
           linkSessions: true,
           password: true,
           backups: true,
+          realEstateSetup: true,
           ...(extra.capabilities || {}),
         },
       });

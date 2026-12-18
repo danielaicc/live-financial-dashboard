@@ -39,6 +39,20 @@ import * as manualEntries from './services/manualEntries.js';
 import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance } from './services/accounts.js';
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
+import { balanceHistoryDetailed } from './services/dashboard.js';
+import {
+  ESTIMATE_STRATEGIES,
+  PROPERTY_TYPES,
+  PropertyError,
+  VALUATION_SOURCES,
+  addPropertyValuation,
+  createProperty,
+  deleteProperty,
+  deletePropertyValuation,
+  listProperties,
+  netWorthBreakdown,
+  updateProperty,
+} from './services/properties.js';
 
 const MONEY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
 const toCentsParam = (v, name) => {
@@ -70,7 +84,7 @@ function filterFromQuery(db, q) {
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-const CAPABILITY_NAMES = ['plaidSetup', 'linkSessions', 'password', 'diagnostics', 'backups'];
+const CAPABILITY_NAMES = ['plaidSetup', 'linkSessions', 'password', 'diagnostics', 'backups', 'realEstateSetup'];
 
 /**
  * Checks whether an `Origin` header matches the request's `Host` header
@@ -116,6 +130,7 @@ export function createApp({
   linkMode = 'auto',
   clientFingerprint = null,
   getProductionConnectionsUsed,
+  refreshProperty,
   updates,
   version,
   instanceId,
@@ -460,6 +475,83 @@ export function createApp({
     res.json(r);
   });
 
+  // --- Net worth history & real estate properties ----------------------------
+  app.get('/api/balance-history', (req, res) => {
+    const rawDays = req.query.days;
+    const days = rawDays === 'all' ? 'all' : rawDays != null && rawDays !== '' ? Number(rawDays) : 90;
+    const accountId = req.query.accountId != null && req.query.accountId !== '' ? Number(req.query.accountId) : null;
+    if (accountId != null && (!Number.isInteger(accountId) || accountId <= 0)) {
+      throw new SettingsError('Account id must be a positive whole number.');
+    }
+    res.json(balanceHistoryDetailed(db, env, { days, accountId, manual: manualEntries }));
+  });
+
+  app.get('/api/properties', (req, res) => {
+    const properties = listProperties(db, env);
+    const summary = netWorthBreakdown(db, env, { manual: manualEntries });
+    const liabilityAccounts = accountsDetailed(db, env)
+      .filter((a) => a.kind === 'liability')
+      .map((a) => ({
+        id: a.id,
+        name: a.display_name,
+        institution: a.institution,
+        type: a.type,
+        subtype: a.subtype,
+        balance_cents: a.balance_cents,
+      }));
+    res.json({
+      properties,
+      summary,
+      property_types: PROPERTY_TYPES,
+      estimate_strategies: ESTIMATE_STRATEGIES,
+      valuation_sources: VALUATION_SOURCES,
+      liability_accounts: liabilityAccounts,
+    });
+  });
+
+  app.post('/api/properties', (req, res) => {
+    const property = createProperty(db, req.body ?? {}, { environment: env });
+    res.status(201).json({ property });
+  });
+
+  app.post('/api/properties/:id/update', (req, res) => {
+    const property = updateProperty(db, req.params.id, req.body ?? {}, { environment: env });
+    if (!property) return res.status(404).json({ error: 'Property not found.' });
+    res.json({ property });
+  });
+
+  app.post('/api/properties/:id/valuations', (req, res) => {
+    const saved = addPropertyValuation(db, req.params.id, req.body ?? {}, { environment: env });
+    if (!saved) return res.status(404).json({ error: 'Property not found.' });
+    res.status(201).json(saved);
+  });
+
+  app.post('/api/properties/:id/valuations/:valId/delete', (req, res) => {
+    const property = deletePropertyValuation(db, req.params.id, req.params.valId, { environment: env });
+    if (!property) return res.status(404).json({ error: 'Valuation not found.' });
+    res.json({ property });
+  });
+
+  app.post('/api/properties/:id/refresh', async (req, res, next) => {
+    try {
+      if (typeof refreshProperty !== 'function') {
+        return res.status(409).json({
+          code: 'RENTCAST_NOT_CONFIGURED',
+          error: 'Add your free RentCast API key in Settings (or enter estimates manually).',
+        });
+      }
+      const r = await refreshProperty(req.params.id);
+      res.status(r.status).json(r.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/properties/:id/delete', (req, res) => {
+    if (!deleteProperty(db, req.params.id)) return res.status(404).json({ error: 'Property not found.' });
+    res.json({ deleted: true });
+  });
+
   // Optional server-only route groups handed in by the runtime (architecture D12).
   for (const register of routes) {
     register(app);
@@ -484,6 +576,9 @@ export function createApp({
     if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400 && 'body' in err)) {
       console.error(err.name || 'SyntaxError');
       return res.status(400).json({ error: 'Invalid JSON request body.' });
+    }
+    if (err instanceof PropertyError) {
+      return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
       || err instanceof UiSettingsError) {
