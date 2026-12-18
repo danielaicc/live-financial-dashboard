@@ -65,6 +65,8 @@ const DEFAULT_SYNC_INITIAL_DELAY_MS = 10_000;
 const DEFAULT_LISTENER_CLOSE_GRACE_MS = 2_000;
 const DEFAULT_STOP_CONNECTION_GRACE_MS = 250;
 const DEFAULT_STOP_SYNC_WAIT_MS = 1_000;
+const DEFAULT_STOP_EXCHANGE_WAIT_MS = 1_600;
+const DEFAULT_RELOAD_LINK_WAIT_MS = 35_000;
 
 function normalizeDbKey(databasePath) {
   return databasePath === ':memory:' ? ':memory:' : path.resolve(databasePath);
@@ -297,6 +299,9 @@ export function createRuntime({
   syncInitialDelayMs = DEFAULT_SYNC_INITIAL_DELAY_MS,
   listenerCloseGraceMs = DEFAULT_LISTENER_CLOSE_GRACE_MS,
   stopConnectionGraceMs = DEFAULT_STOP_CONNECTION_GRACE_MS,
+  stopSyncWaitMs = DEFAULT_STOP_SYNC_WAIT_MS,
+  stopExchangeWaitMs = DEFAULT_STOP_EXCHANGE_WAIT_MS,
+  reloadLinkWaitMs = DEFAULT_RELOAD_LINK_WAIT_MS,
   selfTestTimeoutMs,
   autoPollLinkSessions = true,
   log = console.log,
@@ -1232,7 +1237,10 @@ export function createRuntime({
         error,
       });
       gen.linkSessions = linkSessions;
-      const linkSessionRoutes = createLinkSessionRoutes({ linkSessions });
+      const linkSessionRoutes = createLinkSessionRoutes({
+        linkSessions,
+        getCurrentLinkSessions: () => (current && !current.closed ? current.linkSessions : null),
+      });
 
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
       // never the settings store, the resolved configuration, or the runtime.
@@ -1392,7 +1400,13 @@ export function createRuntime({
         await linkGuard.pauseLinkWork?.();
         linkGuardPaused = true;
       }
-      await oldGen.linkSessions?.waitForInFlightExchange();
+      await oldGen.linkSessions?.waitForInFlightExchange(reloadLinkWaitMs);
+      if (oldGen.linkSessions?.hasActiveWork?.()) {
+        const err = new Error('Timed out waiting for a bank link operation to finish. Try again in a moment.');
+        err.statusCode = 503;
+        err.code = 'LINK_WAIT_TIMEOUT';
+        throw err;
+      }
       if (linkGuard) {
         await linkGuard.waitForInFlightExchange?.();
       }
@@ -1610,6 +1624,9 @@ export function createRuntime({
     started = false;
     nextSyncDueAt = null;
     pendingFollowUps.clear();
+    const stopStartedAt = Date.now();
+    // Pause link work immediately so no new poll ticks or exchanges start during socket close.
+    current?.linkSessions?.pauseLinkWork?.({ forStop: true });
     resumeLinkDispatch();
 
     const serversToClose = [mainServer, publicServer, mcpServer, ...retiringServers].filter(Boolean);
@@ -1626,12 +1643,20 @@ export function createRuntime({
     if (current) {
       const gen = current;
       current = null;
-      gen.linkSessions?.pauseLinkWork?.();
+      gen.linkSessions?.pauseLinkWork?.({ forStop: true });
       gen.cancelAllTimers();
       await Promise.all([
-        gen.linkSessions?.waitForInFlightExchange?.(DEFAULT_STOP_SYNC_WAIT_MS),
-        gen.waitForActiveSyncs(DEFAULT_STOP_SYNC_WAIT_MS),
+        gen.linkSessions?.waitForInFlightExchange?.(stopSyncWaitMs),
+        gen.waitForActiveSyncs(stopSyncWaitMs),
       ]);
+      // Keep the DB open for an in-flight exchange up to stopExchangeWaitMs (inside D5's 2s
+      // hard shutdown limit) so a slightly slow Plaid answer still saves its access token.
+      if (gen.linkSessions?.hasInFlightExchange?.()) {
+        const remainingExchangeMs = Math.max(0, stopExchangeWaitMs - (Date.now() - stopStartedAt));
+        if (remainingExchangeMs > 0) {
+          await gen.linkSessions.waitForOnlyExchanges(remainingExchangeMs);
+        }
+      }
       gen.linkSessions?.retire?.();
       gen.closeDbNow();
     }
