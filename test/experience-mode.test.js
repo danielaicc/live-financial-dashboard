@@ -109,7 +109,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
       mobile: false,
     });
     await cdp.send('Page.navigate', { url: `${url}/#/overview` });
-    await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'simple' && Boolean(document.querySelector('.side-foot [data-mode-set="simple"]'))`);
+    await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'simple' && typeof document.querySelector('.side-foot [data-mode-set="simple"]')?.onclick === 'function' && typeof document.querySelector('.side-foot [data-mode-set="advanced"]')?.onclick === 'function'`);
     await cdp.waitFor(`document.querySelector('#ov-grid > [data-widget="balance"]')?.dataset.size === 'full'`);
 
     const initialDesktop = await cdp.evalJs(`(() => {
@@ -224,7 +224,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
       mobile: true,
     });
     await cdp.send('Page.reload', { ignoreCache: true });
-    await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'simple' && Boolean(document.querySelector('.tabbar [data-more]'))`);
+    await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'simple' && Boolean(document.querySelector('.tabbar [data-more]')) && typeof document.querySelector('#more-sheet [data-mode-set="advanced"]')?.onclick === 'function' && typeof document.querySelector('#more-sheet [data-mode-set="simple"]')?.onclick === 'function'`);
 
     const mobileSimple = await cdp.evalJs(`(() => ({
       interestTabDisplay: getComputedStyle(document.querySelector('.tabbar a[data-view="interest"]')).display,
