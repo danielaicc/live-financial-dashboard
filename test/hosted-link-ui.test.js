@@ -476,7 +476,7 @@ test('PR-09 (Browser): H3 embedded fallbacks (same session on FAIL_OAUTH, OPEN_O
 
   // 2. Test H2 sturdy in-page complete surviving reload, network error, further-result sessionId, AND 401 sign-in on remote port!
   await cdp.send('Page.navigate', { url: `${remoteBase}/login.html` });
-  await waitForNav(cdp, `location.pathname === '/login.html' && Boolean(document.getElementById('password') && document.getElementById('password').offsetParent !== null)`);
+  await waitForNav(cdp, `location.pathname === '/login.html' && Boolean(document.getElementById('password') && document.getElementById('password').offsetParent !== null) && typeof document.getElementById('login-form')?.onsubmit === 'function'`);
   await focusElement(cdp, '#password');
   await cdp.typeText(password);
   await cdp.pressKey('Enter', 'Enter', 13);
@@ -623,7 +623,7 @@ test('PR-09 (Browser): H3 embedded fallbacks (same session on FAIL_OAUTH, OPEN_O
   await cdp.evalJs(`window.__plaidOpts.onSuccess('pub-survive-401', { link_session_id: 'att-survive-401' })`);
   await waitForNav(
     cdp,
-    `location.pathname === '/login.html' && Boolean(document.getElementById('password') && document.getElementById('password').offsetParent !== null)`,
+    `location.pathname === '/login.html' && Boolean(document.getElementById('password') && document.getElementById('password').offsetParent !== null) && typeof document.getElementById('login-form')?.onsubmit === 'function'`,
     15_000
   );
 
