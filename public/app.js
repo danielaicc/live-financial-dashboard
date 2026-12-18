@@ -396,19 +396,26 @@ function applyExperienceModeButtons() {
   }
 }
 
+let experienceModeSeq = 0;
+
 async function loadExperienceMode() {
+  const seq = ++experienceModeSeq;
+  let loaded = 'simple';
   try {
     const { value } = await request(`/api/ui-settings/${EXPERIENCE_MODE_KEY}`);
-    experienceMode = normalizeExperienceMode(value);
+    loaded = normalizeExperienceMode(value);
   } catch {
-    experienceMode = 'simple';
+    loaded = 'simple';
   }
+  if (seq !== experienceModeSeq) return;
+  experienceMode = loaded;
   applyExperienceModeButtons();
 }
 
 function setExperienceMode(nextMode, { persist = true, announce = false } = {}) {
   const target = nextMode === 'advanced' ? 'advanced' : 'simple';
   if (target === experienceMode) return;
+  experienceModeSeq += 1;
   flushSaveLayout();
   layoutCache[experienceMode] = structuredClone(layout);
   experienceMode = target;
