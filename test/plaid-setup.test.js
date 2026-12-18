@@ -238,11 +238,13 @@ test('PR-06: Sandbox self-test succeeds without touching DB, fails at each step,
     loadDotenv: false,
     dataDir: dir,
     plaidFactory: fakeAcct.factory,
-    selfTestTimeoutMs: 120,
     log: () => {},
     warn: () => {},
     error: () => {},
   });
+
+  let timeoutRuntime = null;
+  let releaseHeldTimeout;
 
   try {
     const addrs = await runtime.start();
@@ -304,17 +306,57 @@ test('PR-06: Sandbox self-test succeeds without touching DB, fails at each step,
     assert.equal(f4.json.checks.find((c) => c.id === 'read_accounts').ok, true);
     assert.equal(f4.json.checks.find((c) => c.id === 'clean_up').ok, false);
 
-    // Timeout enforcement.
+    // Timeout enforcement on a dedicated runtime so normal steps never race a tight 120ms deadline
+    // under heavy concurrent load: hold createSandboxPublicToken until the self-test aborts it.
+    await runtime.stop();
     fakeAcct.state.selfTestFailure = null;
-    fakeAcct.state.selfTestDelayMs = 250;
-    const fTimeout = await jsonReq(base, '/api/setup/plaid/self-test', { method: 'POST', body: {} });
+    let signalAborted = false;
+    timeoutRuntime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      selfTestTimeoutMs: 120,
+      plaidFactory: (cfg) => {
+        const inner = fakeAcct.factory(cfg);
+        return {
+          ...inner,
+          createSandboxPublicToken(_instId, _products, opts = {}) {
+            return new Promise((resolve) => {
+              const done = () => {
+                releaseHeldTimeout = null;
+                resolve({ publicToken: 'public-sandbox-late-tok' });
+              };
+              releaseHeldTimeout = done;
+              if (opts.signal?.aborted) {
+                signalAborted = true;
+                done();
+              } else {
+                opts.signal?.addEventListener(
+                  'abort',
+                  () => {
+                    signalAborted = true;
+                    done();
+                  },
+                  { once: true }
+                );
+              }
+            });
+          },
+        };
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    const tAddrs = await timeoutRuntime.start();
+    const tBase = `http://127.0.0.1:${tAddrs.main.port}`;
+    const fTimeout = await jsonReq(tBase, '/api/setup/plaid/self-test', { method: 'POST', body: {} });
     assert.equal(fTimeout.status, 422);
     assert.equal(fTimeout.json.ok, false);
-    fakeAcct.state.selfTestDelayMs = 0;
-
-    // Wait for delayed promise to settle cleanly before stopping.
-    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(signalAborted, true, 'self-test timeout must abort the in-flight Plaid request');
   } finally {
+    releaseHeldTimeout?.();
+    await timeoutRuntime?.stop();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1881,75 +1923,106 @@ test('PR-06 (Item 6): self-test and key-check enforce deadline, abort slow calls
   const hangPromise = new Promise((r) => {
     releaseHang = r;
   });
+  let releaseLateExchange;
+  const lateExchangePromise = new Promise((r) => {
+    releaseLateExchange = r;
+  });
+  let onLateRemoved;
+  const lateRemovedPromise = new Promise((r) => {
+    onLateRemoved = r;
+  });
 
-  const runtime = createRuntime({
+  // Save Sandbox keys first with the default generous timeout so setup never races under load.
+  const setupRuntime = createRuntime({
     env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
     loadDotenv: false,
     dataDir: dir,
-    selfTestTimeoutMs: 120,
-    plaidFactory: (cfg) => {
-      const base = fakeAcct.factory(cfg);
-      return {
-        ...base,
-        async createLinkToken(opts) {
-          if (mode === 'hang_key_check') {
-            await hangPromise;
-          }
-          return base.createLinkToken(opts);
-        },
-        async exchangePublicToken(pub, opts) {
-          if (mode === 'late_exchange') {
-            await new Promise((r) => setTimeout(r, 220));
-            return { accessToken: 'late-settled-access-token', itemId: 'late-item-1' };
-          }
-          return base.exchangePublicToken(pub, opts);
-        },
-        async removeItem(tok, opts) {
-          removedTokens.push(tok);
-          if (mode === 'hang_remove') {
-            await hangPromise;
-          }
-          return base.removeItem(tok, opts);
-        },
-      };
-    },
+    plaidFactory: fakeAcct.factory,
     log: () => {},
     warn: () => {},
     error: () => {},
   });
+  let runtime = null;
   t.after(async () => {
+    releaseLateExchange?.();
     releaseHang?.();
-    await runtime.stop();
+    await runtime?.stop();
+    await setupRuntime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
   try {
-    const addrs = await runtime.start();
-    const base = `http://127.0.0.1:${addrs.main.port}`;
+    const setupAddrs = await setupRuntime.start();
+    const setupBase = `http://127.0.0.1:${setupAddrs.main.port}`;
     assert.equal(
       (
-        await jsonReq(base, '/api/setup/plaid/keys', {
+        await jsonReq(setupBase, '/api/setup/plaid/keys', {
           method: 'POST',
           body: { clientId: fakeAcct.account.clientId, secret: fakeAcct.account.sandboxSecret, expect: 'sandbox' },
         })
       ).status,
       200
     );
+    await setupRuntime.stop();
+
+    runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      selfTestTimeoutMs: 150,
+      plaidFactory: (cfg) => {
+        const base = fakeAcct.factory(cfg);
+        return {
+          ...base,
+          async createLinkToken(opts) {
+            if (mode === 'hang_key_check') {
+              await hangPromise;
+            }
+            return base.createLinkToken(opts);
+          },
+          async exchangePublicToken(pub, opts) {
+            if (mode === 'late_exchange') {
+              await lateExchangePromise;
+              return { accessToken: 'late-settled-access-token', itemId: 'late-item-1' };
+            }
+            return base.exchangePublicToken(pub, opts);
+          },
+          async removeItem(tok, opts) {
+            removedTokens.push(tok);
+            if (tok === 'late-settled-access-token') onLateRemoved();
+            if (mode === 'hang_remove') {
+              await hangPromise;
+            }
+            return base.removeItem(tok, opts);
+          },
+        };
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+
+    const addrs = await runtime.start();
+    const base = `http://127.0.0.1:${addrs.main.port}`;
 
     // (a) Slow exchangePublicToken settling after deadline -> responds quickly AND cleans up late token.
     mode = 'late_exchange';
     const t0 = Date.now();
     const lateRes = await jsonReq(base, '/api/setup/plaid/self-test', { method: 'POST', body: {} });
     assert.equal(lateRes.status, 422);
-    assert.ok(Date.now() - t0 < 1000, 'self-test must return promptly when exchangePublicToken exceeds deadline');
-    await new Promise((r) => setTimeout(r, 260));
+    assert.ok(Date.now() - t0 < 2000, 'self-test must return promptly when exchangePublicToken exceeds deadline');
+    releaseLateExchange();
+    await Promise.race([
+      lateRemovedPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('late-settled-access-token was never removed')), 3000)),
+    ]);
     assert.ok(removedTokens.includes('late-settled-access-token'), 'late-settling exchange token must still be removed');
 
     // (b) Hanging removeItem -> self-test still returns within deadline.
     mode = 'hang_remove';
     const t1 = Date.now();
     const hangRemRes = await jsonReq(base, '/api/setup/plaid/self-test', { method: 'POST', body: {} });
-    assert.ok(Date.now() - t1 < 1000, 'hanging removeItem must not block self-test past deadline');
+    assert.ok(Date.now() - t1 < 2000, 'hanging removeItem must not block self-test past deadline');
     assert.equal(hangRemRes.status, 422);
 
     // (c) Hanging key-check createLinkToken -> returns 422 PLAID_UNREACHABLE within deadline.
@@ -1959,12 +2032,14 @@ test('PR-06 (Item 6): self-test and key-check enforce deadline, abort slow calls
       method: 'POST',
       body: { clientId: fakeAcct.account.clientId, secret: fakeAcct.account.sandboxSecret, expect: 'sandbox' },
     });
-    assert.ok(Date.now() - t2 < 1000, 'hanging key-check must return within timeout');
+    assert.ok(Date.now() - t2 < 2000, 'hanging key-check must return within timeout');
     assert.equal(hangKeyRes.status, 422);
     assert.equal(hangKeyRes.json.outcome, 'PLAID_UNREACHABLE');
   } finally {
+    releaseLateExchange?.();
     releaseHang?.();
-    await runtime.stop();
+    await runtime?.stop();
+    await setupRuntime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

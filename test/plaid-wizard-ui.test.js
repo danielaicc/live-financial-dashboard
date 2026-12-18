@@ -89,13 +89,15 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
     error: () => {},
   });
 
-  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-cdp-' });
+  let cdp = null;
   t.after(async () => {
     releaseCreateLink?.();
-    await cdp.close();
+    await cdp?.close();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-cdp-', signal: t.signal });
 
   await runtime.start();
   const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
@@ -468,12 +470,14 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
     error: () => {},
   });
 
-  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-stepup-cdp-' });
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     await runtime.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-stepup-cdp-', signal: t.signal });
 
   runtime.store.update((s) => {
     s.plaid.clientId = fakeAcct.account.clientId;
@@ -498,7 +502,7 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
 
   // Sign in via keyboard on login.html and wait for initial app boot to finish before opening Settings.
   await cdp.send('Page.navigate', { url: `${publicBase}/login.html` });
-  await cdp.waitFor(`Boolean(document.querySelector('input[type="password"]'))`);
+  await cdp.waitFor(`Boolean(document.querySelector('input[type="password"]')) && typeof document.getElementById('login-form')?.onsubmit === 'function'`);
   await clearAndType(cdp, 'input[type="password"]', password);
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`location.pathname === '/' && Boolean(document.querySelector('.view[data-view="overview"]:not([hidden])'))`);
@@ -625,18 +629,20 @@ test('PR-07 (Browser): connections list inserts server status_text & error_help 
 
   const noSetupDb = openDatabase(':memory:');
   const noSetupApp = createApp({ db: noSetupDb, plaid: createFakePlaid({ enabled: false }) });
-  const noSetupServer = await new Promise((resolve) => {
-    const s = noSetupApp.listen(0, '127.0.0.1', () => resolve(s));
-  });
-
-  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-misc-cdp-' });
+  let noSetupServer = null;
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     await rtEnv.stop();
-    noSetupServer.close();
+    noSetupServer?.close();
     noSetupDb.close();
     fs.rmSync(dirEnv, { recursive: true, force: true });
   });
+
+  noSetupServer = await new Promise((resolve) => {
+    const s = noSetupApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-misc-cdp-', signal: t.signal });
 
   await rtEnv.start();
   // Seed a bank with ITEM_NOT_FOUND and a bank with markup in institution_name & error_code.
@@ -696,3 +702,238 @@ test('PR-07: setup.sh stops asking for Plaid keys, and user guides point to Diag
   assert.match(plaidDoc, /Paid plan/i);
   assert.match(plaidDoc, /Diagnostics/i);
 });
+
+test('PR-07 (#65 Browser): spaces-only client_id keeps secret, failed mode switch keeps focus on banner button & clears focusTargetId, redraw preserves summary focus & open sections, and remove/go-live close open sections', { timeout: 60_000 }, async (t) => {
+  const chromePath = requireChrome(t);
+  if (!chromePath) return;
+
+  const dir = mkTmpDir('pfd-wiz-65-');
+  const fakeAcct = createFakePlaidAccount({
+    clientId: 'client-65-follow-1234',
+    sandboxSecret: 'sb-secret-65-111111111111',
+    productionSecret: 'pr-secret-65-222222222222',
+  });
+
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    plaidFactory: fakeAcct.factory,
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+
+  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-65-cdp-' });
+  t.after(async () => {
+    await cdp.close();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await runtime.start();
+  const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+  await cdp.send('Page.navigate', { url: `${base}/#/settings` });
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-client-id'))`);
+
+  // 1. Spaces-only client_id shows client_id help and focuses client_id WITHOUT clearing the typed Sandbox secret.
+  await clearAndType(cdp, '#wiz-sb-client-id', '   ');
+  await clearAndType(cdp, '#wiz-sb-secret', fakeAcct.account.sandboxSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-help'))`);
+  const afterSpaces = await cdp.evalJs(`({
+    help: document.getElementById('wiz-sb-help')?.textContent || '',
+    activeId: document.activeElement?.id || null,
+    clientVal: document.getElementById('wiz-sb-client-id')?.value ?? null,
+    secretVal: document.getElementById('wiz-sb-secret')?.value ?? null,
+  })`);
+  assert.match(afterSpaces.help, /client_id is required/i);
+  assert.equal(afterSpaces.activeId, 'wiz-sb-client-id');
+  assert.equal(afterSpaces.clientVal, '');
+  assert.equal(afterSpaces.secretVal, fakeAcct.account.sandboxSecret, 'spaces-only client_id must not wipe the typed secret field');
+
+  // Now enter valid client_id (without retyping secret!) and submit -> verifies the kept secret actually saves!
+  await clearAndType(cdp, '#wiz-sb-client-id', fakeAcct.account.clientId);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-saved'))`);
+
+  // Save Production secret and go live so all three disclosures exist.
+  await clearAndType(cdp, '#wiz-pr-secret', fakeAcct.account.productionSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-pr-saved'))`);
+
+  await focusElement(cdp, '#wiz-skip-backup-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await focusElement(cdp, '#wiz-ack-limit');
+  await cdp.pressKey(' ', 'Space', 32);
+  await cdp.waitFor(`!document.getElementById('wiz-go-live-btn')?.disabled`);
+  await focusElement(cdp, '#wiz-go-live-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-manage-details'))`);
+
+  // Switch to practice mode so the practice banner is shown.
+  await focusElement(cdp, '#wiz-done-try-practice');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(
+    document.getElementById('practice-banner') &&
+    !document.getElementById('practice-banner').hidden &&
+    document.getElementById('practice-back-btn') &&
+    !document.getElementById('practice-back-btn').hidden &&
+    document.getElementById('wiz-done-exit-practice') &&
+    !document.querySelector('.view[data-view="settings"]')?.hasAttribute('aria-busy')
+  )`);
+
+  // 2. Failed mode switch from the banner on Banks & sync:
+  //    - banner stays visible, error toast shows, focus returns to #practice-back-btn (NOT document.body)
+  //    - wizardUi.focusTargetId is cleared so a subsequent redraw does not hijack focus away from another element.
+  await cdp.evalJs(`(() => {
+    document.getElementById('toasts')?.replaceChildren();
+    window.__origFetch65 = window.fetch.bind(window);
+    window.__failModeSwitch = true;
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (window.__failModeSwitch && url.includes('/api/setup/plaid/mode')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: false, error: 'Simulated switch error 500' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return window.__origFetch65(input, init);
+    };
+  })()`);
+
+  await focusElement(cdp, '#practice-back-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`(document.getElementById('toasts')?.textContent || '').includes('Simulated switch error 500') && !document.getElementById('practice-back-btn').disabled`);
+  const failedOnSettings = await cdp.evalJs(`({
+    bannerHidden: document.getElementById('practice-banner').hidden,
+    activeId: document.activeElement?.id || document.activeElement?.tagName,
+    focusTarget: wizardUi.focusTargetId,
+  })`);
+  assert.equal(failedOnSettings.bannerHidden, false);
+  assert.equal(failedOnSettings.activeId, 'practice-back-btn', 'failed banner switch on Banks & sync must keep focus on #practice-back-btn');
+  assert.equal(failedOnSettings.focusTarget, null, 'failed mode switch must clear wizardUi.focusTargetId');
+
+  // Prove focusTargetId was cleared: focus #wiz-manage-details-summary and redraw -> focus stays on summary (not hijacked to wiz-done-try-practice).
+  await focusElement(cdp, '#wiz-manage-details-summary');
+  await cdp.evalJs(`renderPlaidWizard(plaidSetupStatus)`);
+  assert.equal(
+    await cdp.evalJs(`document.activeElement?.id`),
+    'wiz-manage-details-summary',
+    'redraw after failed mode switch must keep focus on summary rather than stale mode-switch focusTargetId'
+  );
+
+  // 3. Failed mode switch from the banner OUTSIDE Banks & sync (Overview):
+  //    focus stays on #practice-back-btn (NOT Overview heading and NOT document.body).
+  await cdp.evalJs(`document.getElementById('toasts')?.replaceChildren(); location.hash = '#/overview'`);
+  await cdp.waitFor(`Boolean(
+    document.querySelector('.view[data-view="overview"]:not([hidden])') &&
+    !document.querySelector('.view[data-view="overview"]').hasAttribute('aria-busy')
+  )`);
+  await focusElement(cdp, '#practice-back-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`(document.getElementById('toasts')?.textContent || '').includes('Simulated switch error 500') && !document.getElementById('practice-back-btn').disabled`);
+  const failedOnOverview = await cdp.evalJs(`({
+    bannerHidden: document.getElementById('practice-banner').hidden,
+    activeId: document.activeElement?.id || document.activeElement?.tagName,
+  })`);
+  assert.equal(failedOnOverview.bannerHidden, false);
+  assert.equal(failedOnOverview.activeId, 'practice-back-btn', 'failed banner switch outside Banks & sync must keep focus on #practice-back-btn, not page heading');
+
+  // Restore fetch, switch back to real mode, and return to Settings.
+  await cdp.evalJs(`window.__failModeSwitch = false; window.fetch = window.__origFetch65;`);
+  await focusElement(cdp, '#practice-back-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`document.getElementById('practice-banner').hidden`);
+  await cdp.evalJs(`location.hash = '#/settings'`);
+  await cdp.waitFor(`Boolean(
+    document.querySelector('.view[data-view="settings"]:not([hidden])') &&
+    !document.querySelector('.view[data-view="settings"]').hasAttribute('aria-busy') &&
+    plaidSetupStatus &&
+    document.getElementById('wiz-manage-details-summary')
+  )`);
+
+  // 4. Synchronous redraws preserve open state read from live DOM (#wiz-manage-details, #wiz-sb-manage, #wiz-pr-manage)
+  //    AND preserve focus on every disclosure <summary> via its id!
+  const manageRedraw = await cdp.evalJs(`(() => {
+    wizardUi.manageOpen = false;
+    const d = document.getElementById('wiz-manage-details');
+    d.open = true;
+    document.getElementById('wiz-manage-details-summary').focus();
+    renderPlaidWizard(plaidSetupStatus);
+    return {
+      open: document.getElementById('wiz-manage-details')?.open,
+      activeId: document.activeElement?.id || null,
+    };
+  })()`);
+  assert.equal(manageRedraw.open, true, 'redraw must read live open state of #wiz-manage-details before replacing DOM');
+  assert.equal(manageRedraw.activeId, 'wiz-manage-details-summary', 'redraw must keep focus on #wiz-manage-details-summary');
+
+  const sbRedraw = await cdp.evalJs(`(() => {
+    wizardUi.sbManageOpen = false;
+    const d = document.getElementById('wiz-sb-manage');
+    d.open = true;
+    document.getElementById('wiz-sb-manage-summary').focus();
+    renderPlaidWizard(plaidSetupStatus);
+    return {
+      open: document.getElementById('wiz-sb-manage')?.open,
+      activeId: document.activeElement?.id || null,
+    };
+  })()`);
+  assert.equal(sbRedraw.open, true, 'redraw must read live open state of #wiz-sb-manage before replacing DOM');
+  assert.equal(sbRedraw.activeId, 'wiz-sb-manage-summary', 'redraw must keep focus on #wiz-sb-manage-summary');
+
+  const prRedraw = await cdp.evalJs(`(() => {
+    wizardUi.prManageOpen = false;
+    const d = document.getElementById('wiz-pr-manage');
+    d.open = true;
+    document.getElementById('wiz-pr-manage-summary').focus();
+    renderPlaidWizard(plaidSetupStatus);
+    return {
+      open: document.getElementById('wiz-pr-manage')?.open,
+      activeId: document.activeElement?.id || null,
+    };
+  })()`);
+  assert.equal(prRedraw.open, true, 'redraw must read live open state of #wiz-pr-manage before replacing DOM');
+  assert.equal(prRedraw.activeId, 'wiz-pr-manage-summary', 'redraw must keep focus on #wiz-pr-manage-summary');
+
+  // 5. Removing Sandbox secret closes #wiz-sb-manage before renderSettings reads live DOM, so re-saving keeps it closed!
+  await focusElement(cdp, '#wiz-rm-sb');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open)`);
+  await focusElement(cdp, '#ask-ok');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-client-id') && !document.getElementById('wiz-sb-saved'))`);
+  await clearAndType(cdp, '#wiz-sb-client-id', fakeAcct.account.clientId);
+  await clearAndType(cdp, '#wiz-sb-secret', fakeAcct.account.sandboxSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-saved'))`);
+  assert.equal(await cdp.evalJs(`Boolean(document.getElementById('wiz-sb-manage')?.open)`), false, '#wiz-sb-manage must be closed after remove + re-save');
+
+  // 6. Removing Production secret closes #wiz-pr-manage before renderSettings reads live DOM, so re-saving keeps it closed!
+  await openDisclosureByKey(cdp, '#wiz-pr-manage', '#wiz-rm-pr');
+  await focusElement(cdp, '#wiz-rm-pr');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('ask')?.open)`);
+  await focusElement(cdp, '#ask-ok');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-pr-secret') && !document.getElementById('wiz-pr-saved'))`);
+  await clearAndType(cdp, '#wiz-pr-secret', fakeAcct.account.productionSecret);
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-pr-saved'))`);
+  assert.equal(await cdp.evalJs(`Boolean(document.getElementById('wiz-pr-manage')?.open)`), false, '#wiz-pr-manage must be closed after remove + re-save');
+
+  // 7. Going live again while wizardUi.manageOpen was true closes #wiz-manage-details on completion!
+  assert.equal(await cdp.evalJs(`wizardUi.manageOpen`), true, 'manageOpen was still true from earlier open section');
+  await focusElement(cdp, '#wiz-go-live-btn');
+  await cdp.pressKey('Enter', 'Enter', 13);
+  await cdp.waitFor(`Boolean(document.getElementById('wiz-manage-details'))`);
+  assert.equal(
+    await cdp.evalJs(`Boolean(document.getElementById('wiz-manage-details')?.open)`),
+    false,
+    'go-live must collapse #wiz-manage-details even if it had been opened earlier'
+  );
+});
+
