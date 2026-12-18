@@ -23,11 +23,12 @@ import {
 import { hasManualEntriesTable, loadManualEntries } from '../services/manualEntriesBridge.js';
 import { displayName, listGroups, resolveAccountIds } from '../services/accountSettings.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../services/reports.js';
+import { readPackageInfo } from '../updates.js';
 import { dashboardMarkdown, dollarsToCents, money, toDollars } from './format.js';
 import { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE, dashboardHtml } from './ui.js';
 
 export const SERVER_NAME = 'personal-finance-dashboard';
-export const SERVER_VERSION = '1.0.0';
+export const SERVER_VERSION = readPackageInfo().version;
 
 const INSTRUCTIONS = `The owner's personal finance data, from their own self-hosted app (bank and card accounts linked through Plaid or imported from bank files, plus loans and gifts entered by hand).
 - When asked to "show my dashboard" or for the big picture, call show_dashboard.
@@ -175,7 +176,7 @@ export async function createMcpServer({ db, environment, manual, today } = {}) {
         from: date.optional().describe('Start date (inclusive)'),
         to: date.optional().describe('End date (inclusive)'),
         account_id: z.number().int().optional().describe('From list_accounts'),
-        category: z.string().optional().describe('Main or detailed category, e.g. FOOD_AND_DRINK or FOOD_AND_DRINK_COFFEE'),
+        category: z.string().optional().describe('Main or detailed category, e.g. FOOD_AND_DRINK, FOOD_AND_DRINK_COFFEE, or CARD_INTEREST'),
         text: z.string().max(100).optional().describe('Words in the description or merchant name, e.g. "uber"'),
         min_amount: z.number().nonnegative().optional().describe('Minimum size in dollars (in or out)'),
         max_amount: z.number().nonnegative().optional().describe('Maximum size in dollars (in or out)'),
