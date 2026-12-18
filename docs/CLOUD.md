@@ -121,6 +121,8 @@ Anything that runs a Dockerfile with a saved disk works. Give it:
   snapshots of the disk; turn that on in their dashboard.
 - **AI apps (MCP):** the AI link uses a second port, which one-address hosts
   like these do not open. Use a server from [HOSTING.md](HOSTING.md) for it.
-- **Plaid on a phone:** banks that send you to their own site to sign in
-  need your cloud address added as a redirect address in the Plaid dashboard
-  ([PLAID.md](PLAID.md)).
+- **Plaid on a phone:** no redirect address is needed by default. On a phone,
+  tablet or home-screen app, Plaid automatically opens in a new tab (Hosted
+  Link) so banks that sign in on their own site work out of the box. A redirect
+  address is only optional under **Banks & sync → Advanced** if you switch to
+  in-page mode ([PLAID.md](PLAID.md)).

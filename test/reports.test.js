@@ -151,7 +151,14 @@ test('nicknames, groups and the overview for a selection', async () => {
 
 test('web API: overview, report, CSV, nicknames, groups and the interest-rate permission', async () => {
   const { db, plaid, card, connectionId } = await seeded();
-  const app = createApp({ db, plaid });
+  const { createLinkSessionRoutes, createLinkSessionsService } = await import('../src/services/linkSessions.js');
+  const linkSessions = createLinkSessionsService({ db, plaid, environment: plaid.env, autoPoll: false, error: () => {} });
+  const app = createApp({
+    db,
+    plaid,
+    routes: [createLinkSessionRoutes({ linkSessions })],
+    capabilities: { linkSessions: true },
+  });
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const post = (path, body) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -176,7 +183,8 @@ test('web API: overview, report, CSV, nicknames, groups and the interest-rate pe
     assert.ok(meta.categories.some((c) => c.category === INTEREST_CATEGORY));
 
     // Asking for card-detail permission uses update mode, never a new connection.
-    await post('/api/link/token', { connectionId, addProducts: ['liabilities', 'auth'] });
+    const aprRes = await post('/api/link/sessions', { connectionId, addProducts: ['liabilities', 'auth'] });
+    assert.equal(aprRes.status, 200);
     const [, opts] = plaid.calls.filter((c) => c[0] === 'createLinkToken').at(-1);
     assert.deepEqual(opts.addProducts, ['liabilities'], 'only liabilities may be added');
     assert.ok(opts.accessToken);
@@ -184,6 +192,7 @@ test('web API: overview, report, CSV, nicknames, groups and the interest-rate pe
     assert.equal((await post(`/api/groups/${group.id}/delete`, {})).status, 200);
     assert.equal((await post('/api/groups', { name: '' })).status, 400);
   } finally {
+    linkSessions.retire();
     server.close();
   }
 });

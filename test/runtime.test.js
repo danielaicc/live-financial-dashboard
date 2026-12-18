@@ -566,10 +566,17 @@ test('PR-05 (D5): follow-up sync due after reload runs on the new DB (never clos
     const gen1 = runtime.current;
 
     // Link a bank on gen1 -> schedules follow-up sync in 60ms.
-    const exch = await fetch(`${base}/api/link/exchange`, {
+    const sess = await fetch(`${base}/api/link/sessions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ publicToken: 'public-sandbox-token' }),
+      body: JSON.stringify({}),
+    });
+    assert.equal(sess.status, 200);
+    const { sessionId } = await sess.json();
+    const exch = await fetch(`${base}/api/link/sessions/${sessionId}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ publicToken: 'public-sandbox-token', attemptId: 'att-rt-1' }),
     });
     assert.equal(exch.status, 200);
     assert.deepEqual(syncedOnGen, [1], 'initial link sync runs on gen 1');

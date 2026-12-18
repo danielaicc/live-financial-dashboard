@@ -324,6 +324,7 @@ export function createRuntime({
     sandbox: { transactions: 'unknown', liabilities: 'unknown' },
     production: { transactions: 'unknown', liabilities: 'unknown' },
   };
+  let redirectUriRejectedFor = null;
 
   let nextGenId = 1;
   let current = null;
@@ -572,7 +573,12 @@ export function createRuntime({
     });
 
     try {
-      return await reload(reloadOpts);
+      const res = await reload(reloadOpts);
+      const afterRedirectUri = store.read().plaid.redirectUri ?? null;
+      if (afterRedirectUri !== (beforePlaid.redirectUri ?? null)) {
+        redirectUriRejectedFor = null;
+      }
+      return res;
     } catch (err) {
       // Roll back ONLY mode & plaid atomically via store.update (temp file + fsync + rename),
       // so concurrent counter bumps (e.g. a bank linked during a running sync) are preserved!
@@ -671,6 +677,7 @@ export function createRuntime({
           redirectUri: cfg.plaid.redirectUri ?? null,
           redirectUriManagedBy: cfg.sources.redirectUri,
           redirectUriToRegister: cfg.knownHttpsUrl ? `${cfg.knownHttpsUrl}/` : null,
+          redirectUriRejected: Boolean(cfg.plaid.redirectUri && redirectUriRejectedFor === cfg.plaid.redirectUri),
         },
       };
     },
@@ -1226,6 +1233,9 @@ export function createRuntime({
         onProductionResultLost,
         onTrialLimitReached,
         onLiabilitiesProductStatus,
+        onRedirectUriRejected: () => {
+          if (config.plaid.redirectUri) redirectUriRejectedFor = config.plaid.redirectUri;
+        },
         afterLink: scheduleAfterLink,
         trackSync: (p) => gen.trackSync(p),
         now,
@@ -1264,16 +1274,13 @@ export function createRuntime({
         plaid,
         webLogin,
         mode: config.mode,
+        linkMode: config.plaid.linkMode,
         clientFingerprint: fp,
         connectionLimit: config.plaid.connectionLimit,
         getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
-        onProductionConnectionStored,
-        onTrialLimitReached,
-        onLiabilitiesProductStatus,
         allowedHosts: config.allowedHosts,
         routes: [...builtInRoutes, ...(extra.routes || [])],
         capabilities: { plaidSetup: true, diagnostics: true, linkSessions: true, ...(extra.capabilities || {}) },
-        afterLink: scheduleAfterLink,
       });
       gen.app = app;
 

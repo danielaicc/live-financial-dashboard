@@ -904,22 +904,6 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
           'POST /logout': { expectedStatus: 200 },
           'GET /api/status': { expectedStatus: 200 },
-          'POST /api/link/token': {
-            expectedStatus: 200,
-            body: {},
-            failBody: { connectionId: 999999 },
-            allowInResponse: [CANARIES.linkToken],
-          },
-          'POST /api/link/exchange': {
-            expectedStatus: 200,
-            body: { publicToken: CANARIES.publicToken },
-            failBody: { publicToken: '' },
-          },
-          'POST /api/link/repaired': {
-            expectedStatus: 200,
-            body: { connectionId: connId },
-            failBody: { connectionId: 999999 },
-          },
           'GET /api/version': { expectedStatus: 200 },
           'POST /api/sync': { expectedStatus: 200, body: {} },
           'GET /api/accounts': { expectedStatus: 200 },
@@ -1113,7 +1097,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 55, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 52, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

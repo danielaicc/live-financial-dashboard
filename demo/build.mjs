@@ -43,7 +43,7 @@ const swaps = {
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.cpSync(path.join(root, 'public'), out, { recursive: true });
-for (const f of ['login.html', 'login.js']) fs.rmSync(path.join(out, f), { force: true });
+for (const f of ['login.html', 'login.js', 'link-done.html', 'link-done.js']) fs.rmSync(path.join(out, f), { force: true });
 
 await build({
   entryPoints: [path.join(here, 'browser/entry.js')],
