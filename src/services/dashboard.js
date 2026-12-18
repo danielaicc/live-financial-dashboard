@@ -13,92 +13,21 @@ import { listConnections } from './connections.js';
 import { explainPlaidError } from '../plaid/errors.js';
 import { localDate } from './sync.js';
 import { displayName } from './accountSettings.js';
+import {
+  VISIBLE_SQL,
+  currentMonth,
+  assertMonth,
+  assertDate,
+  monthRange,
+  shiftMonth,
+  addDays,
+  accountGroup,
+  balanceSheet,
+  categoryLabel,
+} from './classification.js';
+import { report } from './reports.js';
 
-// Moving money between your own accounts, and paying off a credit card, is
-// not income or spending. (The card purchases themselves already count.)
-// Bounced payments ("Returned Payment") are money moving back, not spending
-// (same rule as services/reports.js).
-const NOT_CASH_FLOW_SQL = `COALESCE(t.category_primary, '') NOT IN ('TRANSFER_IN', 'TRANSFER_OUT')
-  AND COALESCE(t.category_detailed, '') <> 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT'
-  AND NOT (COALESCE(t.category_primary, '') = 'BANK_FEES' AND COALESCE(t.category_detailed, '') <> 'BANK_FEES_INTEREST_CHARGE'
-           AND UPPER(COALESCE(t.description, '')) LIKE '%RETURN%' AND UPPER(COALESCE(t.description, '')) NOT LIKE '%FEE%')
-  AND NOT (a.kind = 'liability' AND UPPER(COALESCE(t.description, '')) LIKE 'RETURNED PAYMENT%')`;
-// Paychecks, interest, etc. Uncategorized money in also counts as income.
-const IS_INCOME_SQL = `(COALESCE(t.category_primary, '') = 'INCOME' OR (t.category_primary IS NULL AND t.amount_cents > 0))`;
-const VISIBLE_SQL = `a.is_hidden = 0 AND (a.connection_id IS NULL OR c.environment = @environment)`;
-
-const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-// ---------------------------------------------------------------------------
-// Dates
-
-export const currentMonth = (today = localDate()) => today.slice(0, 7);
-
-export function assertMonth(month) {
-  if (!MONTH_RE.test(month)) throw new RangeError(`Month must look like 2026-11 (got "${month}").`);
-  return month;
-}
-
-export function assertDate(date, name = 'date') {
-  if (date != null && !DATE_RE.test(date)) throw new RangeError(`${name} must look like 2026-11-30 (got "${date}").`);
-  return date;
-}
-
-/** First and last day of a YYYY-MM month. */
-export function monthRange(month) {
-  assertMonth(month);
-  const [y, m] = month.split('-').map(Number);
-  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, '0')}` };
-}
-
-/** The month `delta` months away from `month` (negative = earlier). */
-export function shiftMonth(month, delta) {
-  const [y, m] = assertMonth(month).split('-').map(Number);
-  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-}
-
-function addDays(date, delta) {
-  const [y, m, d] = date.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
-}
-
-// ---------------------------------------------------------------------------
-// Balance sheet
-
-/** Which bucket of the balance sheet an account belongs to. */
-export function accountGroup(a) {
-  if (a.kind === 'liability') return a.type === 'credit' ? 'credit_cards' : 'loans';
-  if (a.type === 'depository') return 'cash';
-  if (a.type === 'investment') return 'investments';
-  return 'other_assets';
-}
-
-/**
- * Net worth and its parts, from the latest balance of each account plus
- * `owedToPeopleCents`, the money still owed on manual loans (money
- * someone paid for you that you'll repay). Gifts are not owed, so they don't change net worth.
- */
-export function balanceSheet(accounts, owedToPeopleCents = 0) {
-  const t = {
-    cash_cents: 0,
-    investments_cents: 0,
-    other_assets_cents: 0,
-    credit_cards_cents: 0,
-    loans_cents: 0,
-    owed_to_people_cents: 0,
-  };
-  for (const a of accounts) {
-    if (a.current_cents == null) continue;
-    t[`${accountGroup(a)}_cents`] += a.current_cents;
-  }
-  t.owed_to_people_cents = Math.max(0, owedToPeopleCents || 0);
-  const assets = t.cash_cents + t.investments_cents + t.other_assets_cents;
-  const debt = t.credit_cards_cents + t.loans_cents + t.owed_to_people_cents;
-  return { ...t, total_assets_cents: assets, total_debt_cents: debt, net_worth_cents: assets - debt };
-}
+export { currentMonth, assertMonth, assertDate, monthRange, shiftMonth, accountGroup, balanceSheet, categoryLabel };
 
 /** Accounts with their latest balance and the balance-sheet group they count toward. */
 export function accountsWithGroups(db, environment) {
@@ -106,38 +35,30 @@ export function accountsWithGroups(db, environment) {
 }
 
 // ---------------------------------------------------------------------------
-// Cash flow and spending
+// Cash flow, spending, and transaction search (delegated to reports.js so web
+// screens and AI tools always compute the exact same numbers)
 
 /** Income, spending and net for each of the last `months` months (oldest first). */
 export function cashFlowByMonth(db, environment, { months = 6, endMonth = currentMonth() } = {}) {
   const n = Math.min(Math.max(Number(months) || 6, 1), 36);
   const firstMonth = shiftMonth(endMonth, -(n - 1));
-  const rows = db
-    .prepare(
-      `SELECT substr(t.date, 1, 7) AS month,
-              SUM(CASE WHEN ${IS_INCOME_SQL} THEN t.amount_cents ELSE 0 END) AS income_cents,
-              SUM(CASE WHEN ${IS_INCOME_SQL} THEN 0 ELSE -t.amount_cents END) AS spending_cents,
-              COUNT(*) AS transaction_count
-         FROM transactions t
-         JOIN accounts a ON a.id = t.account_id
-         LEFT JOIN connections c ON c.id = a.connection_id
-        WHERE ${VISIBLE_SQL} AND ${NOT_CASH_FLOW_SQL}
-          AND t.date >= @from AND t.date <= @to
-        GROUP BY month`
-    )
-    .all({ environment, from: monthRange(firstMonth).from, to: monthRange(endMonth).to });
-  const byMonth = new Map(rows.map((r) => [r.month, r]));
+  const rep = report(db, environment, {
+    from: monthRange(firstMonth).from,
+    to: monthRange(endMonth).to,
+    limit: 1,
+  });
+  const byMonth = new Map(rep.by_month.map((r) => [r.month, r]));
 
   const result = [];
   for (let i = 0; i < n; i++) {
     const month = shiftMonth(firstMonth, i);
-    const r = byMonth.get(month) ?? { income_cents: 0, spending_cents: 0, transaction_count: 0 };
+    const r = byMonth.get(month);
     result.push({
       month,
-      income_cents: r.income_cents,
-      spending_cents: r.spending_cents,
-      net_cents: r.income_cents - r.spending_cents,
-      transaction_count: r.transaction_count,
+      income_cents: r?.income_cents ?? 0,
+      spending_cents: r?.spending_cents ?? 0,
+      net_cents: r?.net_cents ?? 0,
+      transaction_count: r?.transaction_count ?? 0,
     });
   }
   return result;
@@ -150,34 +71,7 @@ export function cashFlowByMonth(db, environment, { months = 6, endMonth = curren
 export function spendingByCategory(db, environment, { from, to, detailed = false } = {}) {
   assertDate(from, 'from');
   assertDate(to, 'to');
-  const column = detailed ? 't.category_detailed' : 't.category_primary';
-  const rows = db
-    .prepare(
-      `SELECT COALESCE(${column}, 'UNCATEGORIZED') AS category,
-              -SUM(t.amount_cents) AS spending_cents,
-              COUNT(*) AS transaction_count
-         FROM transactions t
-         JOIN accounts a ON a.id = t.account_id
-         LEFT JOIN connections c ON c.id = a.connection_id
-        WHERE ${VISIBLE_SQL} AND ${NOT_CASH_FLOW_SQL} AND NOT ${IS_INCOME_SQL}
-          AND (@from IS NULL OR t.date >= @from) AND (@to IS NULL OR t.date <= @to)
-        GROUP BY category
-        ORDER BY spending_cents DESC`
-    )
-    .all({ environment, from: from ?? null, to: to ?? null });
-  const total = rows.reduce((s, r) => s + Math.max(0, r.spending_cents), 0);
-  return rows.map((r) => ({
-    ...r,
-    label: categoryLabel(r.category),
-    share: total > 0 ? Math.round((Math.max(0, r.spending_cents) / total) * 1000) / 1000 : 0,
-  }));
-}
-
-/** "FOOD_AND_DRINK_RESTAURANT" -> "Food and drink restaurant". */
-export function categoryLabel(category) {
-  if (!category) return 'Uncategorized';
-  const words = category.toLowerCase().replace(/_/g, ' ');
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  return report(db, environment, { from, to, detailed, limit: 1 }).by_category;
 }
 
 /** Flexible transaction search for answering questions. Newest first. */
@@ -186,60 +80,26 @@ export function searchTransactions(
   environment,
   { from, to, accountId, category, text, minAmountCents, maxAmountCents, direction, includePending = true, limit = 50 } = {}
 ) {
-  assertDate(from, 'from');
-  assertDate(to, 'to');
-  const where = [VISIBLE_SQL];
-  if (from) where.push('t.date >= @from');
-  if (to) where.push('t.date <= @to');
-  if (accountId != null) where.push('t.account_id = @accountId');
-  if (category) {
-    if (String(category).toUpperCase() === 'UNCATEGORIZED') {
-      where.push(`(t.category_primary IS NULL OR t.category_primary = 'UNCATEGORIZED')`);
-    } else {
-      where.push('(t.category_primary = @category OR t.category_detailed = @category)');
-    }
-  }
-  if (text) where.push(`(t.description LIKE @text ESCAPE '\\' OR t.merchant_name LIKE @text ESCAPE '\\')`);
-  // Amount filters apply to the size of the transaction, in or out.
-  if (minAmountCents != null) where.push('ABS(t.amount_cents) >= @minAmountCents');
-  if (maxAmountCents != null) where.push('ABS(t.amount_cents) <= @maxAmountCents');
-  if (direction === 'in') where.push('t.amount_cents > 0');
-  if (direction === 'out') where.push('t.amount_cents < 0');
-  if (!includePending) where.push('t.pending = 0');
-
-  const params = {
-    environment,
-    from: from ?? null,
-    to: to ?? null,
-    accountId: accountId ?? null,
-    category: category ? String(category).toUpperCase() : null,
-    text: text ? `%${String(text).replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : null,
-    minAmountCents: minAmountCents ?? null,
-    maxAmountCents: maxAmountCents ?? null,
+  const rep = report(db, environment, {
+    from,
+    to,
+    accountIds: accountId != null ? [accountId] : null,
+    category,
+    text,
+    minAmountCents,
+    maxAmountCents,
+    direction,
+    pending: includePending ? undefined : false,
+    limit: Math.min(Math.max(Number(limit) || 50, 1), 500),
+    sort: 'date_desc',
+  });
+  return {
+    match_count: rep.summary.transaction_count,
+    money_in_cents: rep.summary.money_in_cents,
+    money_out_cents: rep.summary.money_out_cents,
+    returned: rep.transactions.length,
+    transactions: rep.transactions,
   };
-  const sql = `FROM transactions t
-         JOIN accounts a ON a.id = t.account_id
-         LEFT JOIN connections c ON c.id = a.connection_id
-        WHERE ${where.join(' AND ')}`;
-
-  const totals = db
-    .prepare(
-      `SELECT COUNT(*) AS match_count,
-              COALESCE(SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents END), 0) AS money_in_cents,
-              COALESCE(-SUM(CASE WHEN t.amount_cents < 0 THEN t.amount_cents END), 0) AS money_out_cents ${sql}`
-    )
-    .get(params);
-  const transactions = db
-    .prepare(
-      `SELECT t.id, t.date, t.amount_cents, t.currency, t.description, t.merchant_name,
-              t.category_primary, t.category_detailed, t.pending, t.source,
-              t.account_id, a.name AS account_name, a.mask AS account_mask, COALESCE(c.institution_name, a.manual_institution) AS institution_name
-         ${sql}
-        ORDER BY t.date DESC, t.id DESC
-        LIMIT @limit`
-    )
-    .all({ ...params, limit: Math.min(Math.max(Number(limit) || 50, 1), 500) });
-  return { ...totals, returned: transactions.length, transactions };
 }
 
 // ---------------------------------------------------------------------------

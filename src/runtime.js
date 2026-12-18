@@ -40,10 +40,13 @@ import {
 } from './services/connections.js';
 import { createApp } from './app.js';
 import { createMcpHttpApp } from './mcp/http.js';
-import { createLoginRateLimiter, createWebLogin } from './webAuth.js';
+import { purgeOlderMcpAuthRows } from './mcp/auth.js';
+import { createLoginRateLimiter, createWebLogin, purgeOlderWebSessions } from './webAuth.js';
 import { createUpdateChecker, readPackageInfo } from './updates.js';
 import { clientFingerprint, createSettingsStore } from './settings/store.js';
 import { resolveConfig } from './settings/resolve.js';
+import { createPasswordVerifier, hashPassword, validatePassword } from './settings/password.js';
+import { createPasswordRoutes, createPasswordService } from './services/password.js';
 import {
   classifyDatabaseLocation,
   createDiagnosticsRoutes,
@@ -70,6 +73,8 @@ const DEFAULT_SYNC_INITIAL_DELAY_MS = 10_000;
 const DEFAULT_LISTENER_CLOSE_GRACE_MS = 2_000;
 const DEFAULT_STOP_CONNECTION_GRACE_MS = 250;
 const DEFAULT_STOP_SYNC_WAIT_MS = 1_000;
+const DEFAULT_STOP_EXCHANGE_WAIT_MS = 1_600;
+const DEFAULT_RELOAD_LINK_WAIT_MS = 35_000;
 
 function normalizeDbKey(databasePath) {
   return databasePath === ':memory:' ? ':memory:' : path.resolve(databasePath);
@@ -101,11 +106,17 @@ function ensureUiSettingsTable(db) {
  * Returns the list of staged session `token_hash` values so they can be deleted
  * from `oldDb` once the swap succeeds (move semantics, D5 + Invariant I6).
  */
-function stageCrossDbState(oldDb, nextDb, nowSeconds) {
+function stageCrossDbState(oldDb, nextDb, nowSeconds, minCreatedAt = null) {
   const sessionRows = tableExists(oldDb, 'web_sessions')
-    ? oldDb
-        .prepare('SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ?')
-        .all(nowSeconds)
+    ? Number.isInteger(minCreatedAt)
+      ? oldDb
+          .prepare(
+            "SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ? AND CAST(strftime('%s', created_at) AS INTEGER) >= ?"
+          )
+          .all(nowSeconds, minCreatedAt)
+      : oldDb
+          .prepare('SELECT token_hash, expires_at, created_at FROM web_sessions WHERE expires_at > ?')
+          .all(nowSeconds)
     : [];
   const targetHasSessionsTable = tableExists(nextDb, 'web_sessions');
 
@@ -302,6 +313,9 @@ export function createRuntime({
   syncInitialDelayMs = DEFAULT_SYNC_INITIAL_DELAY_MS,
   listenerCloseGraceMs = DEFAULT_LISTENER_CLOSE_GRACE_MS,
   stopConnectionGraceMs = DEFAULT_STOP_CONNECTION_GRACE_MS,
+  stopSyncWaitMs = DEFAULT_STOP_SYNC_WAIT_MS,
+  stopExchangeWaitMs = DEFAULT_STOP_EXCHANGE_WAIT_MS,
+  reloadLinkWaitMs = DEFAULT_RELOAD_LINK_WAIT_MS,
   selfTestTimeoutMs,
   autoPollLinkSessions = true,
   log = console.log,
@@ -324,6 +338,7 @@ export function createRuntime({
     sandbox: { transactions: 'unknown', liabilities: 'unknown' },
     production: { transactions: 'unknown', liabilities: 'unknown' },
   };
+  let redirectUriRejectedFor = null;
 
   let nextGenId = 1;
   let current = null;
@@ -572,7 +587,12 @@ export function createRuntime({
     });
 
     try {
-      return await reload(reloadOpts);
+      const res = await reload(reloadOpts);
+      const afterRedirectUri = store.read().plaid.redirectUri ?? null;
+      if (afterRedirectUri !== (beforePlaid.redirectUri ?? null)) {
+        redirectUriRejectedFor = null;
+      }
+      return res;
     } catch (err) {
       // Roll back ONLY mode & plaid atomically via store.update (temp file + fsync + rename),
       // so concurrent counter bumps (e.g. a bank linked during a running sync) are preserved!
@@ -617,6 +637,119 @@ export function createRuntime({
     settingsMutationQueue = run.catch(() => {});
     return run;
   }
+
+  async function doMutatePasswordAndReload(record) {
+    const existedBefore = fs.existsSync(store.path);
+    const before = store.read();
+    const beforePassword = structuredClone(before.password);
+
+    store.update((s) => {
+      s.password = record;
+    });
+
+    try {
+      return await reload();
+    } catch (err) {
+      try {
+        if (!existedBefore) {
+          const cur = store.read();
+          const hasOtherData =
+            Object.keys(cur.counters.productionConnections).length > 0 ||
+            Boolean(cur.plaid.clientId) ||
+            Boolean(cur.plaid.secrets.sandbox) ||
+            Boolean(cur.plaid.secrets.production) ||
+            Boolean(cur.web.publicUrl) ||
+            Boolean(cur.onboarding.completedAt);
+          if (!hasOtherData) {
+            fs.rmSync(store.path, { force: true });
+          } else {
+            store.update((s) => {
+              s.password = structuredClone(beforePassword);
+            });
+          }
+        } else {
+          store.update((s) => {
+            s.password = structuredClone(beforePassword);
+          });
+        }
+      } catch (rbErr) {
+        error('[reload] password rollback failed:', rbErr instanceof Error ? rbErr.name : 'Error');
+        if (err && typeof err === 'object') {
+          err.rollbackFailed = true;
+        }
+      }
+      throw err;
+    }
+  }
+
+  function mutatePasswordAndReload(record) {
+    const run = settingsMutationQueue.then(
+      () => doMutatePasswordAndReload(record),
+      () => doMutatePasswordAndReload(record)
+    );
+    settingsMutationQueue = run.catch(() => {});
+    return run;
+  }
+
+  const LOOPBACK_REMOTE_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+  const passwordService = createPasswordService({
+    now,
+    validatePassword,
+    hashPassword,
+    getSnapshot() {
+      const cfg = current ? current.config : resolveCurrentConfig();
+      const envManaged = cfg.sources.password === 'environment';
+      const hasPassword = Boolean(cfg.web.hasPassword);
+      const managedBy = envManaged ? 'environment' : hasPassword ? 'app' : 'none';
+      const lockedReason = envManaged
+        ? cfg.cloudHost
+          ? `Your password is set by APP_PASSWORD in ${cfg.cloudHost}'s environment settings. Change it there and restart the app.`
+          : 'Your password is set by APP_PASSWORD in your .env file. Change it there and restart the app.'
+        : null;
+      return {
+        managedBy,
+        lockedReason,
+        hasPassword,
+        changedAt: envManaged ? null : cfg.web.passwordChangedAt ?? null,
+        mcpApiTokenSet: Boolean(cfg.mcp.apiToken),
+      };
+    },
+    async verifyCurrentPassword(candidate) {
+      const cfg = current ? current.config : resolveCurrentConfig();
+      const verify = createPasswordVerifier({
+        password: cfg.web.password,
+        passwordHash: cfg.web.passwordHash,
+      });
+      return verify(candidate);
+    },
+    savePasswordAndReload: mutatePasswordAndReload,
+    isRemoteRequest(req) {
+      if (req?.isPublicListener) return true;
+      if (current?.webLogin) return current.webLogin.isRemote(req);
+      const remoteAddr = req?.socket?.remoteAddress;
+      if (remoteAddr && !LOOPBACK_REMOTE_ADDRS.has(remoteAddr)) return true;
+      return false;
+    },
+    isRecentSignIn(req) {
+      if (!current?.webLogin) return true;
+      return current.webLogin.checkRecentSignIn(req);
+    },
+    tooManyFailures(who) {
+      return rateLimiter.tooMany(who);
+    },
+    recordFailure(who) {
+      return rateLimiter.recordFailure(who);
+    },
+    reserveAttempt(who) {
+      return rateLimiter.reserveAttempt(who);
+    },
+    issueFreshSession(req, res, opts) {
+      if (current?.webLogin) {
+        return current.webLogin.issueSession(req, res, opts);
+      }
+      return null;
+    },
+  });
 
   const plaidSetup = createPlaidSetup({
     now,
@@ -671,6 +804,7 @@ export function createRuntime({
           redirectUri: cfg.plaid.redirectUri ?? null,
           redirectUriManagedBy: cfg.sources.redirectUri,
           redirectUriToRegister: cfg.knownHttpsUrl ? `${cfg.knownHttpsUrl}/` : null,
+          redirectUriRejected: Boolean(cfg.plaid.redirectUri && redirectUriRejectedFor === cfg.plaid.redirectUri),
         },
       };
     },
@@ -1082,6 +1216,13 @@ export function createRuntime({
       plaid = prebuiltPlaid || plaidFactory(config.plaid);
       gen.plaid = plaid;
 
+      const verifyPassword = createPasswordVerifier({
+        password: config.web.password,
+        passwordHash: config.web.passwordHash,
+      });
+      const getActivePasswordChangedAt = () =>
+        current && !current.closed ? current.config.web.passwordChangedAt : config.web.passwordChangedAt;
+
       if (config.web.enabled || config.web.loginOnMainPort) {
         webLogin = createWebLogin({
           db,
@@ -1089,6 +1230,9 @@ export function createRuntime({
           // on the database in charge at that moment, never an outdated DB.
           getDb: () => (current && !current.closed ? current.db : db),
           password: config.web.password,
+          verifyPassword,
+          passwordChangedAt: config.web.passwordChangedAt,
+          getPasswordChangedAt: getActivePasswordChangedAt,
           publicPort: config.web.enabled ? () => activePublicPort ?? config.web.port : undefined,
           always: config.web.loginOnMainPort,
           now,
@@ -1226,6 +1370,9 @@ export function createRuntime({
         onProductionResultLost,
         onTrialLimitReached,
         onLiabilitiesProductStatus,
+        onRedirectUriRejected: () => {
+          if (config.plaid.redirectUri) redirectUriRejectedFor = config.plaid.redirectUri;
+        },
         afterLink: scheduleAfterLink,
         trackSync: (p) => gen.trackSync(p),
         now,
@@ -1237,7 +1384,11 @@ export function createRuntime({
         error,
       });
       gen.linkSessions = linkSessions;
-      const linkSessionRoutes = createLinkSessionRoutes({ linkSessions });
+      const linkSessionRoutes = createLinkSessionRoutes({
+        linkSessions,
+        getCurrentLinkSessions: () => (current && !current.closed ? current.linkSessions : null),
+      });
+      const passwordRoutes = createPasswordRoutes({ passwordService });
 
       const backupsService = createBackupsService({
         getActiveDbInfo: () => {
@@ -1271,6 +1422,7 @@ export function createRuntime({
         createPlaidSetupRoutes({ plaidSetup, webLogin }),
         diagnosticsRoutes,
         linkSessionRoutes,
+        passwordRoutes,
         backupRoutes,
       ];
       const extra = createRouteGroups
@@ -1292,27 +1444,34 @@ export function createRuntime({
         plaid,
         webLogin,
         mode: config.mode,
+        linkMode: config.plaid.linkMode,
         clientFingerprint: fp,
         connectionLimit: config.plaid.connectionLimit,
         getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
-        onProductionConnectionStored,
-        onTrialLimitReached,
-        onLiabilitiesProductStatus,
         allowedHosts: config.allowedHosts,
         routes: [...builtInRoutes, ...(extra.routes || [])],
         capabilities: {
           plaidSetup: true,
           diagnostics: true,
           linkSessions: true,
+          password: true,
           backups: true,
           ...(extra.capabilities || {}),
         },
-        afterLink: scheduleAfterLink,
       });
       gen.app = app;
 
       if (config.mcp.enabled) {
-        const mcp = createMcpApp({ db, environment: config.plaid.env, ...config.mcp });
+        const mcp = createMcpApp({
+          db,
+          environment: config.plaid.env,
+          ...config.mcp,
+          verifyPassword,
+          passwordChangedAt: config.mcp.passwordChangedAt,
+          getPasswordChangedAt: getActivePasswordChangedAt,
+          rateLimiter,
+          now,
+        });
         mcpApp = mcp.app;
         mcpUrl = mcp.mcpUrl;
         gen.mcpApp = mcpApp;
@@ -1361,7 +1520,13 @@ export function createRuntime({
           : 'PRODUCTION (real accounts)';
       log(`Personal Finance Dashboard ${pkg.version} running at http://localhost:${mainAddr?.port ?? config.port}`);
       log(`Plaid: ${banner}`);
-      if (config.web.loginOnMainPort) log('Sign-in: password required (APP_PASSWORD in .env).');
+      if (config.web.loginOnMainPort) {
+        log(
+          config.sources.password === 'app'
+            ? 'Sign-in: password required (set in Banks & sync).'
+            : 'Sign-in: password required (APP_PASSWORD in .env).'
+        );
+      }
       log(`Database: ${config.databasePath}`);
       if (config.web.enabled) {
         log(`Web app from other devices (password required): ${config.web.publicUrl}`);
@@ -1373,6 +1538,11 @@ export function createRuntime({
         }
       } else {
         log('AI agent (MCP) server is off. Run `npm run mcp:setup` to turn it on (see docs/MCP.md).');
+      }
+
+      if (Number.isInteger(config.web.passwordChangedAt)) {
+        purgeOlderMcpAuthRows(initialGen.db, config.web.passwordChangedAt);
+        purgeOlderWebSessions(initialGen.db, config.web.passwordChangedAt);
       }
 
       if (config.syncIntervalHours > 0) {
@@ -1438,7 +1608,13 @@ export function createRuntime({
         await linkGuard.pauseLinkWork?.();
         linkGuardPaused = true;
       }
-      await oldGen.linkSessions?.waitForInFlightExchange();
+      await oldGen.linkSessions?.waitForInFlightExchange(reloadLinkWaitMs);
+      if (oldGen.linkSessions?.hasActiveWork?.()) {
+        const err = new Error('Timed out waiting for a bank link operation to finish. Try again in a moment.');
+        err.statusCode = 503;
+        err.code = 'LINK_WAIT_TIMEOUT';
+        throw err;
+      }
       if (linkGuard) {
         await linkGuard.waitForInFlightExchange?.();
       }
@@ -1565,9 +1741,15 @@ export function createRuntime({
       // the old generation. Once `current = nextGen` runs, nothing after the swap
       // may fail `reload()`.
       const dbChanged = normalizeDbKey(oldGen.config.databasePath) !== normalizeDbKey(nextConfig.databasePath);
+      const passwordChanged = oldGen.config.web.passwordChangedAt !== nextConfig.web.passwordChangedAt;
       let movedTokenHashes = [];
       if (dbChanged && !dbReplacedOnDisk) {
-        movedTokenHashes = stageCrossDbState(oldGen.db, nextGen.db, Math.floor(now() / 1000));
+        movedTokenHashes = stageCrossDbState(
+          oldGen.db,
+          nextGen.db,
+          Math.floor(now() / 1000),
+          nextConfig.web.passwordChangedAt
+        );
       }
 
       let oldPublicToRetire = null;
@@ -1614,6 +1796,15 @@ export function createRuntime({
           // Ignore logger failure after swap.
         }
       };
+
+      if ((dbChanged || passwordChanged || opts.force) && Number.isInteger(nextConfig.web.passwordChangedAt)) {
+        try {
+          purgeOlderMcpAuthRows(nextGen.db, nextConfig.web.passwordChangedAt);
+          purgeOlderWebSessions(nextGen.db, nextConfig.web.passwordChangedAt);
+        } catch (postErr) {
+          logPostSwapError('stale auth cleanup', postErr);
+        }
+      }
 
       if (publicOpened) {
         try {
@@ -1801,6 +1992,9 @@ export function createRuntime({
     started = false;
     nextSyncDueAt = null;
     pendingFollowUps.clear();
+    const stopStartedAt = Date.now();
+    // Pause link work immediately so no new poll ticks or exchanges start during socket close.
+    current?.linkSessions?.pauseLinkWork?.({ forStop: true });
     resumeLinkDispatch();
 
     const serversToClose = [mainServer, publicServer, mcpServer, ...retiringServers].filter(Boolean);
@@ -1817,12 +2011,20 @@ export function createRuntime({
     if (current) {
       const gen = current;
       current = null;
-      gen.linkSessions?.pauseLinkWork?.();
+      gen.linkSessions?.pauseLinkWork?.({ forStop: true });
       gen.cancelAllTimers();
       await Promise.all([
-        gen.linkSessions?.waitForInFlightExchange?.(DEFAULT_STOP_SYNC_WAIT_MS),
-        gen.waitForActiveSyncs(DEFAULT_STOP_SYNC_WAIT_MS),
+        gen.linkSessions?.waitForInFlightExchange?.(stopSyncWaitMs),
+        gen.waitForActiveSyncs(stopSyncWaitMs),
       ]);
+      // Keep the DB open for an in-flight exchange up to stopExchangeWaitMs (inside D5's 2s
+      // hard shutdown limit) so a slightly slow Plaid answer still saves its access token.
+      if (gen.linkSessions?.hasInFlightExchange?.()) {
+        const remainingExchangeMs = Math.max(0, stopExchangeWaitMs - (Date.now() - stopStartedAt));
+        if (remainingExchangeMs > 0) {
+          await gen.linkSessions.waitForOnlyExchanges(remainingExchangeMs);
+        }
+      }
       gen.linkSessions?.retire?.();
       gen.closeDbNow();
     }

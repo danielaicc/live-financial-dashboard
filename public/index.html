@@ -434,6 +434,9 @@
           <p class="muted lead">Plaid can share each card's APR, last statement, minimum payment and due date. If a bank shows a button here, it needs a one-time OK: click it, approve in Plaid, done. It does <strong>not</strong> count as a new bank connection.</p>
           <ul id="apr-connections" class="connections"></ul>
         </section>
+        <section class="panel" id="password-section" hidden>
+          <div id="password-panel"></div>
+        </section>
         <section class="panel" id="backups-section" hidden>
           <div id="backups-panel"></div>
         </section>
@@ -549,6 +552,15 @@
         <button type="submit" value="ok" class="primary" id="ask-ok">OK</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Bank link dialog (hosted-link.md H3, H4) -->
+  <dialog id="link-dlg" class="ask link-dlg" aria-labelledby="link-dlg-title">
+    <div class="link-dlg-wrap">
+      <h2 id="link-dlg-title"></h2>
+      <div id="link-dlg-body" class="link-dlg-body"></div>
+      <div id="link-dlg-actions" class="actions"></div>
+    </div>
   </dialog>
 
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>

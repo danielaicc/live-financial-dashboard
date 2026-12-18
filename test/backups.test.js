@@ -686,7 +686,7 @@ test('PR-12 (Browser): encrypted download form, warned unencrypted opt-in, local
 
   // 1. Sign in on public port and open Settings -> Backups & restore.
   await cdp.send('Page.navigate', { url: `${pubBase}/login.html` });
-  await cdp.waitFor(`Boolean(document.getElementById('password') && document.getElementById('password').offsetParent !== null)`);
+  await cdp.waitFor(`Boolean(document.getElementById('password') && document.getElementById('password').offsetParent !== null) && typeof document.getElementById('login-form')?.onsubmit === 'function'`);
   await focusElement(cdp, '#password');
   await cdp.typeText(password);
   await cdp.pressKey('Enter', 'Enter', 13);

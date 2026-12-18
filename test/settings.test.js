@@ -619,7 +619,9 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
     (err) => err instanceof PlaidApiError && err.code === 'INVALID_INPUT' && err.request_id === 'req-real-456'
   );
 
-  const app = createApp({ db, plaid: realClient });
+  const { createLinkSessionRoutes, createLinkSessionsService } = await import('../src/services/linkSessions.js');
+  const linkSessions = createLinkSessionsService({ db, plaid: realClient, environment: 'sandbox', autoPoll: false, error: () => {} });
+  const app = createApp({ db, plaid: realClient, routes: [createLinkSessionRoutes({ linkSessions })] });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -639,7 +641,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
     assert.deepEqual(logs, ['[error] SyntaxError'], 'must log ONLY the error type, never the message or body');
 
     // PlaidApiError via real client carries request_id and never leaks the secret.
-    const errRes = await fetch(`${base}/api/link/token`, {
+    const errRes = await fetch(`${base}/api/link/sessions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: '{}',
@@ -660,6 +662,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       backups: false,
     });
   } finally {
+    linkSessions.retire();
     server.close();
   }
 
@@ -1174,8 +1177,6 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
         ],
         routeCases: {
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
-          'POST /api/link/exchange': { body: { publicToken: CANARIES.publicToken } },
-          'POST /api/link/repaired': { body: { connectionId: Number(connId) } },
           'GET /api/ui-settings/:key': { params: { key: 'overview-layout' } },
           'POST /api/ui-settings/:key': { params: { key: 'overview-layout' }, body: { value: { a: 1 } } },
           'GET /api/plaid/help/:code': { params: { code: 'ITEM_LOGIN_REQUIRED' } },
@@ -1210,6 +1211,11 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
             body: { publicToken: CANARIES.publicToken, attemptId: 'att-canary-1' },
           },
           'POST /api/link/sessions/:id/cancel': { params: { id: 'canary-missing-id' }, body: {} },
+          'GET /api/setup/password': {},
+          'POST /api/setup/password': {
+            body: { currentPassword: CANARIES.appPassword, newPassword: 'canary-new-password-1234' },
+            failBody: { newPassword: 'short' },
+          },
           'GET /api/backups': {},
           'POST /api/backups/download': {
             body: { passphrase: 'canary-backup-passphrase-12' },
@@ -1225,7 +1231,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 59, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 58, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

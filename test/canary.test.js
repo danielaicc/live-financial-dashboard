@@ -248,24 +248,6 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
           },
           'POST /logout': { expectedStatus: 200 },
           'GET /api/status': { expectedStatus: 200 },
-          'POST /api/link/token': {
-            expectedStatus: 200,
-            body: {},
-            failBody: { connectionId: 999999 },
-            // Embedded Link passes linkToken to the browser SDK on this route only;
-            // linkToken is still forbidden in all logs, headers, and every other route.
-            allowInResponse: [CANARIES.linkToken],
-          },
-          'POST /api/link/exchange': {
-            expectedStatus: 200,
-            body: { publicToken: CANARIES.publicToken },
-            failBody: { publicToken: '' },
-          },
-          'POST /api/link/repaired': {
-            expectedStatus: 200,
-            body: { connectionId: connId },
-            failBody: { connectionId: 999999 },
-          },
           'GET /api/version': { expectedStatus: 200 },
           'POST /api/sync': { expectedStatus: 200, body: {} },
           'GET /api/accounts': { expectedStatus: 200 },
@@ -437,6 +419,15 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             body: {},
             failParams: { id: 'nonexistent-session-id' },
           },
+          // PR-10 In-app password routes (2)
+          'GET /api/setup/password': { expectedStatus: 200 },
+          'POST /api/setup/password': {
+            expectedStatus: 409,
+            cannotSucceedReason:
+              'APP_PASSWORD is set in env for this sweep (app-managed 200 change is swept in test/password.test.js)',
+            body: { currentPassword: CANARIES.appPassword, newPassword: 'canary-new-password-1234' },
+            failBody: { newPassword: 'short' },
+          },
           // PR-12 Encrypted backup & restore routes (4)
           'GET /api/backups': { expectedStatus: 200 },
           'POST /api/backups/download': {
@@ -457,9 +448,42 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 59, `expected all 59 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 58, `expected all 58 routes to succeed and be checked (got ${routeCount})`);
 
-      // Confirm POST /api/link/exchange genuinely saved the exchanged access token & item id in SQLite.
+      // Re-sign-in because runFullCanarySweep exercises POST /logout.
+      const freshLogin = await fetch(`${base}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: CANARIES.appPassword }),
+      });
+      assert.equal(freshLogin.status, 200);
+      const freshCookie = freshLogin.headers.get('set-cookie').split(';')[0];
+
+      // Confirm POST /api/link/sessions + /complete genuinely saves the exchanged access token & item id
+      // in SQLite without leaking any canary in the response.
+      const newSessRes = await fetch(`${base}/api/link/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: freshCookie },
+        body: JSON.stringify({ acknowledgedSlot: true }),
+      });
+      assert.equal(newSessRes.status, 200);
+      const newSessText = await newSessRes.text();
+      const newSess = JSON.parse(newSessText);
+      assertNoCanaries(newSessText, {
+        markers: markers.filter((m) => m !== CANARIES.linkToken && m !== CANARIES.hostedLinkUrl),
+        label: 'POST /api/link/sessions (new)',
+      });
+      const completeNewRes = await fetch(`${base}/api/link/sessions/${newSess.sessionId}/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: freshCookie },
+        body: JSON.stringify({ publicToken: CANARIES.publicToken, attemptId: 'att-canary-new-1' }),
+      });
+      assert.equal(completeNewRes.status, 200);
+      assertNoCanaries(await completeNewRes.text(), {
+        markers,
+        label: 'POST /api/link/sessions/:id/complete (new)',
+      });
+
       const savedConn = runtime.current.db
         .prepare('SELECT access_token, provider_item_id FROM connections WHERE provider_item_id = ?')
         .get(CANARIES.itemId);
@@ -478,15 +502,6 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
            VALUES (?, 'production', 'new', 'att-canary-saving', ?, ?, ?, 'pending', '2026-12-04T12:00:00Z', '2099-01-01T00:00:00Z')`
         )
         .run(savingSessionId, CANARIES.linkToken, CANARIES.hostedLinkUrl, CANARIES.publicToken);
-
-      // Re-sign-in because runFullCanarySweep exercises POST /logout.
-      const freshLogin = await fetch(`${base}/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: CANARIES.appPassword }),
-      });
-      assert.equal(freshLogin.status, 200);
-      const freshCookie = freshLogin.headers.get('set-cookie').split(';')[0];
 
       const savingChecks = [
         { method: 'GET', path: `/api/link/sessions/${savingSessionId}` },

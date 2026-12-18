@@ -117,10 +117,12 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
   const envPassword = loadEnvPassword(env);
   const passwordFromEnv = Boolean(envPassword);
   const passwordHash = !passwordFromEnv && s.password?.hash ? s.password : undefined;
+  const passwordChangedAt =
+    !passwordFromEnv && Number.isInteger(passwordHash?.changedAt) ? passwordHash.changedAt : null;
   const hasPassword = Boolean(envPassword || passwordHash);
 
   const host = (env.HOST || '127.0.0.1').trim();
-  const mcp = loadMcpConfig(env, envPassword, hasPassword);
+  const mcp = loadMcpConfig(env, envPassword, hasPassword, passwordHash, passwordChangedAt);
 
   // --- Group 3: Public address ----------------------------------------------
   const envPublicUrl = (env.WEB_PUBLIC_URL || '').trim().replace(/\/+$/, '');
@@ -135,11 +137,12 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
   web.loginOnMainPort = !LOOPBACK_HOSTS.has(host) || /^(1|true|yes)$/i.test(env.REQUIRE_LOGIN || '');
   if (web.loginOnMainPort && !hasPassword) {
     throw new Error(
-      `HOST=${host} makes the app reachable from other devices, so it needs a password. Run ./setup.sh, or set APP_PASSWORD in .env (12+ characters).`
+      `HOST=${host} makes the app reachable from other devices, so it needs a password. Run ./setup.sh, set APP_PASSWORD in .env (12+ characters), or set a password in Banks & sync.`
     );
   }
   web.password = envPassword || undefined;
   web.passwordHash = passwordHash;
+  web.passwordChangedAt = passwordChangedAt;
   web.hasPassword = hasPassword;
 
   const cloudHttpsUrl = (() => {
@@ -221,10 +224,10 @@ function loadEnvPassword(env) {
   return password;
 }
 
-function loadMcpConfig(env, ownerPassphrase, hasPassword) {
+function loadMcpConfig(env, ownerPassphrase, hasPassword, passwordHash, passwordChangedAt) {
   const wanted = /^(1|true|yes)$/i.test(env.MCP_ENABLED || '');
   if (wanted && !hasPassword) {
-    throw new Error('MCP_ENABLED needs a password first. Run ./setup.sh, or set APP_PASSWORD in .env.');
+    throw new Error('MCP_ENABLED needs a password first. Run ./setup.sh, set APP_PASSWORD in .env, or set a password in Banks & sync.');
   }
   const apiToken = (env.MCP_API_TOKEN || '').trim();
   if (apiToken && apiToken.length < 32) {
@@ -246,6 +249,8 @@ function loadMcpConfig(env, ownerPassphrase, hasPassword) {
   return {
     enabled: wanted,
     ownerPassphrase,
+    passwordHash,
+    passwordChangedAt: Number.isInteger(passwordChangedAt) ? passwordChangedAt : null,
     apiToken: apiToken || undefined,
     publicUrl: publicUrl || undefined,
     port: Number(env.MCP_PORT || 3100),
@@ -267,7 +272,7 @@ function loadWebPublicConfig(env, publicUrl, hasPassword, label = 'WEB_PUBLIC_UR
     throw new Error(`${label} must be just the address, like https://finance.example.com (no path).`);
   }
   if (!hasPassword) {
-    throw new Error(`${label} needs a password first. Run ./setup.sh, or set APP_PASSWORD in .env.`);
+    throw new Error(`${label} needs a password first. Run ./setup.sh, set APP_PASSWORD in .env, or set a password in Banks & sync.`);
   }
   return { enabled: true, publicUrl, port };
 }

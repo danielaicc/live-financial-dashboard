@@ -45,12 +45,14 @@ test('this Mac (local port) needs no sign-in', async () => {
 
 test('public port blocks pages and API until signed in', async () => {
   assert.equal((await fetch(`${ctx.remoteBase}/api/status`)).status, 401);
-  assert.equal((await fetch(`${ctx.remoteBase}/api/link/token`, json({}))).status, 401);
+  assert.equal((await fetch(`${ctx.remoteBase}/api/link/sessions`, json({}))).status, 401);
   const page = await fetch(`${ctx.remoteBase}/`, { redirect: 'manual' });
   assert.equal(page.status, 302);
   assert.equal(page.headers.get('location'), '/login.html');
   assert.equal((await fetch(`${ctx.remoteBase}/login.html`)).status, 200);
   assert.equal((await fetch(`${ctx.remoteBase}/login.js`)).status, 200);
+  assert.equal((await fetch(`${ctx.remoteBase}/link-done.html?s=abc`)).status, 200);
+  assert.equal((await fetch(`${ctx.remoteBase}/link-done.js`)).status, 200);
 });
 
 test('a fake Host header does not skip sign-in', async () => {

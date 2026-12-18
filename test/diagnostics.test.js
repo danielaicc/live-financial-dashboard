@@ -907,22 +907,6 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
           'POST /logout': { expectedStatus: 200 },
           'GET /api/status': { expectedStatus: 200 },
-          'POST /api/link/token': {
-            expectedStatus: 200,
-            body: {},
-            failBody: { connectionId: 999999 },
-            allowInResponse: [CANARIES.linkToken],
-          },
-          'POST /api/link/exchange': {
-            expectedStatus: 200,
-            body: { publicToken: CANARIES.publicToken },
-            failBody: { publicToken: '' },
-          },
-          'POST /api/link/repaired': {
-            expectedStatus: 200,
-            body: { connectionId: connId },
-            failBody: { connectionId: 999999 },
-          },
           'GET /api/version': { expectedStatus: 200 },
           'POST /api/sync': { expectedStatus: 200, body: {} },
           'GET /api/accounts': { expectedStatus: 200 },
@@ -1114,6 +1098,15 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: {},
             failParams: { id: 'nonexistent-session-id' },
           },
+          // PR-10 In-app password routes (2)
+          'GET /api/setup/password': { expectedStatus: 200 },
+          'POST /api/setup/password': {
+            expectedStatus: 409,
+            cannotSucceedReason:
+              'APP_PASSWORD is set in env for this sweep (app-managed 200 change is swept in test/password.test.js)',
+            body: { currentPassword: CANARIES.appPassword, newPassword: 'canary-new-password-1234' },
+            failBody: { newPassword: 'short' },
+          },
           // PR-12 Encrypted backup & restore routes (4)
           'GET /api/backups': { expectedStatus: 200 },
           'POST /api/backups/download': {
@@ -1133,7 +1126,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 59, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 58, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }
@@ -1276,231 +1269,225 @@ test('PR-11 (Item 6, Browser): Copy, Download, and bundle.txt produce identical 
   // Also spin up a direct createApp server WITHOUT diagnostics capability (like the live demo).
   const noDiagDb = openDatabase(':memory:');
   const noDiagApp = createApp({ db: noDiagDb, plaid: createFakePlaid() });
-  const noDiagServer = await new Promise((resolve) => {
+  let noDiagServer = null;
+  let cdp = null;
+  t.after(async () => {
+    await cdp?.close();
+    await runtime.stop();
+    noDiagServer?.close();
+    noDiagDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  noDiagServer = await new Promise((resolve) => {
     const s = noDiagApp.listen(0, '127.0.0.1', () => resolve(s));
   });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-diag-cdp-', signal: t.signal });
+  await runtime.start();
+  const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+  const noDiagBase = `http://127.0.0.1:${noDiagServer.address().port}`;
 
-  const cdp = await createCdpClient(chromePath, { prefix: 'pfd-diag-cdp-' });
-  t.after(async () => {
-    await cdp.close();
-    await runtime.stop();
-    noDiagServer.close();
-    noDiagDb.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-  try {
-    await runtime.start();
-    const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
-    const noDiagBase = `http://127.0.0.1:${noDiagServer.address().port}`;
+  // 1. Live runtime: navigate to Settings -> click Open diagnostics -> verify Copy === Download === bundle.txt.
+  await cdp.send('Page.navigate', { url: `${base}/#/settings` });
+  await cdp.waitFor(`(() => { const s = document.getElementById('diagnostics-section'); return Boolean(s && !s.hidden); })()`);
 
-    // 1. Live runtime: navigate to Settings -> click Open diagnostics -> verify Copy === Download === bundle.txt.
-    await cdp.send('Page.navigate', { url: `${base}/#/settings` });
-    await cdp.waitFor(`(() => { const s = document.getElementById('diagnostics-section'); return Boolean(s && !s.hidden); })()`);
+  await cdp.evalJs(`document.querySelector('#diagnostics-section a[href="#/diagnostics"]').click()`);
 
-    await cdp.evalJs(`document.querySelector('#diagnostics-section a[href="#/diagnostics"]').click()`);
+  await cdp.waitFor(
+    `(() => { const v = document.querySelector('.view[data-view="diagnostics"]'); const p = document.getElementById('dg-bundle'); return Boolean(v && !v.hidden && p && p.textContent.includes('Support Bundle')); })()`
+  );
 
-    await cdp.waitFor(
-      `(() => { const v = document.querySelector('.view[data-view="diagnostics"]'); const p = document.getElementById('dg-bundle'); return Boolean(v && !v.hidden && p && p.textContent.includes('Support Bundle')); })()`
-    );
+  // Focus should land on #dg-heading (not drop to BODY).
+  const activeId = await cdp.evalJs(`document.activeElement?.id || document.activeElement?.tagName`);
+  assert.equal(activeId, 'dg-heading', 'Open diagnostics must move focus to #dg-heading, not BODY');
 
-    // Focus should land on #dg-heading (not drop to BODY).
-    const activeId = await cdp.evalJs(`document.activeElement?.id || document.activeElement?.tagName`);
-    assert.equal(activeId, 'dg-heading', 'Open diagnostics must move focus to #dg-heading, not BODY');
+  // Capture Copy text and Download Blob text in-page, and compare all three against GET /api/diagnostics/bundle.txt!
+  const browserResult = await cdp.evalJs(`(async () => {
+    let copiedText = null;
+    let downloadedText = null;
+    let downloadedFilename = null;
 
-    // Capture Copy text and Download Blob text in-page, and compare all three against GET /api/diagnostics/bundle.txt!
-    const browserResult = await cdp.evalJs(`(async () => {
-      let copiedText = null;
-      let downloadedText = null;
-      let downloadedFilename = null;
-
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: {
-          async writeText(text) {
-            copiedText = text;
-          },
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        async writeText(text) {
+          copiedText = text;
         },
-      });
+      },
+    });
 
-      const origCreateObjectURL = URL.createObjectURL.bind(URL);
-      const blobMap = new Map();
-      URL.createObjectURL = (blob) => {
-        const u = origCreateObjectURL(blob);
-        blobMap.set(u, blob);
-        return u;
-      };
-      const origClick = HTMLAnchorElement.prototype.click;
-      HTMLAnchorElement.prototype.click = function interceptedClick() {
-        if (this.download && blobMap.has(this.href)) {
-          downloadedFilename = this.download;
-          return;
-        }
-        return origClick.call(this);
-      };
-
-      const preText = document.getElementById('dg-bundle').textContent;
-      document.getElementById('dg-copy').click();
-      await new Promise((r) => setTimeout(r, 30));
-
-      const dlBtn = document.getElementById('dg-download');
-      const prevAppend = document.body.append.bind(document.body);
-      let capturedBlob = null;
-      document.body.append = (...nodes) => {
-        for (const n of nodes) {
-          if (n && n.tagName === 'A' && n.download && blobMap.has(n.href)) {
-            capturedBlob = blobMap.get(n.href);
-            downloadedFilename = n.download;
-          }
-        }
-        return prevAppend(...nodes);
-      };
-      dlBtn.click();
-      document.body.append = prevAppend;
-      HTMLAnchorElement.prototype.click = origClick;
-      URL.createObjectURL = origCreateObjectURL;
-
-      if (capturedBlob) {
-        downloadedText = await capturedBlob.text();
+    const origCreateObjectURL = URL.createObjectURL.bind(URL);
+    const blobMap = new Map();
+    URL.createObjectURL = (blob) => {
+      const u = origCreateObjectURL(blob);
+      blobMap.set(u, blob);
+      return u;
+    };
+    const origClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function interceptedClick() {
+      if (this.download && blobMap.has(this.href)) {
+        downloadedFilename = this.download;
+        return;
       }
+      return origClick.call(this);
+    };
+
+    const preText = document.getElementById('dg-bundle').textContent;
+    document.getElementById('dg-copy').click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    const dlBtn = document.getElementById('dg-download');
+    const prevAppend = document.body.append.bind(document.body);
+    let capturedBlob = null;
+    document.body.append = (...nodes) => {
+      for (const n of nodes) {
+        if (n && n.tagName === 'A' && n.download && blobMap.has(n.href)) {
+          capturedBlob = blobMap.get(n.href);
+          downloadedFilename = n.download;
+        }
+      }
+      return prevAppend(...nodes);
+    };
+    dlBtn.click();
+    document.body.append = prevAppend;
+    HTMLAnchorElement.prototype.click = origClick;
+    URL.createObjectURL = origCreateObjectURL;
+
+    if (capturedBlob) {
+      downloadedText = await capturedBlob.text();
+    }
+    return {
+      preText,
+      copiedText,
+      downloadedText,
+      downloadedFilename,
+      copyDisabled: document.getElementById('dg-copy').disabled,
+      downloadDisabled: document.getElementById('dg-download').disabled,
+    };
+  })()`);
+
+  const serverBundleTxt = await (await fetch(`${base}/api/diagnostics/bundle.txt`)).text();
+  assert.equal(browserResult.copyDisabled, false);
+  assert.equal(browserResult.downloadDisabled, false);
+  assert.equal(browserResult.downloadedFilename, 'finance-dashboard-diagnostics.txt');
+  assert.equal(browserResult.preText, serverBundleTxt, 'displayed bundle must match bundle.txt');
+  assert.equal(browserResult.copiedText, serverBundleTxt, 'Copy must produce identical text to bundle.txt');
+  assert.equal(browserResult.downloadedText, serverBundleTxt, 'Download must produce identical text to bundle.txt');
+
+  // 2. Item 4 & Issue #54: failed Refresh across HTTP 500, 200 HTML proxy login page, 200 {},
+  // and offline network failure ("Failed to fetch") shows clean error, hides old rows, disables
+  // Copy & Download, and throws zero uncaught errors or raw property-error toasts.
+  const errCases = await cdp.evalJs(`(async () => {
+    const runCase = async (mockFetch) => {
+      const refreshBtn = document.getElementById('dg-refresh');
+      // First ensure diagnostics is loaded with rows visible and Refresh idle.
+      if (document.getElementById('dg-content').hidden || document.getElementById('dg-copy').disabled) {
+        refreshBtn.click();
+      }
+      for (let i = 0; i < 60; i++) {
+        if (!refreshBtn.disabled && !document.getElementById('dg-content').hidden && !document.getElementById('dg-copy').disabled) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      const uncaught = [];
+      const onReject = (e) => uncaught.push(String(e.reason));
+      const onErr = (e) => uncaught.push(String(e.message || e.error));
+      window.addEventListener('unhandledrejection', onReject);
+      window.addEventListener('error', onErr);
+
+      const origFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (String(input).includes('/api/diagnostics')) {
+          return mockFetch();
+        }
+        return origFetch(input, init);
+      };
+
+      refreshBtn.click();
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+        if (!refreshBtn.disabled) break;
+      }
+
+      window.fetch = origFetch;
+      window.removeEventListener('unhandledrejection', onReject);
+      window.removeEventListener('error', onErr);
+      const toastText = Array.from(document.querySelectorAll('.toast, #toast, #msg')).map((el) => el.textContent).join(' ');
       return {
-        preText,
-        copiedText,
-        downloadedText,
-        downloadedFilename,
+        errorHidden: document.getElementById('dg-error').hidden,
+        errorText: document.getElementById('dg-error').textContent,
+        contentHidden: document.getElementById('dg-content').hidden,
         copyDisabled: document.getElementById('dg-copy').disabled,
         downloadDisabled: document.getElementById('dg-download').disabled,
+        toastText,
+        uncaught,
       };
-    })()`);
+    };
 
-    const serverBundleTxt = await (await fetch(`${base}/api/diagnostics/bundle.txt`)).text();
-    assert.equal(browserResult.copyDisabled, false);
-    assert.equal(browserResult.downloadDisabled, false);
-    assert.equal(browserResult.downloadedFilename, 'finance-dashboard-diagnostics.txt');
-    assert.equal(browserResult.preText, serverBundleTxt, 'displayed bundle must match bundle.txt');
-    assert.equal(browserResult.copiedText, serverBundleTxt, 'Copy must produce identical text to bundle.txt');
-    assert.equal(browserResult.downloadedText, serverBundleTxt, 'Download must produce identical text to bundle.txt');
-
-    // 2. Item 4 & Issue #54: failed Refresh across HTTP 500, 200 HTML proxy login page, 200 {},
-    // and offline network failure ("Failed to fetch") shows clean error, hides old rows, disables
-    // Copy & Download, and throws zero uncaught errors or raw property-error toasts.
-    const errCases = await cdp.evalJs(`(async () => {
-      const runCase = async (mockFetch) => {
-        const refreshBtn = document.getElementById('dg-refresh');
-        // First ensure diagnostics is loaded with rows visible and Refresh idle.
-        if (document.getElementById('dg-content').hidden || document.getElementById('dg-copy').disabled) {
-          refreshBtn.click();
-        }
-        for (let i = 0; i < 60; i++) {
-          if (!refreshBtn.disabled && !document.getElementById('dg-content').hidden && !document.getElementById('dg-copy').disabled) break;
-          await new Promise((r) => setTimeout(r, 25));
-        }
-
-        const uncaught = [];
-        const onReject = (e) => uncaught.push(String(e.reason));
-        const onErr = (e) => uncaught.push(String(e.message || e.error));
-        window.addEventListener('unhandledrejection', onReject);
-        window.addEventListener('error', onErr);
-
-        const origFetch = window.fetch.bind(window);
-        window.fetch = (input, init) => {
-          if (String(input).includes('/api/diagnostics')) {
-            return mockFetch();
-          }
-          return origFetch(input, init);
-        };
-
-        refreshBtn.click();
-        for (let i = 0; i < 60; i++) {
-          await new Promise((r) => setTimeout(r, 25));
-          if (!refreshBtn.disabled) break;
-        }
-
-        window.fetch = origFetch;
-        window.removeEventListener('unhandledrejection', onReject);
-        window.removeEventListener('error', onErr);
-        const toastText = Array.from(document.querySelectorAll('.toast, #toast, #msg')).map((el) => el.textContent).join(' ');
-        return {
-          errorHidden: document.getElementById('dg-error').hidden,
-          errorText: document.getElementById('dg-error').textContent,
-          contentHidden: document.getElementById('dg-content').hidden,
-          copyDisabled: document.getElementById('dg-copy').disabled,
-          downloadDisabled: document.getElementById('dg-download').disabled,
-          toastText,
-          uncaught,
-        };
-      };
-
-      const http500 = await runCase(() =>
-        Promise.resolve(
-          new Response(JSON.stringify({ error: 'Diagnostics temporarily unavailable.' }), {
-            status: 500,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        )
-      );
-      const html200 = await runCase(() =>
-        Promise.resolve(
-          new Response('<!doctype html><html><body>Sign in at proxy</body></html>', {
-            status: 200,
-            headers: { 'Content-Type': 'text/html' },
-          })
-        )
-      );
-      const emptyObj200 = await runCase(() =>
-        Promise.resolve(
-          new Response('{}', {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        )
-      );
-      const offlineErr = await runCase(() => Promise.reject(new TypeError('Failed to fetch')));
-      return { http500, html200, emptyObj200, offlineErr };
-    })()`);
-
-    const FIXED_MSG = 'Could not load diagnostics right now. Try refreshing in a moment.';
-    assert.equal(errCases.http500.errorHidden, false, 'error alert must be shown on failed Refresh');
-    assert.match(errCases.http500.errorText, /unavailable/i);
-    assert.equal(errCases.http500.contentHidden, true, 'empty panels must be hidden on failed load');
-    assert.equal(errCases.http500.copyDisabled, true);
-    assert.equal(errCases.http500.downloadDisabled, true);
-    assert.deepEqual(errCases.http500.uncaught, []);
-
-    for (const [name, st] of [
-      ['200 HTML proxy page', errCases.html200],
-      ['200 empty object {}', errCases.emptyObj200],
-      ['network Failed to fetch', errCases.offlineErr],
-    ]) {
-      assert.equal(st.errorHidden, false, `${name}: error alert must be visible`);
-      assert.equal(st.errorText, FIXED_MSG, `${name}: must show the fixed plain-language message`);
-      assert.doesNotMatch(st.errorText, /Failed to fetch|cloudHost|Cannot read/i, `${name}: must not expose raw browser errors`);
-      assert.doesNotMatch(st.toastText, /cloudHost|Cannot read/i, `${name}: must not show raw JS error toast`);
-      assert.equal(st.contentHidden, true, `${name}: old diagnostic rows must be hidden`);
-      assert.equal(st.copyDisabled, true, `${name}: Copy must be disabled`);
-      assert.equal(st.downloadDisabled, true, `${name}: Download must be disabled`);
-      assert.deepEqual(st.uncaught, [], `${name}: must not throw uncaught errors`);
-    }
-
-    // 3. Without capabilities.diagnostics (direct createApp / demo): link is absent and #/diagnostics is not shown.
-    await cdp.send('Page.navigate', { url: `${noDiagBase}/#/settings` });
-    await cdp.waitFor(`(() => { const v = document.querySelector('.view[data-view="settings"]'); return Boolean(v && !v.hidden); })()`);
-    const noDiagSettings = await cdp.evalJs(`({ sectionHidden: document.getElementById('diagnostics-section').hidden })`);
-    assert.equal(noDiagSettings.sectionHidden, true, 'diagnostics link section must be hidden without capability');
-
-    await cdp.send('Page.navigate', { url: `${noDiagBase}/#/diagnostics` });
-    await cdp.waitFor(`(() => { const ov = document.querySelector('.view[data-view="overview"]'); return Boolean(ov && !ov.hidden); })()`);
-    const noDiagView = await cdp.evalJs(
-      `({ diagHidden: document.querySelector('.view[data-view="diagnostics"]').hidden, overviewVisible: !document.querySelector('.view[data-view="overview"]').hidden })`
+    const http500 = await runCase(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: 'Diagnostics temporarily unavailable.' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
     );
-    assert.equal(noDiagView.diagHidden, true, 'diagnostics view must stay hidden without capability');
-    assert.equal(noDiagView.overviewVisible, true, 'navigating to #/diagnostics without capability falls back to overview');
-  } finally {
-    await cdp.close();
-    await runtime.stop();
-    noDiagServer.close();
-    noDiagDb.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    const html200 = await runCase(() =>
+      Promise.resolve(
+        new Response('<!doctype html><html><body>Sign in at proxy</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        })
+      )
+    );
+    const emptyObj200 = await runCase(() =>
+      Promise.resolve(
+        new Response('{}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+    const offlineErr = await runCase(() => Promise.reject(new TypeError('Failed to fetch')));
+    return { http500, html200, emptyObj200, offlineErr };
+  })()`);
+
+  const FIXED_MSG = 'Could not load diagnostics right now. Try refreshing in a moment.';
+  assert.equal(errCases.http500.errorHidden, false, 'error alert must be shown on failed Refresh');
+  assert.match(errCases.http500.errorText, /unavailable/i);
+  assert.equal(errCases.http500.contentHidden, true, 'empty panels must be hidden on failed load');
+  assert.equal(errCases.http500.copyDisabled, true);
+  assert.equal(errCases.http500.downloadDisabled, true);
+  assert.deepEqual(errCases.http500.uncaught, []);
+
+  for (const [name, st] of [
+    ['200 HTML proxy page', errCases.html200],
+    ['200 empty object {}', errCases.emptyObj200],
+    ['network Failed to fetch', errCases.offlineErr],
+  ]) {
+    assert.equal(st.errorHidden, false, `${name}: error alert must be visible`);
+    assert.equal(st.errorText, FIXED_MSG, `${name}: must show the fixed plain-language message`);
+    assert.doesNotMatch(st.errorText, /Failed to fetch|cloudHost|Cannot read/i, `${name}: must not expose raw browser errors`);
+    assert.doesNotMatch(st.toastText, /cloudHost|Cannot read/i, `${name}: must not show raw JS error toast`);
+    assert.equal(st.contentHidden, true, `${name}: old diagnostic rows must be hidden`);
+    assert.equal(st.copyDisabled, true, `${name}: Copy must be disabled`);
+    assert.equal(st.downloadDisabled, true, `${name}: Download must be disabled`);
+    assert.deepEqual(st.uncaught, [], `${name}: must not throw uncaught errors`);
   }
+
+  // 3. Without capabilities.diagnostics (direct createApp / demo): link is absent and #/diagnostics is not shown.
+  await cdp.send('Page.navigate', { url: `${noDiagBase}/#/settings` });
+  await cdp.waitFor(`(() => { const v = document.querySelector('.view[data-view="settings"]'); return Boolean(v && !v.hidden); })()`);
+  const noDiagSettings = await cdp.evalJs(`({ sectionHidden: document.getElementById('diagnostics-section').hidden })`);
+  assert.equal(noDiagSettings.sectionHidden, true, 'diagnostics link section must be hidden without capability');
+
+  await cdp.send('Page.navigate', { url: `${noDiagBase}/#/diagnostics` });
+  await cdp.waitFor(`(() => { const ov = document.querySelector('.view[data-view="overview"]'); return Boolean(ov && !ov.hidden); })()`);
+  const noDiagView = await cdp.evalJs(
+    `({ diagHidden: document.querySelector('.view[data-view="diagnostics"]').hidden, overviewVisible: !document.querySelector('.view[data-view="overview"]').hidden })`
+  );
+  assert.equal(noDiagView.diagHidden, true, 'diagnostics view must stay hidden without capability');
+  assert.equal(noDiagView.overviewVisible, true, 'navigating to #/diagnostics without capability falls back to overview');
 });
 
 // --- Issue #54: Diagnostics follow-up unit tests ---
