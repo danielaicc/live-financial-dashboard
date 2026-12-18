@@ -17,8 +17,17 @@
 import crypto from 'node:crypto';
 import { secretsEqual } from './mcp/auth.js';
 
-// What the sign-in page itself needs before anyone is signed in.
-const PUBLIC_FILES = ['/login.html', '/login.js', '/styles.css', '/theme.js', '/icon.svg', '/fonts/geist-latin.woff2'];
+// What the sign-in and Hosted Link return pages need before anyone is signed in.
+const PUBLIC_FILES = [
+  '/login.html',
+  '/login.js',
+  '/link-done.html',
+  '/link-done.js',
+  '/styles.css',
+  '/theme.js',
+  '/icon.svg',
+  '/fonts/geist-latin.woff2',
+];
 
 export const SESSION_COOKIE = 'pfd_session';
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;

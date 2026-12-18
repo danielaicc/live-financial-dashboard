@@ -14,6 +14,15 @@ import { LIABILITIES_STATUS_TEXT } from './liabilities.js';
 import { explainPlaidError } from '../plaid/errors.js';
 import { displayName, listGroups } from './accountSettings.js';
 import {
+  VISIBLE_SQL,
+  IS_INTEREST,
+  IS_TRANSFER,
+  IS_INCOME,
+  IS_FEE,
+  IS_SPENDING,
+  INTEREST_CATEGORY,
+  spendingCategorySql,
+  categoryFilterSql,
   assertDate,
   assertMonth,
   balanceSheet,
@@ -22,29 +31,12 @@ import {
   currentMonth,
   monthRange,
   shiftMonth,
-} from './dashboard.js';
+} from './classification.js';
+
+export { IS_INTEREST, IS_TRANSFER, IS_INCOME, IS_FEE, INTEREST_CATEGORY };
 
 // --- How transactions are classified (all SQL on aliases t, a, c) ----------
-const VISIBLE = `a.is_hidden = 0 AND (a.connection_id IS NULL OR c.environment = @environment)`;
 const IN_SELECTION = `(@accountIds IS NULL OR t.account_id IN (SELECT value FROM json_each(@accountIds)))`;
-export const IS_INTEREST = `(COALESCE(t.category_detailed, '') = 'BANK_FEES_INTEREST_CHARGE'
-  OR (a.kind = 'liability' AND COALESCE(t.category_primary, '') <> 'INCOME'
-      AND (UPPER(COALESCE(t.description, '')) LIKE '%INTEREST CHARGE%' OR UPPER(COALESCE(t.description, '')) LIKE '%PURCHASE INTEREST%'
-           OR UPPER(COALESCE(t.description, '')) LIKE '%INTEREST CHARGED%')))`;
-// Plaid files bounced payments ("Returned Payment", "Returned Insufficient
-// Funds - ACH Txn") under bank fees, but they are money moving back, not a fee.
-// A "Returned Payment" on a card is a card payment that bounced, so it is a
-// transfer too.
-const IS_RETURNED_PAYMENT = `((COALESCE(t.category_primary, '') = 'BANK_FEES' AND NOT ${IS_INTEREST}
-    AND UPPER(COALESCE(t.description, '')) LIKE '%RETURN%' AND UPPER(COALESCE(t.description, '')) NOT LIKE '%FEE%')
-  OR (a.kind = 'liability' AND UPPER(COALESCE(t.description, '')) LIKE 'RETURNED PAYMENT%'))`;
-export const IS_TRANSFER = `(COALESCE(t.category_primary, '') IN ('TRANSFER_IN', 'TRANSFER_OUT')
-  OR COALESCE(t.category_detailed, '') = 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' OR ${IS_RETURNED_PAYMENT})`;
-export const IS_INCOME = `(COALESCE(t.category_primary, '') = 'INCOME' OR (t.category_primary IS NULL AND t.amount_cents > 0))`;
-export const IS_FEE = `(COALESCE(t.category_primary, '') = 'BANK_FEES' AND NOT ${IS_INTEREST} AND NOT ${IS_RETURNED_PAYMENT})`;
-/** The category name used for card interest in breakdowns and filters. */
-export const INTEREST_CATEGORY = 'CARD_INTEREST';
-const IS_SPENDING = `(NOT ${IS_TRANSFER} AND NOT ${IS_INCOME})`;
 const FROM = `FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN connections c ON c.id = a.connection_id`;
 
 // Sums used by every breakdown.
@@ -171,13 +163,11 @@ function buildFilter(environment, f = {}) {
   assertDate(f.to, 'to');
   const type = f.type || 'all';
   if (!TYPE_SQL[type]) throw new RangeError(`type must be one of: ${Object.keys(TYPE_SQL).join(', ')}.`);
-  const where = [VISIBLE, IN_SELECTION, TYPE_SQL[type]];
+  const where = [VISIBLE_SQL, IN_SELECTION, TYPE_SQL[type]];
   if (f.from) where.push('t.date >= @from');
   if (f.to) where.push('t.date <= @to');
-  const categoryFilter = f.category ? String(f.category).toUpperCase() : null;
-  if (categoryFilter === INTEREST_CATEGORY) where.push(IS_INTEREST);
-  else if (categoryFilter === 'UNCATEGORIZED') where.push(`(t.category_primary IS NULL OR t.category_primary = 'UNCATEGORIZED') AND NOT ${IS_INTEREST}`);
-  else if (categoryFilter) where.push(`(t.category_primary = @category OR t.category_detailed = @category) AND NOT ${IS_INTEREST}`);
+  const catSql = categoryFilterSql(f.category);
+  if (catSql) where.push(catSql);
   if (f.text) where.push(`(t.description LIKE @text ESCAPE '\\' OR t.merchant_name LIKE @text ESCAPE '\\')`);
   if (f.minAmountCents != null) where.push('ABS(t.amount_cents) >= @minAmountCents');
   if (f.maxAmountCents != null) where.push('ABS(t.amount_cents) <= @maxAmountCents');
@@ -209,8 +199,7 @@ function buildFilter(environment, f = {}) {
 export function report(db, environment, f = {}) {
   const { where, params } = buildFilter(environment, f);
   const accounts = new Map(accountsDetailed(db, environment).map((a) => [a.id, a]));
-  // Card interest gets its own category instead of hiding inside "Bank fees".
-  const column = `CASE WHEN ${IS_INTEREST} THEN '${INTEREST_CATEGORY}' ELSE ${f.detailed ? 't.category_detailed' : 't.category_primary'} END`;
+  const categoryExpr = spendingCategorySql(f.detailed);
 
   const summary = withSums(db.prepare(`SELECT ${SUMS} ${FROM} WHERE ${where}`).get(params));
   const span = db.prepare(`SELECT MIN(t.date) AS first_date, MAX(t.date) AS last_date ${FROM} WHERE ${where}`).get(params);
@@ -220,13 +209,13 @@ export function report(db, environment, f = {}) {
 
   const byCategory = db
     .prepare(
-      `SELECT COALESCE(${column}, 'UNCATEGORIZED') AS category, ${SUMS} ${FROM}
+      `SELECT ${categoryExpr} AS category, ${SUMS} ${FROM}
         WHERE ${where} AND ${IS_SPENDING} GROUP BY category ORDER BY spending_cents DESC`
     )
     .all(params)
     .map((r) => ({
       category: r.category,
-      label: r.category === INTEREST_CATEGORY ? 'Card interest' : categoryLabel(r.category),
+      label: categoryLabel(r.category),
       spending_cents: r.spending_cents,
       transaction_count: r.transaction_count,
       share: summary.spending_cents > 0 ? Math.round((Math.max(0, r.spending_cents) / summary.spending_cents) * 1000) / 1000 : 0,
@@ -564,7 +553,7 @@ export function categoriesInUse(db, environment) {
   return db
     .prepare(
       `SELECT t.category_primary AS category, t.category_detailed AS detailed, COUNT(*) AS n ${FROM}
-        WHERE ${VISIBLE} AND t.category_primary IS NOT NULL
+        WHERE ${VISIBLE_SQL} AND t.category_primary IS NOT NULL
         GROUP BY category, detailed ORDER BY category, n DESC`
     )
     .all({ environment })
@@ -574,5 +563,5 @@ export function categoriesInUse(db, environment) {
       if (!p) acc.push((p = { category: r.category, label: categoryLabel(r.category), detailed: [] }));
       if (r.detailed) p.detailed.push({ category: r.detailed, label: categoryLabel(r.detailed), count: r.n });
       return acc;
-    }, [{ category: INTEREST_CATEGORY, label: 'Card interest', detailed: [] }]);
+    }, [{ category: INTEREST_CATEGORY, label: categoryLabel(INTEREST_CATEGORY), detailed: [] }]);
 }

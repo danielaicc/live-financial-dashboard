@@ -1001,7 +1001,7 @@ test('PR-10 (Browser): create locally, remote change with D9 step-up prompt reus
 
   // Sign in via real browser login page on public port.
   await cdp.send('Page.navigate', { url: `${pubBase}/login.html` });
-  await cdp.waitFor(`Boolean(document.getElementById('password') && document.getElementById('password').offsetParent !== null)`);
+  await cdp.waitFor(`Boolean(document.getElementById('password') && document.getElementById('password').offsetParent !== null) && typeof document.getElementById('login-form')?.onsubmit === 'function'`);
   await focusElement(cdp, '#password');
   await cdp.typeText(pw1);
   await cdp.pressKey('Enter', 'Enter', 13);

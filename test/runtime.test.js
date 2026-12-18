@@ -566,10 +566,17 @@ test('PR-05 (D5): follow-up sync due after reload runs on the new DB (never clos
     const gen1 = runtime.current;
 
     // Link a bank on gen1 -> schedules follow-up sync in 60ms.
-    const exch = await fetch(`${base}/api/link/exchange`, {
+    const sess = await fetch(`${base}/api/link/sessions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ publicToken: 'public-sandbox-token' }),
+      body: JSON.stringify({}),
+    });
+    assert.equal(sess.status, 200);
+    const { sessionId } = await sess.json();
+    const exch = await fetch(`${base}/api/link/sessions/${sessionId}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ publicToken: 'public-sandbox-token', attemptId: 'att-rt-1' }),
     });
     assert.equal(exch.status, 200);
     assert.deepEqual(syncedOnGen, [1], 'initial link sync runs on gen 1');
@@ -1236,6 +1243,33 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
   let genNum = 0;
   let failOpen = false;
   let releaseBlockedSync;
+  const syncWaiters = new Set();
+  const notifySync = () => {
+    for (const check of [...syncWaiters]) check();
+  };
+  const waitForSync = (predicate, label, timeoutMs = 5000) => {
+    if (predicate()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      let timer;
+      const check = () => {
+        if (!predicate()) return;
+        clearTimeout(timer);
+        syncWaiters.delete(check);
+        resolve();
+      };
+      timer = setTimeout(() => {
+        syncWaiters.delete(check);
+        reject(new Error(`Timed out waiting for sync (${label}); syncedGens=${JSON.stringify(syncedGens)}`));
+      }, timeoutMs);
+      timer.unref?.();
+      syncWaiters.add(check);
+    });
+  };
+
+  const intervalMs = 1000;
+  const initialDelayMs = 40;
+  let tick2At = 0;
+
   const runtime = createRuntime({
     env: {
       PORT: '0',
@@ -1243,13 +1277,13 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
       PLAID_CLIENT_ID: 'env-client',
       PLAID_SECRET: 'env-secret',
       PLAID_ENV: 'sandbox',
-      // 350ms interval for deterministic testing.
-      SYNC_INTERVAL_HOURS: String(350 / (60 * 60 * 1000)),
+      // 1000ms interval gives >800ms headroom for reloads under heavy load while keeping the test fast.
+      SYNC_INTERVAL_HOURS: String(intervalMs / (60 * 60 * 1000)),
       UPDATE_CHECK: 'false',
     },
     loadDotenv: false,
     dataDir: dir,
-    syncInitialDelayMs: 50,
+    syncInitialDelayMs: initialDelayMs,
     openDb: (p) => {
       if (failOpen) throw new Error('SIMULATED_OPEN_FAIL');
       return openDatabase(p);
@@ -1260,6 +1294,8 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
       const origSync = fake.syncTransactions.bind(fake);
       fake.syncTransactions = async (...args) => {
         syncedGens.push(myGen);
+        if (myGen === 2 && tick2At === 0) tick2At = Date.now();
+        notifySync();
         return origSync(...args);
       };
       return fake;
@@ -1284,29 +1320,29 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
       )
       .run();
 
-    // 1. Initial sync fires ~50ms after process start on gen 1.
-    await new Promise((r) => setTimeout(r, 110));
+    // 1. Initial sync fires after initialDelayMs on gen 1 (event-driven wait).
+    await waitForSync(() => syncedGens.length >= 1, 'initial sync on gen 1');
     assert.deepEqual(syncedGens, [1], 'initial scheduled sync must run on gen 1 after start');
 
-    // 2. Successful reload MUST NOT trigger another 50ms sync; next sync stays due at ~350ms from tick 1.
+    // 2. Successful reload MUST NOT trigger another initialDelayMs sync; next sync stays due at ~intervalMs from tick 1.
     await runtime.reload({ force: true });
     assert.equal(runtime.current.id, 2);
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, initialDelayMs * 3));
     assert.deepEqual(syncedGens, [1], 'successful reload must NOT start a fresh initial-delay sync');
 
-    // 3. Failed reload MUST NOT trigger another 50ms sync either.
+    // 3. Failed reload MUST NOT trigger another initialDelayMs sync either.
     failOpen = true;
     await assert.rejects(() => runtime.reload({ force: true }), /SIMULATED_OPEN_FAIL/);
     failOpen = false;
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise((r) => setTimeout(r, initialDelayMs * 3));
     assert.deepEqual(syncedGens, [1], 'failed reload must NOT start a fresh initial-delay sync');
 
-    // 4. Advance past the 350ms interval: the next scheduled tick runs on gen 2 (NEVER retired gen 1!).
-    await new Promise((r) => setTimeout(r, 260));
+    // 4. Wait (event-driven) for the scheduled interval tick: it must run on active gen 2 (NEVER retired gen 1!).
+    await waitForSync(() => syncedGens.includes(2), 'scheduled tick on gen 2');
     assert.ok(syncedGens.includes(2), `expected scheduled tick on active gen 2 (got ${JSON.stringify(syncedGens)})`);
     assert.equal(syncedGens.filter((g) => g === 1).length, 1, 'retired gen 1 must NEVER run another scheduled sync');
 
-    // 5. While reload waits for an in-flight sync across the 350ms tick boundary, the schedule is paused
+    // 5. While reload waits for an in-flight sync across the intervalMs tick boundary, the schedule is paused
     //    (no scheduled tick fires on gen 2 while reload is waiting) and resumes on gen 3 after the swap.
     const countBeforePause = syncedGens.length;
     const blockedSync = new Promise((r) => {
@@ -1315,8 +1351,9 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
     runtime.current.trackSync(blockedSync);
     const reloadWaiting = runtime.reload({ force: true });
 
-    // Wait longer than the 350ms interval while reload is paused on blockedSync.
-    await new Promise((r) => setTimeout(r, 420));
+    // Wait strictly past the next scheduled tick boundary while reload is paused on blockedSync.
+    const waitPastTick = Math.max(150, tick2At + intervalMs + 150 - Date.now());
+    await new Promise((r) => setTimeout(r, waitPastTick));
     assert.equal(syncedGens.length, countBeforePause, 'sync schedule must be paused while reload waits for active syncs');
 
     releaseBlockedSync();
@@ -1324,7 +1361,7 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
     assert.equal(afterPause.reloaded, true);
 
     // Overdue tick now fires on the newly active generation (3rd createPlaid call) after reload completes.
-    await new Promise((r) => setTimeout(r, 80));
+    await waitForSync(() => syncedGens.includes(3), 'overdue scheduled tick on gen 3');
     assert.ok(syncedGens.includes(3), `expected overdue scheduled tick to resume on new gen (got ${JSON.stringify(syncedGens)})`);
     assert.deepEqual(errorLogs, [], 'no scheduled sync may fail (e.g. an old generation firing on a closed DB)');
   } finally {

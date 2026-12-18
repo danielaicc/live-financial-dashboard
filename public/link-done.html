@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Bank link · Finances</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="login-page">
+    <div class="login-card link-done-card">
+      <span class="brand-mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-4M10 19V10M15 19v-6M20 19V5"/></svg></span>
+      <div id="link-done-status" role="status" aria-live="polite">
+        <h1 id="link-done-title">Checking…</h1>
+        <p id="link-done-message" class="muted">Checking your bank connection…</p>
+        <p id="link-done-detail" class="muted" hidden></p>
+        <p id="link-done-extra-link" hidden></p>
+      </div>
+      <div class="link-done-actions">
+        <a href="/#/settings" class="button primary" id="link-done-open">Open dashboard</a>
+      </div>
+      <p class="login-foot">To add another bank, use <strong>Add account</strong> in your dashboard.</p>
+    </div>
+  </main>
+  <script src="/link-done.js"></script>
+</body>
+</html>
