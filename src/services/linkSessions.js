@@ -204,6 +204,7 @@ export function createLinkSessionsService({
 
   let retired = false;
   let paused = false;
+  let stoppingForShutdown = false;
   let pollTimer = null;
   let pollTimerDueAt = null;
   let resumeWaiters = [];
@@ -581,7 +582,7 @@ export function createLinkSessionsService({
           }
         }
 
-        if (retired) return;
+        if (retired || stoppingForShutdown) return;
 
         // Fill institution name and run initial sync. A sync failure never undoes the link (H2 step 3).
         const postSync = (async () => {
@@ -1160,12 +1161,12 @@ export function createLinkSessionsService({
 
   async function doCreateSession(args = {}) {
     if (retired) {
-      return { statusCode: 503, body: { error: 'Service is reloading; try again.' } };
+      return { statusCode: 503, retryOnCurrent: true, body: { error: 'Service is reloading; try again.' } };
     }
     if (paused) {
       await waitUntilResumed();
       if (retired) {
-        return { statusCode: 503, body: { error: 'Service is reloading; try again.' } };
+        return { statusCode: 503, retryOnCurrent: true, body: { error: 'Service is reloading; try again.' } };
       }
     }
 
@@ -1508,13 +1509,15 @@ export function createLinkSessionsService({
     return { statusCode: 200, body: { ok: true, ...describeRow(updated) } };
   }
 
-  function pauseLinkWork() {
+  function pauseLinkWork({ forStop = false } = {}) {
     paused = true;
+    if (forStop) stoppingForShutdown = true;
     clearPollTimer();
   }
 
   function resumeLinkWork() {
     paused = false;
+    stoppingForShutdown = false;
     const waiters = resumeWaiters;
     resumeWaiters = [];
     for (const resolve of waiters) resolve();
@@ -1528,30 +1531,45 @@ export function createLinkSessionsService({
     });
   }
 
-  async function waitForInFlightExchange(maxWaitMs = Infinity) {
+  async function waitForPromiseSet(getPromises, maxWaitMs = Infinity) {
     const deadline = Number.isFinite(maxWaitMs) ? Date.now() + maxWaitMs : Infinity;
-    while (inFlightExchanges.size > 0 || inFlightCreates.size > 0 || inFlightChecks.size > 0) {
-      const pending = Promise.allSettled([
-        ...inFlightExchanges,
-        ...inFlightCreates,
-        ...inFlightChecks.values(),
-      ]);
+    while (true) {
+      const list = getPromises();
+      if (list.length === 0) break;
+      const pending = Promise.allSettled(list);
       if (!Number.isFinite(deadline)) {
         await pending;
       } else {
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
         let timer;
-        await Promise.race([
-          pending,
-          new Promise((resolve) => {
-            timer = setTimeout(resolve, remaining);
-            timer.unref?.();
-          }),
-        ]);
-        clearTimeout(timer);
+        try {
+          await Promise.race([
+            pending,
+            new Promise((resolve) => {
+              timer = setTimeout(resolve, remaining);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
       }
     }
+  }
+
+  function waitForInFlightExchange(maxWaitMs = Infinity) {
+    return waitForPromiseSet(
+      () => [...inFlightExchanges, ...inFlightCreates, ...inFlightChecks.values()],
+      maxWaitMs
+    );
+  }
+
+  function waitForOnlyExchanges(maxWaitMs = Infinity) {
+    return waitForPromiseSet(() => [...inFlightExchanges], maxWaitMs);
+  }
+
+  function hasInFlightExchange() {
+    return inFlightExchanges.size > 0;
   }
 
   function hasActiveWork() {
@@ -1562,6 +1580,7 @@ export function createLinkSessionsService({
     if (retired) return;
     retired = true;
     paused = false;
+    stoppingForShutdown = false;
     clearPollTimer();
     const waiters = resumeWaiters;
     resumeWaiters = [];
@@ -1581,6 +1600,8 @@ export function createLinkSessionsService({
     pauseLinkWork,
     resumeLinkWork,
     waitForInFlightExchange,
+    waitForOnlyExchanges,
+    hasInFlightExchange,
     hasActiveWork,
     retire,
     get isPaused() {
@@ -1599,7 +1620,7 @@ export function createLinkSessionsService({
  * Uses flat `app.get` / `app.post` handlers directly so route inspection and
  * D6 canary tests see every endpoint cleanly.
  */
-export function createLinkSessionRoutes({ linkSessions }) {
+export function createLinkSessionRoutes({ linkSessions, getCurrentLinkSessions } = {}) {
   return function registerLinkSessionRoutes(app) {
     const requestBaseUrlOf = (req) => {
       const host = req.headers.host;
@@ -1612,12 +1633,20 @@ export function createLinkSessionRoutes({ linkSessions }) {
       res.setHeader('Cache-Control', 'no-store');
       try {
         const { connectionId, addProducts, acknowledgedSlot } = req.body ?? {};
-        const result = await linkSessions.createSession({
+        const createArgs = {
           connectionId,
           addProducts,
           acknowledgedSlot,
           requestBaseUrl: requestBaseUrlOf(req),
-        });
+        };
+        let activeSvc = linkSessions;
+        let result = await activeSvc.createSession(createArgs);
+        for (let hops = 0; hops < 3 && result?.retryOnCurrent && getCurrentLinkSessions; hops += 1) {
+          const nextSvc = getCurrentLinkSessions();
+          if (!nextSvc || nextSvc === activeSvc || nextSvc.isRetired) break;
+          activeSvc = nextSvc;
+          result = await activeSvc.createSession(createArgs);
+        }
         res.status(result.statusCode).json(result.body);
       } catch (err) {
         next(err);

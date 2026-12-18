@@ -1898,11 +1898,21 @@ test('PR-08 (PR-00 + H2 + D5): a further result returned while a check is held a
     return inner;
   };
 
+  let pauseEnteredResolve = null;
+  const pauseEntered = new Promise((r) => {
+    pauseEnteredResolve = r;
+  });
+
   const runtime = createRuntime({
     env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
     loadDotenv: false,
     dataDir: dir,
     plaidFactory: wrappedFactory,
+    linkGuard: {
+      pauseLinkWork() {
+        pauseEnteredResolve?.();
+      },
+    },
     now: clock.now,
     autoPollLinkSessions: false,
     log: () => {},
@@ -1962,9 +1972,10 @@ test('PR-08 (PR-00 + H2 + D5): a further result returned while a check is held a
   const checkPromise = runtime.current.linkSessions.checkSession(created.body.sessionId);
   await checkEntered;
 
-  // 3. Request leaving real mode while the check is actively asking Plaid.
+  // 3. Request leaving real mode while the check is actively asking Plaid, and wait until reload pauses link work.
   const modeSwitchPromise = postJson('/api/setup/plaid/mode', { mode: 'sandbox' });
-  await new Promise((r) => setTimeout(r, 40));
+  await pauseEntered;
+  assert.equal(runtime.current.linkSessions.isPaused, true, 'reload must have paused link work before we release the held check');
 
   // 4. Release the check: it must write the pending child row so LINK_IN_PROGRESS refuses leaving real mode!
   releaseCheck();
@@ -1994,5 +2005,346 @@ test('PR-08 (PR-00 + H2 + D5): a further result returned while a check is held a
     .get();
   assert.equal(totalConns, 2, 'both banks linked at the reused address must be saved');
 });
+
+// --- 18. Issue #64: stop pauses link work, keeps DB open for slow exchange within stopExchangeWaitMs, and logs late post-stop exchange safely ---
+
+test('PR-08 (#64): stop pauses link work, saves slow exchanges within stopExchangeWaitMs without post-sync, and logs post-stop exchange without leaking access token', { timeout: 15_000 }, async (t) => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  // Part A: slow exchange exceeding stopSyncWaitMs (60ms) but finishing inside stopExchangeWaitMs (500ms)
+  // is still saved to SQLite cleanly, stop pauses link work immediately, and post-link sync is skipped.
+  const dirA = mkTmpDir('pfd-pr08-64-save-');
+  const clockA = makeClock(BASE_TIME);
+  const fakeA = createFakePlaidAccount({
+    clientId: 'client-64-save-1111',
+    sandboxSecret: CANARIES.plaidSandboxSecret,
+    productionSecret: CANARIES.plaidProductionSecret,
+  });
+  let releaseExchA = null;
+  let exchEnteredAResolve = null;
+  const exchEnteredA = new Promise((r) => {
+    exchEnteredAResolve = r;
+  });
+  let syncCallsA = 0;
+
+  fakeA.state.onExchangePublicToken = async () => {
+    exchEnteredAResolve?.();
+    await new Promise((r) => {
+      releaseExchA = r;
+    });
+  };
+
+  const rtA = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dirA,
+    stopSyncWaitMs: 60,
+    stopExchangeWaitMs: 500,
+    plaidFactory: (cfg) => {
+      const inner = fakeA.factory(cfg);
+      const origSync = inner.syncTransactions.bind(inner);
+      inner.syncTransactions = async (...args) => {
+        syncCallsA += 1;
+        return origSync(...args);
+      };
+      return inner;
+    },
+    now: clockA.now,
+    autoPollLinkSessions: false,
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    releaseExchA?.();
+    await rtA.stop();
+    fs.rmSync(dirA, { recursive: true, force: true });
+  });
+
+  rtA.store.update((s) => {
+    s.mode = 'real';
+    s.plaid.clientId = fakeA.account.clientId;
+    s.plaid.secrets.sandbox = fakeA.account.sandboxSecret;
+    s.plaid.secrets.production = fakeA.account.productionSecret;
+    s.plaid.verifiedAt.sandbox = clockA.iso();
+    s.plaid.verifiedAt.production = clockA.iso();
+    s.plaid.plan = 'trial';
+    s.plaid.liveSince = clockA.iso();
+  });
+
+  await rtA.start();
+  const linkSvcA = rtA.current.linkSessions;
+  const createdA = await linkSvcA.createSession({ acknowledgedSlot: true });
+  assert.equal(createdA.statusCode, 200);
+  fakeA.hosted.addResult(createdA.body.linkToken, {
+    attemptId: 'att-64-slow-save',
+    publicToken: 'pt-64-slow-save',
+    finishedAt: clockA.iso(),
+  });
+
+  const tickA = linkSvcA.tick({ force: true });
+  await exchEnteredA;
+  const stopPA = rtA.stop();
+
+  // Wait past stopSyncWaitMs (60ms) while still inside stopExchangeWaitMs (500ms).
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(linkSvcA.isPaused, true, 'stop() must pause link work while waiting for exchanges');
+  const getCallsBeforeTickDuringStop = fakeA.state.calls.filter(([fn]) => fn === 'getLinkSession').length;
+  await linkSvcA.tick({ force: true });
+  assert.equal(
+    fakeA.state.calls.filter(([fn]) => fn === 'getLinkSession').length,
+    getCallsBeforeTickDuringStop,
+    'paused link work during stop must not start new Plaid checks'
+  );
+
+  // Release exchange at ~120ms (> stopSyncWaitMs, < stopExchangeWaitMs) -> saved!
+  releaseExchA();
+  await Promise.all([tickA, stopPA]);
+
+  const verifyDbA = openDatabase(path.join(dirA, 'finance-production.db'));
+  try {
+    const row = verifyDbA.prepare('SELECT status, result_connection_id FROM link_sessions WHERE id = ?').get(createdA.body.sessionId);
+    assert.equal(row?.status, 'linked', 'slow exchange finishing inside stopExchangeWaitMs must be saved');
+    assert.ok(row?.result_connection_id, 'connection row must be saved before DB closes');
+  } finally {
+    verifyDbA.close();
+  }
+  assert.equal(syncCallsA, 0, 'post-link sync must be skipped during shutdown once the connection is persisted');
+
+  // Part B: exchange answering AFTER stopExchangeWaitMs logs "exchange finished after stop"
+  // and NEVER prints the access token or public token.
+  const dirB = mkTmpDir('pfd-pr08-64-late-');
+  const clockB = makeClock(BASE_TIME);
+  const fakeB = createFakePlaidAccount({
+    clientId: 'client-64-late-2222',
+    sandboxSecret: CANARIES.plaidSandboxSecret,
+    productionSecret: CANARIES.plaidProductionSecret,
+  });
+  const lateAccessCanary = 'access-production-late-stop-secret-77777';
+  const latePubCanary = 'pt-late-stop-canary-77777';
+  let releaseExchB = null;
+  let exchEnteredBResolve = null;
+  const exchEnteredB = new Promise((r) => {
+    exchEnteredBResolve = r;
+  });
+  const errLogsB = [];
+
+  const rtB = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dirB,
+    stopSyncWaitMs: 30,
+    stopExchangeWaitMs: 60,
+    plaidFactory: (cfg) => {
+      const inner = fakeB.factory(cfg);
+      inner.exchangePublicToken = async () => {
+        exchEnteredBResolve?.();
+        await new Promise((r) => {
+          releaseExchB = r;
+        });
+        return { accessToken: lateAccessCanary, itemId: 'item-late-stop-77777' };
+      };
+      return inner;
+    },
+    now: clockB.now,
+    autoPollLinkSessions: false,
+    log: () => {},
+    warn: () => {},
+    error: (...args) => errLogsB.push(args.join(' ')),
+  });
+  t.after(async () => {
+    releaseExchB?.();
+    await rtB.stop();
+    fs.rmSync(dirB, { recursive: true, force: true });
+  });
+
+  rtB.store.update((s) => {
+    s.mode = 'real';
+    s.plaid.clientId = fakeB.account.clientId;
+    s.plaid.secrets.sandbox = fakeB.account.sandboxSecret;
+    s.plaid.secrets.production = fakeB.account.productionSecret;
+    s.plaid.verifiedAt.sandbox = clockB.iso();
+    s.plaid.verifiedAt.production = clockB.iso();
+    s.plaid.plan = 'trial';
+    s.plaid.liveSince = clockB.iso();
+  });
+
+  await rtB.start();
+  const createdB = await rtB.current.linkSessions.createSession({ acknowledgedSlot: true });
+  assert.equal(createdB.statusCode, 200);
+  fakeB.hosted.addResult(createdB.body.linkToken, {
+    attemptId: 'att-late-stop',
+    publicToken: latePubCanary,
+    finishedAt: clockB.iso(),
+  });
+
+  const tickB = rtB.current.linkSessions.tick({ force: true });
+  await exchEnteredB;
+  await rtB.stop();
+
+  // Now release the late exchange AFTER stop() has retired linkSessions and closed the DB.
+  releaseExchB();
+  await tickB;
+  await new Promise((r) => setImmediate(r));
+
+  assert.ok(
+    errLogsB.some((line) => line.includes('exchange finished after stop')),
+    `expected "exchange finished after stop" log line, got: ${JSON.stringify(errLogsB)}`
+  );
+  const allLogsB = errLogsB.join('\n');
+  assert.equal(allLogsB.includes(lateAccessCanary), false, 'late post-stop log must NEVER include the access token');
+  assert.equal(allLogsB.includes(latePubCanary), false, 'late post-stop log must NEVER include the public token');
+  assert.deepEqual(unhandled, [], 'no unhandled rejections allowed');
+});
+
+// --- 19. Issue #64: queued createSession hands off cleanly across an allowed reload, and reload bounds wait for hung link work ---
+
+test('PR-08 (#64): queued createSession succeeds across an allowed reload (no 503), and reload times out cleanly when link work hangs', { timeout: 15_000 }, async (t) => {
+  const dir = mkTmpDir('pfd-pr08-64-r2-');
+  const clock = makeClock(BASE_TIME);
+  const fakeAcct = createFakePlaidAccount({
+    clientId: 'client-64-r2-3333',
+    sandboxSecret: CANARIES.plaidSandboxSecret,
+    productionSecret: CANARIES.plaidProductionSecret,
+  });
+
+  let holdCreate = false;
+  let createEnteredResolve = null;
+  const createEntered = new Promise((r) => {
+    createEnteredResolve = r;
+  });
+  let releaseCreate = null;
+
+  let holdCheck = false;
+  let checkEnteredResolve = null;
+  const checkEntered = new Promise((r) => {
+    checkEnteredResolve = r;
+  });
+  let releaseCheck = null;
+
+  let pauseResolve = null;
+  const nextPause = () =>
+    new Promise((r) => {
+      pauseResolve = r;
+    });
+
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    reloadLinkWaitMs: 120,
+    plaidFactory: (cfg) => {
+      const inner = fakeAcct.factory(cfg);
+      const origCreate = inner.createLinkToken.bind(inner);
+      const origGet = inner.getLinkSession.bind(inner);
+      inner.createLinkToken = async (...args) => {
+        if (holdCreate) {
+          holdCreate = false;
+          createEnteredResolve?.();
+          await new Promise((r) => {
+            releaseCreate = r;
+          });
+        }
+        return origCreate(...args);
+      };
+      inner.getLinkSession = async (...args) => {
+        if (holdCheck) {
+          holdCheck = false;
+          checkEnteredResolve?.();
+          await new Promise((r) => {
+            releaseCheck = r;
+          });
+        }
+        return origGet(...args);
+      };
+      return inner;
+    },
+    linkGuard: {
+      pauseLinkWork() {
+        const fn = pauseResolve;
+        pauseResolve = null;
+        fn?.();
+      },
+    },
+    now: clock.now,
+    autoPollLinkSessions: false,
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    releaseCreate?.();
+    releaseCheck?.();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  runtime.store.update((s) => {
+    s.mode = 'sandbox';
+    s.plaid.clientId = fakeAcct.account.clientId;
+    s.plaid.secrets.sandbox = fakeAcct.account.sandboxSecret;
+    s.plaid.verifiedAt.sandbox = clock.iso();
+  });
+
+  const addrs = await runtime.start();
+  const base = `http://127.0.0.1:${addrs.main.port}`;
+  const postJson = async (p, body) => {
+    const r = await fetch(`${base}${p}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+
+  // Part A: Request A is inside createLinkToken, Request B queues behind it on oldGen's createQueue,
+  // then an allowed reload starts -> after swap, Request B hands off to nextGen and returns 200 (never 503)!
+  holdCreate = true;
+  const reqA = postJson('/api/link/sessions', {});
+  await createEntered;
+
+  const genBefore = runtime.current;
+  const reqB = postJson('/api/link/sessions', {});
+  // Wait until Request B has entered genBefore's HTTP handler (queued on createQueue).
+  const waitInFlightDeadline = Date.now() + 2000;
+  while (genBefore.inFlight < 2 && Date.now() < waitInFlightDeadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(genBefore.inFlight, 2, 'second create request must be queued inside oldGen before reload pauses dispatch');
+
+  const paused1 = nextPause();
+  const reloadP = runtime.reload({ force: true });
+  await paused1;
+
+  releaseCreate();
+  const [resA, resB, reloadRes] = await Promise.all([reqA, reqB, reloadP]);
+  assert.equal(resA.status, 200);
+  assert.equal(reloadRes.reloaded, true);
+  assert.equal(resB.status, 200, 'queued create behind another create during an allowed reload must hand off to nextGen instead of returning 503');
+  assert.equal(resB.body.sessionId, resA.body.sessionId, 'queued create must reuse the newly created session');
+
+  // Part B: Reload bounds its wait for hung link work via reloadLinkWaitMs, leaves current generation
+  // untouched, resumes link work, and lets the delayed check finish cleanly afterwards.
+  holdCheck = true;
+  const hungCheck = runtime.current.linkSessions.checkSession(resA.body.sessionId);
+  await checkEntered;
+
+  const genIdBeforeTimeout = runtime.current.id;
+  const t0 = Date.now();
+  await assert.rejects(
+    () => runtime.reload({ force: true }),
+    (err) => err?.code === 'LINK_WAIT_TIMEOUT' && err?.statusCode === 503
+  );
+  assert.ok(Date.now() - t0 < 2000, 'reload must fail promptly when link work exceeds reloadLinkWaitMs');
+  assert.equal(runtime.current.id, genIdBeforeTimeout, 'failed reload must keep current generation active');
+  assert.equal(runtime.current.linkSessions.isPaused, false, 'link work must be resumed after reload timeout');
+
+  releaseCheck();
+  await hungCheck;
+});
+
 
 
