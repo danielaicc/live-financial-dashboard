@@ -396,19 +396,26 @@ function applyExperienceModeButtons() {
   }
 }
 
+let experienceModeSeq = 0;
+
 async function loadExperienceMode() {
+  const seq = ++experienceModeSeq;
+  let loaded = 'simple';
   try {
     const { value } = await request(`/api/ui-settings/${EXPERIENCE_MODE_KEY}`);
-    experienceMode = normalizeExperienceMode(value);
+    loaded = normalizeExperienceMode(value);
   } catch {
-    experienceMode = 'simple';
+    loaded = 'simple';
   }
+  if (seq !== experienceModeSeq) return;
+  experienceMode = loaded;
   applyExperienceModeButtons();
 }
 
 function setExperienceMode(nextMode, { persist = true, announce = false } = {}) {
   const target = nextMode === 'advanced' ? 'advanced' : 'simple';
   if (target === experienceMode) return;
+  experienceModeSeq += 1;
   flushSaveLayout();
   layoutCache[experienceMode] = structuredClone(layout);
   experienceMode = target;
@@ -501,7 +508,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 
 const VIEW_TITLES = {
   overview: 'Overview', reports: 'Reports', interest: 'Interest & fees', cards: 'Cards & groups',
-  credit: 'Credit profile', loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
+  assets: 'Assets & home', credit: 'Credit profile', loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
 function parseHash() {
@@ -531,6 +538,7 @@ const VIEWS = {
   reports: renderReports,
   interest: renderInterest,
   cards: renderCards,
+  assets: renderAssets,
   credit: renderCredit,
   loans: renderLoans,
   import: renderImport,
@@ -556,12 +564,13 @@ async function route() {
       if (a.dataset.view === navActive) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
-    document.querySelector('[data-more]').classList.toggle('active', ['credit', 'loans', 'import', 'settings', 'diagnostics'].includes(name));
+    document.querySelector('[data-more]').classList.toggle('active', ['assets', 'credit', 'loans', 'import', 'settings', 'diagnostics'].includes(name));
     $('topbar-title').textContent = VIEW_TITLES[name];
     document.title = `${VIEW_TITLES[name]} · Finances`;
     $('env-note').hidden = name !== 'settings';
     if (name !== 'overview') setEditing(false);
     if (name !== 'reports') clearTimeout(reportTypeTimer);
+    if (name !== 'settings' && mcpUi.newToken) mcpUi.newToken = null;
   };
   if (switching && document.startViewTransition && !reduceMotion() && currentView) {
     const vt = document.startViewTransition(show);
@@ -611,14 +620,15 @@ new MutationObserver((mutations) => {
 // Overview: a grid of panels you can reorder, resize, hide and add back.
 
 const WIDGETS = {
-  balance: 'Balances', insights: 'Heads-up', month: 'This month', trend: 'Last 12 months',
-  categories: 'Spending by category', merchants: 'Top merchants', cards: 'Cards',
+  balance: 'Balances', insights: 'Heads-up', month: 'This month', networth: 'Net worth over time',
+  trend: 'Last 12 months', categories: 'Spending by category', merchants: 'Top merchants', cards: 'Cards',
   credit: 'Credit', upcoming: 'Upcoming payments', loans: 'Loans & gifts', recent: 'Recent transactions',
 };
 const DEFAULT_LAYOUT = [
   { id: 'balance', size: 'two-thirds' },
   { id: 'insights', size: 'third' },
   { id: 'month', size: 'full' },
+  { id: 'networth', size: 'full' },
   { id: 'trend', size: 'full' },
   { id: 'categories', size: 'half' },
   { id: 'merchants', size: 'half' },
@@ -933,11 +943,17 @@ async function renderOverview(params) {
   if (scope === 'all') {
     const figure = h('div', { class: 'balance-figure' });
     rollNumber(figure, k('net'), bs.net_worth_cents);
-    const parts = [
-      ['assets', 'Cash & savings', bs.total_assets_cents, 'c-income'],
-      ['debt', 'Card balances', bs.credit_cards_cents + (bs.loans_cents || 0), 'c-interest'],
-      ['owed', 'Owed to people', bs.owed_to_people_cents, 'c-s1'],
-    ].filter(([, , v], i) => i === 0 || v > 0);
+    const rawParts = [
+      ['cash', 'Cash', bs.cash_cents || 0, 'c-income'],
+      ['investments', 'Investments', bs.investments_cents || 0, 'c-spend'],
+      ['real_estate', 'Real estate', bs.real_estate_cents || 0, 'c-real-estate'],
+      ['other_assets', 'Other assets', bs.other_assets_cents || 0, 'c-other'],
+      ['credit_cards', 'Cards', bs.credit_cards_cents || 0, 'c-interest'],
+      ['loans', 'Loans', bs.loans_cents || 0, 'c-s2'],
+      ['owed', 'Owed to people', bs.owed_to_people_cents || 0, 'c-s1'],
+    ];
+    const parts = rawParts.filter(([, , v]) => v > 0);
+    if (!parts.length) parts.push(rawParts[0]);
     const total = parts.reduce((s, [, , v]) => s + Math.max(0, v), 0) || 1;
     const bar = h('div', { class: 'sheet-bar', role: 'img', 'aria-label': parts.map(([, l, v]) => `${l} ${money0(v)}`).join(', ') },
       parts.map(([cls, , v]) => h('span', { class: cls, style: `flex-grow:${Math.max(0, v) / total}` })));
@@ -950,6 +966,8 @@ async function renderOverview(params) {
     balance.replaceChildren(...[
       h('div', {}, h('div', { class: 'balance-label', text: 'Net worth' }), figure),
       bar, legend,
+      bs.real_estate_cents > 0 ? h('div', { class: 'balance-sub' },
+        'Includes real estate. ', h('a', { href: '#/assets', text: 'View home equity & estimates' })) : null,
       sel.cards && sel.utilization != null ? h('div', { class: 'balance-foot' },
         h('span', { class: 'balance-label', text: 'Card limits used' }),
         h('div', { class: 'util-wrap' },
@@ -1083,6 +1101,10 @@ async function renderOverview(params) {
 
   renderTxRows($('ov-recent'), o.recent_transactions, 5, 'No transactions this month yet.');
   $('ov-see-all').href = `#/reports?${new URLSearchParams({ range: 'custom', from: `${month}-01`, to: monthEnd(month), scope })}`;
+
+  if (!layout.find((w) => w.id === 'networth')?.hidden) {
+    renderNetWorthChart().catch(() => {});
+  }
 }
 
 function renderTxRows(tbody, transactions, cols, emptyText, { append = false } = {}) {
@@ -1502,7 +1524,7 @@ function drawCreditTrend() {
   }
 
   const series = [...groups.values()];
-  Charts.lines(chartEl, {
+  Charts.trendLines(chartEl, {
     series,
     height: window.innerWidth <= 720 ? 220 : 260,
     yMin: 300,
@@ -3130,6 +3152,22 @@ async function renderSettings() {
     if (pwStatus) renderPasswordSection(pwStatus);
   }
 
+  const mcpSection = $('mcp-section');
+  if (mcpSection) {
+    let mcpStatus = null;
+    if (status.capabilities?.mcpSetup) {
+      try {
+        cache.delete('/api/mcp/status');
+        mcpStatus = await api('/api/mcp/status');
+      } catch {
+        mcpStatus = null;
+      }
+    }
+    mcpSetupStatus = mcpStatus;
+    mcpSection.hidden = !mcpStatus;
+    if (mcpStatus) renderMcpSection(mcpStatus);
+  }
+
   const bkpSection = $('backups-section');
   if (bkpSection) {
     let bkpList = null;
@@ -3144,6 +3182,22 @@ async function renderSettings() {
     backupsListState = bkpList;
     bkpSection.hidden = !bkpList;
     if (bkpList) renderBackupsSection(bkpList);
+  }
+
+  const rcSection = $('rentcast-section');
+  if (rcSection) {
+    let rcStatus = null;
+    if (status.capabilities?.realEstateSetup) {
+      try {
+        cache.delete('/api/setup/rentcast');
+        const res = await api('/api/setup/rentcast');
+        rcStatus = res?.rentcast ?? null;
+      } catch {
+        rcStatus = null;
+      }
+    }
+    rcSection.hidden = !rcStatus;
+    if (rcStatus) renderRentCastSection(rcStatus);
   }
 
   const diagSection = $('diagnostics-section');
@@ -3395,6 +3449,715 @@ async function submitPasswordForm(pwStatus) {
     }
     passwordUi.focusTargetId = 'pw-error';
     await renderSettings();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// AI Agent (MCP) setup & connected apps (Issue #26, Issue #76)
+
+let mcpSetupStatus = null;
+const mcpUi = {
+  tab: 'claude', // 'claude' | 'chatgpt' | 'cli' | 'stdio' | 'token'
+  busy: false,
+  error: null,
+  notice: null,
+  newToken: null, // { id, name, token, createdAt } — shown once, never persisted
+  tokenNameDraft: '',
+  publicUrlDraft: null,
+  focusTargetId: null,
+};
+
+function formatMcpDate(value) {
+  if (!value) return 'Unknown date';
+  const iso = typeof value === 'string' && !value.includes('T') ? `${value.replace(' ', 'T')}Z` : value;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function makeMcpCopyButton(label, getText, id) {
+  return h('button', {
+    id: id || null,
+    type: 'button',
+    class: 'small',
+    onclick: async () => {
+      const ok = await copyText(getText());
+      showMessage(ok ? 'Copied to clipboard.' : 'Could not copy. Select the text and copy it manually.', !ok);
+    },
+  }, icon('copy'), h('span', { text: label }));
+}
+
+function renderMcpSection(mcpStatus) {
+  const host = $('mcp-panel');
+  if (!host) return;
+  const wrap = h('div', { class: 'mcp-panel' });
+
+  // Header + status badge + Enable/Disable toggle
+  const head = h('div', { class: 'mcp-head' });
+  const titleWrap = h('div', { class: 'mcp-head-title' }, h('h2', { text: 'AI Agent (MCP)' }));
+  titleWrap.append(
+    h('span', {
+      id: 'mcp-state-badge',
+      class: `mcp-state-badge${mcpStatus.enabled ? ' on' : ''}`,
+      text: mcpStatus.enabled ? 'On' : 'Off',
+    })
+  );
+  if (mcpStatus.enabledManagedBy === 'environment') {
+    titleWrap.append(
+      h('span', {
+        id: 'mcp-env-locked',
+        class: 'mcp-state-badge locked',
+        text: 'Managed by .env',
+      })
+    );
+  }
+  head.append(titleWrap);
+
+  const toggleBtn = h('button', {
+    id: 'mcp-toggle',
+    type: 'button',
+    class: mcpStatus.enabled ? 'ghost' : 'primary',
+    disabled: mcpUi.busy || mcpStatus.enabledManagedBy === 'environment' ? '' : null,
+    'aria-pressed': mcpStatus.enabled ? 'true' : 'false',
+    text: mcpUi.busy ? 'Saving…' : mcpStatus.enabled ? 'Turn off' : 'Turn on AI access',
+    onclick: () => toggleMcpEnabled(mcpStatus),
+  });
+  head.append(toggleBtn);
+  wrap.append(head);
+
+  wrap.append(
+    h('p', {
+      class: 'muted lead',
+      style: 'margin:0',
+      text: 'Read-only access. Whatever an AI agent reads is sent to that AI provider. AI agents cannot move money, change your data, or see your Plaid keys, bank tokens, or password.',
+    })
+  );
+
+  if (mcpUi.error) {
+    wrap.append(h('p', { id: 'mcp-error', class: 'note error', role: 'alert', tabindex: '-1', text: mcpUi.error }));
+  }
+  if (mcpUi.notice) {
+    wrap.append(h('p', { id: 'mcp-notice', class: 'note', role: 'status', tabindex: '-1', text: mcpUi.notice }));
+  }
+
+  if (mcpStatus.lockedReason) {
+    wrap.append(h('p', { class: 'note mcp-note-warn', text: mcpStatus.lockedReason }));
+  }
+
+  if (!mcpStatus.hasPassword) {
+    wrap.append(
+      h(
+        'p',
+        { id: 'mcp-password-required', class: 'note mcp-note-warn' },
+        h('strong', { text: 'Password required first. ' }),
+        'Set a dashboard password above (or APP_PASSWORD in your environment) before turning on remote AI agent access. Local desktop stdio setup below works without a password.'
+      )
+    );
+  }
+
+  // Connector URL & optional public HTTPS URL config
+  const urlBlock = h('div', { class: 'mcp-block' });
+  urlBlock.append(h('h3', { text: 'Connector URL' }));
+  const urlRow = h(
+    'div',
+    { class: 'mcp-url-row' },
+    h('code', { id: 'mcp-connector-url', class: 'mcp-url-code', text: mcpStatus.connectorUrl }),
+    makeMcpCopyButton('Copy URL', () => mcpStatus.connectorUrl, 'mcp-copy-url')
+  );
+  urlBlock.append(urlRow);
+  urlBlock.append(
+    h('p', {
+      class: 'muted',
+      style: 'font-size:13px',
+      text: mcpStatus.isPublicUrl
+        ? 'Cloud AI apps (Claude, ChatGPT, Claude Code) connect directly to this HTTPS address and ask for your dashboard password once.'
+        : 'No public HTTPS address is set yet, so this URL only works on this computer. Use the Local desktop tab below, or add your HTTPS tunnel/proxy address below to connect from your phone or cloud AI apps.',
+    })
+  );
+  if (mcpStatus.standalonePort) {
+    urlBlock.append(
+      h('p', {
+        class: 'muted',
+        style: 'font-size:12.5px',
+        text: `Standalone port ${mcpStatus.standalonePort} is also active for older setups; new connections can use the main /mcp address above.`,
+      })
+    );
+  }
+
+  if (mcpStatus.publicUrlManagedBy !== 'environment') {
+    const draftVal = mcpUi.publicUrlDraft !== null ? mcpUi.publicUrlDraft : (mcpStatus.publicUrl || '');
+    const publicInput = h('input', {
+      id: 'mcp-public-url-input',
+      type: 'text',
+      value: draftVal,
+      placeholder: 'https://finance.example.com (optional)',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      oninput: (e) => {
+        mcpUi.publicUrlDraft = e.target.value;
+      },
+    });
+    const publicForm = h(
+      'form',
+      {
+        class: 'mcp-public-form',
+        onsubmit: (e) => {
+          e.preventDefault();
+          saveMcpPublicUrl(mcpStatus, publicInput.value);
+        },
+      },
+      h('label', {}, h('span', { text: 'Public HTTPS address override (optional)' }), publicInput),
+      h('button', {
+        id: 'mcp-save-url',
+        type: 'submit',
+        class: 'small',
+        disabled: mcpUi.busy ? '' : null,
+        text: 'Save address',
+      })
+    );
+    urlBlock.append(publicForm);
+  }
+  wrap.append(urlBlock);
+
+  // Tabbed setup guides
+  const guidesBlock = h('div', { class: 'mcp-block' });
+  guidesBlock.append(h('h3', { text: 'Connect an AI agent' }));
+
+  const tabDefs = [
+    { id: 'claude', label: 'Claude' },
+    { id: 'chatgpt', label: 'ChatGPT' },
+    { id: 'cli', label: 'Claude Code / CLI' },
+    { id: 'stdio', label: 'Local desktop (stdio)' },
+    { id: 'token', label: 'Static Bearer token' },
+  ];
+
+  const tablist = h('div', { class: 'mcp-tabs', role: 'tablist', 'aria-label': 'AI agent setup guides' });
+  for (const t of tabDefs) {
+    const selected = mcpUi.tab === t.id;
+    tablist.append(
+      h('button', {
+        id: `mcp-tab-${t.id}`,
+        type: 'button',
+        role: 'tab',
+        class: 'mcp-tab',
+        'aria-selected': selected ? 'true' : 'false',
+        'aria-controls': `mcp-tabpanel-${t.id}`,
+        tabindex: selected ? '0' : '-1',
+        text: t.label,
+        onclick: () => {
+          mcpUi.tab = t.id;
+          renderMcpSection(mcpStatus);
+        },
+        onkeydown: (e) => {
+          const idx = tabDefs.findIndex((x) => x.id === t.id);
+          let nextIdx = idx;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabDefs.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabDefs.length) % tabDefs.length;
+          else return;
+          e.preventDefault();
+          mcpUi.tab = tabDefs[nextIdx].id;
+          mcpUi.focusTargetId = `mcp-tab-${mcpUi.tab}`;
+          renderMcpSection(mcpStatus);
+        },
+      })
+    );
+  }
+  guidesBlock.append(tablist);
+
+  const panel = h('div', {
+    id: `mcp-tabpanel-${mcpUi.tab}`,
+    class: 'mcp-tabpanel',
+    role: 'tabpanel',
+    'aria-labelledby': `mcp-tab-${mcpUi.tab}`,
+  });
+
+  if (mcpUi.tab === 'claude') {
+    panel.append(
+      h('p', { class: 'muted', style: 'font-size:13.5px', text: 'Works in Claude web, desktop, and mobile.' }),
+      h(
+        'ol',
+        {},
+        h('li', {}, 'Open ', h('strong', { text: 'Settings → Connectors' }), ' and add a custom connector.'),
+        h('li', {}, 'Name it ', h('strong', { text: 'Finances' }), ' and paste your Connector URL below.'),
+        h('li', {}, 'When Claude connects, enter your dashboard password on the approval page and click ', h('strong', { text: 'Allow' }), '.')
+      ),
+      h(
+        'div',
+        { class: 'mcp-url-row' },
+        h('code', { class: 'mcp-url-code', text: mcpStatus.connectorUrl }),
+        makeMcpCopyButton('Copy Connector URL', () => mcpStatus.connectorUrl, 'mcp-copy-claude')
+      ),
+      h('p', {
+        class: 'muted',
+        style: 'font-size:13px',
+        text: 'Try asking: "Show my finance dashboard", "Compare my restaurant spending this month vs last month", or "Which bank needs attention?"',
+      })
+    );
+  } else if (mcpUi.tab === 'chatgpt') {
+    panel.append(
+      h('p', { class: 'muted', style: 'font-size:13.5px', text: 'Some ChatGPT plans require developer mode to add a custom MCP connector.' }),
+      h(
+        'ol',
+        {},
+        h('li', {}, 'Add a new custom MCP connector using the Connector URL below.'),
+        h('li', {}, 'Select ', h('strong', { text: 'OAuth' }), ' sign-in (leave client ID/secret empty for dynamic registration).'),
+        h('li', {}, 'Enter your dashboard password on the approval page to grant read-only access.')
+      ),
+      h(
+        'div',
+        { class: 'mcp-url-row' },
+        h('code', { class: 'mcp-url-code', text: mcpStatus.connectorUrl }),
+        makeMcpCopyButton('Copy Connector URL', () => mcpStatus.connectorUrl, 'mcp-copy-chatgpt')
+      )
+    );
+  } else if (mcpUi.tab === 'cli') {
+    const cliCmd = `claude mcp add --transport http finances ${mcpStatus.connectorUrl}`;
+    panel.append(
+      h('p', { class: 'muted', style: 'font-size:13.5px', text: 'Run this command in your terminal to connect Claude Code via OAuth:' }),
+      h(
+        'div',
+        { class: 'mcp-code-wrap' },
+        h('pre', { id: 'mcp-cli-code', class: 'mcp-pre', text: cliCmd }),
+        h('div', {}, makeMcpCopyButton('Copy command', () => cliCmd, 'mcp-copy-cli'))
+      ),
+      h('p', {
+        class: 'muted',
+        style: 'font-size:13px',
+        text: 'You can also pass a static Bearer token header from the next tab for headless scripts or clients without OAuth.',
+      })
+    );
+  } else if (mcpUi.tab === 'stdio') {
+    const stdioJson = JSON.stringify(
+      {
+        mcpServers: {
+          finances: {
+            command: 'node',
+            args: [mcpStatus.localStdioPath],
+          },
+        },
+      },
+      null,
+      2
+    );
+    panel.append(
+      h('p', {
+        class: 'muted',
+        style: 'font-size:13.5px',
+        text: 'For desktop agents on this same computer (Claude Desktop, Cursor, Windsurf, Antigravity). No internet exposure or password required.',
+      }),
+      h(
+        'div',
+        { class: 'mcp-code-wrap' },
+        h('pre', { id: 'mcp-stdio-code', class: 'mcp-pre', text: stdioJson }),
+        h('div', {}, makeMcpCopyButton('Copy JSON config', () => stdioJson, 'mcp-copy-stdio'))
+      )
+    );
+  } else if (mcpUi.tab === 'token') {
+    panel.append(
+      h('p', {
+        class: 'muted',
+        style: 'font-size:13.5px',
+        text: 'For clients or scripts that only accept an Authorization: Bearer <token> header. Tokens are shown once when created and stored hashed only.',
+      }),
+      h('p', {
+        class: 'muted',
+        style: 'font-size:13px',
+        text: 'Changing your dashboard password disconnects OAuth apps immediately, but named static tokens (and MCP_API_TOKEN in .env) stay active until you revoke them below.',
+      })
+    );
+
+    if (mcpUi.newToken) {
+      const box = h(
+        'div',
+        { id: 'mcp-new-token-box', class: 'mcp-token-once', role: 'alert', tabindex: '-1' },
+        h('strong', { text: `Copy your new token for "${mcpUi.newToken.name}" now` }),
+        h('p', { style: 'font-size:13px', text: 'For your safety, this token is only shown once and cannot be retrieved again.' }),
+        h('code', { id: 'mcp-new-token-value', text: mcpUi.newToken.token }),
+        h(
+          'div',
+          { class: 'wizard-actions' },
+          makeMcpCopyButton('Copy token', () => mcpUi.newToken?.token || '', 'mcp-copy-new-token'),
+          h('button', {
+            id: 'mcp-dismiss-new-token',
+            type: 'button',
+            class: 'ghost small',
+            text: 'Dismiss',
+            onclick: () => {
+              mcpUi.newToken = null;
+              renderMcpSection(mcpStatus);
+            },
+          })
+        )
+      );
+      panel.append(box);
+    }
+
+    const nameInput = h('input', {
+      id: 'mcp-token-name',
+      type: 'text',
+      value: mcpUi.tokenNameDraft,
+      placeholder: 'Claude Code laptop',
+      maxlength: '60',
+      required: '',
+      autocomplete: 'off',
+      oninput: (e) => {
+        mcpUi.tokenNameDraft = e.target.value;
+      },
+    });
+    panel.append(
+      h(
+        'form',
+        {
+          id: 'mcp-token-form',
+          class: 'mcp-token-form',
+          onsubmit: (e) => {
+            e.preventDefault();
+            createMcpToken(mcpStatus, nameInput.value);
+          },
+        },
+        h('label', {}, h('span', { text: 'Token name' }), nameInput),
+        h('button', {
+          id: 'mcp-create-token',
+          type: 'submit',
+          class: 'primary small',
+          disabled: mcpUi.busy ? '' : null,
+          text: 'Create token',
+        })
+      )
+    );
+  }
+
+  guidesBlock.append(panel);
+  wrap.append(guidesBlock);
+
+  // Connected AI apps & static tokens manager
+  const appsBlock = h('div', { class: 'mcp-block' });
+  const totalConnected = mcpStatus.clients.length + mcpStatus.tokens.length;
+  const appsHead = h(
+    'div',
+    { class: 'mcp-head' },
+    h('h3', { text: 'Connected AI apps' })
+  );
+  if (totalConnected > 0) {
+    appsHead.append(
+      h('button', {
+        id: 'mcp-revoke-all',
+        type: 'button',
+        class: 'danger small',
+        disabled: mcpUi.busy ? '' : null,
+        text: 'Disconnect all',
+        onclick: () => revokeAllMcpAccess(mcpStatus),
+      })
+    );
+  }
+  appsBlock.append(appsHead);
+
+  if (!totalConnected && !mcpStatus.envTokenSet) {
+    appsBlock.append(h('p', { class: 'muted', style: 'font-size:13.5px', text: 'No AI apps or static tokens are connected yet.' }));
+  } else {
+    const list = h('ul', { id: 'mcp-connected-list', class: 'mcp-list' });
+    for (const c of mcpStatus.clients) {
+      list.append(
+        h(
+          'li',
+          { 'data-client-id': c.clientId },
+          h(
+            'div',
+            { class: 'mcp-list-meta' },
+            h('strong', { text: c.name || 'Unnamed app' }),
+            h('span', {
+              class: 'mcp-list-sub',
+              text: `OAuth app · Added ${formatMcpDate(c.createdAt)} · ${c.liveTokens > 0 ? 'Active' : 'No active session'}`,
+            })
+          ),
+          h('button', {
+            type: 'button',
+            class: 'danger small',
+            disabled: mcpUi.busy ? '' : null,
+            text: 'Disconnect',
+            onclick: () => revokeMcpClient(mcpStatus, c),
+          })
+        )
+      );
+    }
+    for (const t of mcpStatus.tokens) {
+      list.append(
+        h(
+          'li',
+          { 'data-token-id': t.id },
+          h(
+            'div',
+            { class: 'mcp-list-meta' },
+            h('strong', { text: t.name }),
+            h('span', {
+              class: 'mcp-list-sub',
+              text: `Static token · Created ${formatMcpDate(t.createdAt)} · ${t.lastUsedAt ? `Last used ${formatMcpDate(t.lastUsedAt)}` : 'Never used'}`,
+            })
+          ),
+          h('button', {
+            type: 'button',
+            class: 'danger small',
+            disabled: mcpUi.busy ? '' : null,
+            text: 'Disconnect',
+            onclick: () => revokeMcpToken(mcpStatus, t),
+          })
+        )
+      );
+    }
+    if (mcpStatus.envTokenSet) {
+      list.append(
+        h(
+          'li',
+          { id: 'mcp-env-token-row' },
+          h(
+            'div',
+            { class: 'mcp-list-meta' },
+            h('strong', { text: 'Static token set in .env' }),
+            h('span', {
+              class: 'mcp-list-sub',
+              text: 'Managed by MCP_API_TOKEN. Edit your environment settings and restart the app to change or remove it.',
+            })
+          ),
+          h('span', { class: 'mcp-state-badge locked', text: 'Environment' })
+        )
+      );
+    }
+    appsBlock.append(list);
+  }
+  wrap.append(appsBlock);
+
+  // Plain-language catalog of what AI agents can read
+  const tools = Array.isArray(mcpStatus.tools) ? mcpStatus.tools : [];
+  const toolsBlock = h('div', { class: 'mcp-block' });
+  const details = h(
+    'details',
+    { class: 'bkp-details' },
+    h('summary', { text: `What AI agents can read (${tools.length} read-only tools)` }),
+    h('p', {
+      class: 'muted',
+      style: 'font-size:13px',
+      text: 'Never exposed: Plaid client ID or secrets, bank access tokens, your dashboard password, password hashes, or static Bearer tokens. Agents cannot add, edit, or delete data.',
+    }),
+    h(
+      'ul',
+      { class: 'mcp-tools-list' },
+      ...tools.map((tool) => h('li', {}, h('code', { text: tool.name }), ' — ', tool.summary))
+    )
+  );
+  toolsBlock.append(details);
+  wrap.append(toolsBlock);
+
+  host.replaceChildren(wrap);
+
+  if (mcpUi.focusTargetId) {
+    const target = $(mcpUi.focusTargetId);
+    mcpUi.focusTargetId = null;
+    if (target) target.focus();
+  }
+}
+
+async function toggleMcpEnabled(mcpStatus) {
+  if (mcpUi.busy) return;
+  const next = !mcpStatus.enabled;
+  if (next && !mcpStatus.hasPassword) {
+    mcpUi.error = 'Set a dashboard password first before turning on AI agent access.';
+    mcpUi.notice = null;
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+    return;
+  }
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp('/api/mcp/settings', { enabled: next }, { actionPhrase: 'to change AI agent access' });
+    mcpUi.busy = false;
+    mcpUi.notice = next ? 'AI agent access is now on.' : 'AI agent access is now off.';
+    mcpUi.focusTargetId = 'mcp-notice';
+    if (res?.status) {
+      mcpSetupStatus = res.status;
+      renderMcpSection(res.status);
+    } else {
+      await renderSettings();
+    }
+    showMessage(mcpUi.notice);
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'No changes were made.' : (err?.message || 'Could not update AI agent settings.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+  }
+}
+
+async function saveMcpPublicUrl(mcpStatus, rawUrl) {
+  if (mcpUi.busy) return;
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp(
+      '/api/mcp/settings',
+      { publicUrl: rawUrl.trim() || null },
+      { actionPhrase: 'to update the AI agent address' }
+    );
+    mcpUi.busy = false;
+    mcpUi.publicUrlDraft = null;
+    mcpUi.notice = rawUrl.trim() ? 'Public HTTPS address saved.' : 'Public HTTPS address cleared.';
+    mcpUi.focusTargetId = 'mcp-notice';
+    if (res?.status) {
+      mcpSetupStatus = res.status;
+      renderMcpSection(res.status);
+    } else {
+      await renderSettings();
+    }
+    showMessage(mcpUi.notice);
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'No changes were made.' : (err?.message || 'Could not save that address.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+  }
+}
+
+async function createMcpToken(mcpStatus, rawName) {
+  if (mcpUi.busy) return;
+  const name = rawName.trim();
+  if (!name) {
+    mcpUi.error = 'Give this token a short name, like "Claude Code laptop".';
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+    return;
+  }
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp('/api/mcp/tokens', { name }, { actionPhrase: 'to create an AI access token' });
+    mcpUi.busy = false;
+    mcpUi.tokenNameDraft = '';
+    mcpUi.tab = 'token';
+    mcpUi.newToken = { id: res.id, name: res.name, token: res.token, createdAt: res.createdAt };
+    mcpUi.focusTargetId = 'mcp-new-token-box';
+    cache.delete('/api/mcp/status');
+    const fresh = await api('/api/mcp/status');
+    mcpSetupStatus = fresh;
+    renderMcpSection(fresh);
+    showMessage('Token created. Copy it now.');
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'Token was not created.' : (err?.message || 'Could not create token.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+  }
+}
+
+async function revokeMcpToken(mcpStatus, token) {
+  if (mcpUi.busy) return;
+  const ok = await ask({
+    title: 'Disconnect static token?',
+    text: `"${token.name}" will stop working immediately.`,
+    ok: 'Disconnect',
+    danger: true,
+  });
+  if (!ok) return;
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp(
+      `/api/mcp/tokens/${encodeURIComponent(token.id)}/revoke`,
+      {},
+      { actionPhrase: 'to disconnect this token' }
+    );
+    mcpUi.busy = false;
+    if (mcpUi.newToken?.id === token.id) mcpUi.newToken = null;
+    mcpUi.notice = `Disconnected "${token.name}".`;
+    mcpUi.focusTargetId = 'mcp-notice';
+    if (res?.status) {
+      mcpSetupStatus = res.status;
+      renderMcpSection(res.status);
+    }
+    showMessage(mcpUi.notice);
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'No changes were made.' : (err?.message || 'Could not disconnect token.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+  }
+}
+
+async function revokeMcpClient(mcpStatus, client) {
+  if (mcpUi.busy) return;
+  const ok = await ask({
+    title: 'Disconnect AI app?',
+    text: `"${client.name || 'Unnamed app'}" will lose access immediately and will need to sign in again.`,
+    ok: 'Disconnect',
+    danger: true,
+  });
+  if (!ok) return;
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp(
+      `/api/mcp/clients/${encodeURIComponent(client.clientId)}/revoke`,
+      {},
+      { actionPhrase: 'to disconnect this AI app' }
+    );
+    mcpUi.busy = false;
+    mcpUi.notice = `Disconnected "${client.name || 'Unnamed app'}".`;
+    mcpUi.focusTargetId = 'mcp-notice';
+    if (res?.status) {
+      mcpSetupStatus = res.status;
+      renderMcpSection(res.status);
+    }
+    showMessage(mcpUi.notice);
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'No changes were made.' : (err?.message || 'Could not disconnect AI app.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
+  }
+}
+
+async function revokeAllMcpAccess(mcpStatus) {
+  if (mcpUi.busy) return;
+  const ok = await ask({
+    title: 'Disconnect all AI apps and tokens?',
+    text: 'Every OAuth AI app and every named static token created here will lose access immediately. If MCP_API_TOKEN is set in .env, remove it there to disable it.',
+    ok: 'Disconnect all',
+    danger: true,
+  });
+  if (!ok) return;
+  mcpUi.busy = true;
+  mcpUi.error = null;
+  mcpUi.notice = null;
+  renderMcpSection(mcpStatus);
+  try {
+    const res = await apiWithStepUp(
+      '/api/mcp/clients/revoke-all',
+      { includeTokens: true },
+      { actionPhrase: 'to disconnect all AI apps and tokens' }
+    );
+    mcpUi.busy = false;
+    mcpUi.newToken = null;
+    mcpUi.notice = 'Disconnected all AI apps and named static tokens.';
+    mcpUi.focusTargetId = 'mcp-notice';
+    if (res?.status) {
+      mcpSetupStatus = res.status;
+      renderMcpSection(res.status);
+    }
+    showMessage(mcpUi.notice);
+  } catch (err) {
+    mcpUi.busy = false;
+    mcpUi.error = err?.cancelled ? 'No changes were made.' : (err?.message || 'Could not disconnect all AI apps.');
+    mcpUi.focusTargetId = 'mcp-error';
+    renderMcpSection(mcpStatus);
   }
 }
 
@@ -5166,6 +5929,656 @@ for (const a of document.querySelectorAll('a[data-view]')) {
   });
 }
 for (const a of $('more-sheet').querySelectorAll('a')) a.addEventListener('click', () => $('more-sheet').hidePopover());
+
+// ---------------------------------------------------------------------------
+// Net worth over time (#20)
+
+const nwState = {
+  days: '90',
+  accountId: '',
+  showBreakdown: true,
+};
+let nwBound = false;
+
+function bindNetWorthControls() {
+  if (nwBound) return;
+  nwBound = true;
+  const ranges = $('nw-ranges');
+  if (ranges) {
+    ranges.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-days]');
+      if (!btn) return;
+      nwState.days = btn.dataset.days;
+      for (const b of ranges.querySelectorAll('button[data-days]')) {
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-pressed', String(b === btn));
+      }
+      renderNetWorthChart().catch((err) => showMessage(err.message, true));
+    });
+  }
+  const acctSel = $('nw-account');
+  if (acctSel) {
+    acctSel.addEventListener('change', () => {
+      nwState.accountId = acctSel.value;
+      renderNetWorthChart().catch((err) => showMessage(err.message, true));
+    });
+  }
+  const brk = $('nw-breakdown');
+  if (brk) {
+    brk.checked = nwState.showBreakdown;
+    brk.addEventListener('change', () => {
+      nwState.showBreakdown = brk.checked;
+      renderNetWorthChart().catch((err) => showMessage(err.message, true));
+    });
+  }
+}
+
+async function renderNetWorthChart() {
+  bindNetWorthControls();
+  const host = $('ov-networth');
+  if (!host) return;
+  const q = new URLSearchParams({ days: nwState.days });
+  if (nwState.accountId) q.set('accountId', nwState.accountId);
+  const url = `/api/balance-history?${q}`;
+  cache.delete(url);
+  const data = await api(url);
+  const points = data.points || [];
+
+  // Populate account dropdown (preserve current selection)
+  const acctSel = $('nw-account');
+  if (acctSel && Array.isArray(data.accounts)) {
+    const allAccounts = nwState.accountId ? null : data.accounts;
+    if (allAccounts) {
+      acctSel.replaceChildren(
+        h('option', { value: '', text: 'All accounts' }),
+        ...allAccounts.map((a) => h('option', { value: String(a.id), text: a.name }))
+      );
+      acctSel.value = nwState.accountId;
+    }
+  }
+
+  const title = $('nw-title');
+  const metaEl = $('nw-meta');
+  const selectedAcct = (data.accounts || []).find((a) => String(a.id) === String(nwState.accountId));
+  if (title) {
+    title.textContent = nwState.accountId && selectedAcct
+      ? `${selectedAcct.name} over time`
+      : 'Net worth over time';
+  }
+  if (metaEl) {
+    const latestPoint = points.at(-1);
+    const pieces = [];
+    if (data.starts_on) pieces.push(`History starts ${data.starts_on}`);
+    if (latestPoint) {
+      const val = nwState.accountId && selectedAcct
+        ? (selectedAcct.kind === 'liability' ? latestPoint.total_debt_cents : latestPoint.total_assets_cents)
+        : latestPoint.net_worth_cents;
+      pieces.push(`Latest ${money0(val)}`);
+    }
+    metaEl.textContent = pieces.join(' · ') || 'No balance snapshots recorded yet.';
+  }
+
+  const isSingleAccount = Boolean(nwState.accountId);
+  let series;
+  if (isSingleAccount) {
+    const isLiab = selectedAcct?.kind === 'liability';
+    series = [{
+      name: isLiab ? 'Balance owed' : 'Balance',
+      className: isLiab ? 'c-debt' : 'c-net',
+      area: true,
+      values: points.map((p) => (isLiab ? p.total_debt_cents : p.total_assets_cents)),
+    }];
+  } else {
+    series = [{
+      name: 'Net worth',
+      className: 'c-net',
+      area: true,
+      values: points.map((p) => p.net_worth_cents),
+    }];
+    if (nwState.showBreakdown) {
+      series.push(
+        { name: 'Assets', className: 'c-assets', values: points.map((p) => p.total_assets_cents) },
+        { name: 'Debt', className: 'c-debt', dashed: true, values: points.map((p) => p.total_debt_cents) }
+      );
+    }
+  }
+
+  const events = (data.events || []).map((ev) => ({
+    date: ev.date,
+    label: `Account added: ${ev.name}`,
+    detail: `${ev.delta_cents >= 0 ? '+' : ''}${money0(ev.delta_cents)}`,
+    raw: ev,
+  }));
+
+  Charts.lines(host, {
+    points,
+    series,
+    events,
+    height: 230,
+    ariaLabel: isSingleAccount ? `${selectedAcct?.name || 'Account'} balance over time` : 'Net worth over time',
+  });
+
+  const legend = $('nw-legend');
+  if (legend) {
+    legend.replaceChildren(
+      ...series.map((s) => h('span', {}, h('span', { class: `sw ${s.className}` }), s.name))
+    );
+  }
+
+  const eventsList = $('nw-events');
+  if (eventsList) {
+    if (!events.length) {
+      eventsList.hidden = true;
+      eventsList.replaceChildren();
+    } else {
+      eventsList.hidden = false;
+      eventsList.replaceChildren(
+        ...events.map((ev) =>
+          h('li', {},
+            h('span', { class: 'event-tag', text: ev.date }),
+            h('span', {},
+              h('strong', { text: ev.raw.name }),
+              ` added (${ev.detail}) — step change marked on chart.`
+            )
+          )
+        )
+      );
+    }
+  }
+
+  // Quick account pills to click an account and inspect its balance history.
+  const pillsWrap = $('nw-accounts');
+  if (pillsWrap) {
+    if (!nwState.accountId && Array.isArray(data.accounts) && data.accounts.length) {
+      pillsWrap.replaceChildren(
+        ...data.accounts.map((a) =>
+          h('button', {
+            type: 'button',
+            class: 'nw-acct-pill',
+            text: a.name,
+            onclick: () => {
+              nwState.accountId = String(a.id);
+              if ($('nw-account')) $('nw-account').value = nwState.accountId;
+              renderNetWorthChart().catch((err) => showMessage(err.message, true));
+            },
+          })
+        )
+      );
+    } else if (nwState.accountId) {
+      pillsWrap.replaceChildren(
+        h('button', {
+          type: 'button',
+          class: 'nw-acct-pill active',
+          text: '← Back to all accounts',
+          onclick: () => {
+            nwState.accountId = '';
+            if ($('nw-account')) $('nw-account').value = '';
+            renderNetWorthChart().catch((err) => showMessage(err.message, true));
+          },
+        })
+      );
+    } else {
+      pillsWrap.replaceChildren();
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Assets & Real Estate (#73)
+
+let assetsBound = false;
+function invalidateMoneyCaches() {
+  for (const key of [...cache.keys()]) {
+    if (
+      key.startsWith('/api/properties') ||
+      key.startsWith('/api/overview') ||
+      key.startsWith('/api/balance-history') ||
+      key === '/api/meta' ||
+      key === '/api/accounts'
+    ) {
+      cache.delete(key);
+    }
+  }
+}
+
+function bindAssetsControls() {
+  if (assetsBound) return;
+  assetsBound = true;
+  const toggle = $('as-add-toggle');
+  const panel = $('as-add-panel');
+  const cancel = $('as-add-cancel');
+  const form = $('as-add-form');
+  if (toggle && panel) {
+    toggle.addEventListener('click', () => {
+      panel.hidden = !panel.hidden;
+      if (!panel.hidden) form?.querySelector('input[name="address_line1"]')?.focus();
+    });
+  }
+  if (cancel && panel) {
+    cancel.addEventListener('click', () => {
+      panel.hidden = true;
+      form?.reset();
+    });
+  }
+  if (form) {
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const body = Object.fromEntries(fd.entries());
+      if (!body.linked_mortgage_account_id) delete body.linked_mortgage_account_id;
+      if (!body.initial_value) delete body.initial_value;
+      if (!body.purchase_price) delete body.purchase_price;
+      if (!body.purchase_date) delete body.purchase_date;
+      try {
+        await api('/api/properties', body);
+        form.reset();
+        panel.hidden = true;
+        invalidateMoneyCaches();
+        showMessage('Property added.');
+        await renderAssets();
+      } catch (err) {
+        showMessage(err.message, true);
+      }
+    });
+  }
+}
+
+const SOURCE_LABELS = {
+  rentcast: 'RentCast AVM',
+  zillow: 'Zillow Zestimate',
+  redfin: 'Redfin Estimate',
+  realtor: 'Realtor.com',
+  appraisal: 'Appraisal',
+  tax_assessment: 'Tax assessment',
+  manual: 'Manual',
+  manual_override: 'Manual override',
+  other: 'Other',
+};
+
+async function renderAssets() {
+  bindAssetsControls();
+  cache.delete('/api/properties');
+  const data = await api('/api/properties');
+  const properties = data.properties || [];
+  const summary = data.summary || {};
+  const re = summary.real_estate_summary || {};
+  const liabilities = data.liability_accounts || [];
+
+  let rcStatus = null;
+  if (status?.capabilities?.realEstateSetup) {
+    try {
+      cache.delete('/api/setup/rentcast');
+      rcStatus = (await api('/api/setup/rentcast'))?.rentcast ?? null;
+    } catch {
+      rcStatus = null;
+    }
+  }
+
+  // Populate mortgage dropdown in add form
+  const mortSel = $('as-mortgage-select');
+  if (mortSel) {
+    mortSel.replaceChildren(
+      h('option', { value: '', text: 'None' }),
+      ...liabilities.map((a) => h('option', { value: String(a.id), text: `${a.name} (${money0(a.balance_cents || 0)})` }))
+    );
+  }
+
+  $('as-summary').replaceChildren(
+    h('div', { class: 'stat' }, h('span', { text: 'Total home value' }), h('strong', { text: money0(re.estimated_value_cents || 0) })),
+    h('div', { class: 'stat' }, h('span', { text: 'Linked mortgages' }), h('strong', { text: money0(re.linked_mortgage_balance_cents || 0) })),
+    h('div', { class: 'stat' }, h('span', { text: 'Home equity' }), h('strong', { text: money0(re.home_equity_cents || 0) })),
+    h('div', { class: 'stat' }, h('span', { text: 'Total net worth' }), h('strong', { text: money0(summary.net_worth_cents || 0) })),
+  );
+
+  const listEl = $('as-list');
+  if (!properties.length) {
+    listEl.replaceChildren(
+      h('section', { class: 'panel' },
+        h('p', { class: 'muted', text: 'No homes or properties added yet. Click "Add home" above to link a property by address and track equity — no API key required.' })
+      )
+    );
+    return;
+  }
+
+  listEl.replaceChildren(...properties.map((p) => buildPropertyCard(p, liabilities, rcStatus)));
+}
+
+function buildPropertyCard(p, liabilities, rcStatus) {
+  const be = p.best_estimate || {};
+  const specs = [
+    p.beds != null ? `${p.beds} bd` : null,
+    p.baths != null ? `${p.baths} ba` : null,
+    p.sqft != null ? `${Number(p.sqft).toLocaleString()} sq ft` : null,
+    p.year_built != null ? `Built ${p.year_built}` : null,
+  ].filter(Boolean).join(' · ');
+
+  const refreshBtn = h('button', {
+    type: 'button',
+    class: 'ghost',
+    text: rcStatus?.configured
+      ? `Refresh AVM (${rcStatus.callsRemaining} left)`
+      : 'Refresh AVM',
+    onclick: async () => {
+      if (!rcStatus?.configured) {
+        showMessage('Add your free RentCast API key in Settings, or add a Zillow/Redfin/manual estimate below.', true);
+        return;
+      }
+      refreshBtn.disabled = true;
+      try {
+        await api(`/api/properties/${p.id}/refresh`, {});
+        invalidateMoneyCaches();
+        showMessage('Valuation refreshed from RentCast.');
+        await renderAssets();
+      } catch (err) {
+        showMessage(err.message, true);
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    },
+  });
+
+  const deleteBtn = h('button', {
+    type: 'button',
+    class: 'ghost danger',
+    text: 'Delete',
+    onclick: async () => {
+      const ok = await ask({
+        title: `Delete ${p.display_name}?`,
+        text: 'This removes the property and all of its valuation history. Linked mortgage accounts stay intact.',
+        ok: 'Delete property',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api(`/api/properties/${p.id}/delete`, {});
+        invalidateMoneyCaches();
+        showMessage('Property deleted.');
+        await renderAssets();
+      } catch (err) {
+        showMessage(err.message, true);
+      }
+    },
+  });
+
+  // Advanced strategy & linked mortgage editor
+  const stratSel = h('select', { name: 'estimate_strategy' },
+    h('option', { value: 'blended_median', text: 'Blended median (recommended)' }),
+    h('option', { value: 'primary_avm', text: 'Primary AVM (RentCast)' }),
+    h('option', { value: 'manual_override', text: 'Manual override' }),
+  );
+  stratSel.value = p.estimate_strategy || 'blended_median';
+  const overrideInput = h('input', {
+    name: 'manual_override',
+    inputmode: 'decimal',
+    placeholder: 'e.g. 485000',
+    value: p.manual_override_cents != null ? String(p.manual_override_cents / 100) : '',
+  });
+  const mortEditSel = h('select', { name: 'linked_mortgage_account_id' },
+    h('option', { value: '', text: 'None' }),
+    ...liabilities.map((a) => h('option', { value: String(a.id), text: `${a.name} (${money0(a.balance_cents || 0)})` }))
+  );
+  mortEditSel.value = p.linked_mortgage_account_id != null ? String(p.linked_mortgage_account_id) : '';
+
+  const stratForm = h('form', {
+    class: 'property-strategy-row',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      try {
+        await api(`/api/properties/${p.id}/update`, {
+          estimate_strategy: stratSel.value,
+          manual_override: overrideInput.value.trim() || null,
+          linked_mortgage_account_id: mortEditSel.value || null,
+        });
+        invalidateMoneyCaches();
+        showMessage('Estimate settings saved.');
+        await renderAssets();
+      } catch (err) {
+        showMessage(err.message, true);
+      }
+    },
+  },
+    h('label', { class: 'field' }, 'Best estimate strategy', stratSel),
+    h('label', { class: 'field' }, 'Manual override ($)', overrideInput),
+    h('label', { class: 'field' }, 'Linked mortgage', mortEditSel),
+    h('div', {}, h('button', { type: 'submit', class: 'primary', text: 'Save settings' })),
+  );
+
+  // Add manual/reference valuation form
+  const valForm = h('form', {
+    class: 'entry-form',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const fd = new FormData(valForm);
+      const body = Object.fromEntries(fd.entries());
+      if (!body.low) delete body.low;
+      if (!body.high) delete body.high;
+      if (!body.notes) delete body.notes;
+      try {
+        await api(`/api/properties/${p.id}/valuations`, body);
+        invalidateMoneyCaches();
+        showMessage('Estimate saved.');
+        await renderAssets();
+      } catch (err) {
+        showMessage(err.message, true);
+      }
+    },
+  },
+    h('label', { class: 'field' }, 'Source',
+      h('select', { name: 'source' },
+        ...['zillow', 'redfin', 'realtor', 'appraisal', 'tax_assessment', 'manual', 'rentcast', 'other'].map((s) =>
+          h('option', { value: s, text: SOURCE_LABELS[s] || s })
+        )
+      )
+    ),
+    h('label', { class: 'field' }, 'Value ($)', h('input', { name: 'value', required: true, inputmode: 'decimal', placeholder: '485000' })),
+    h('label', { class: 'field' }, 'Low ($ optional)', h('input', { name: 'low', inputmode: 'decimal', placeholder: '465000' })),
+    h('label', { class: 'field' }, 'High ($ optional)', h('input', { name: 'high', inputmode: 'decimal', placeholder: '510000' })),
+    h('label', { class: 'field' }, 'Date', h('input', { name: 'as_of_date', type: 'date', value: today() })),
+    h('label', { class: 'field wide' }, 'Notes (optional)', h('input', { name: 'notes', maxlength: 500, placeholder: 'From annual county tax notice' })),
+    h('div', { class: 'wide' }, h('button', { type: 'submit', class: 'primary', text: 'Add estimate' })),
+  );
+
+  // Valuation history rows
+  const valRows = (p.valuations || []).map((v) =>
+    h('tr', {},
+      h('td', { text: SOURCE_LABELS[v.source] || v.source }),
+      h('td', { text: v.as_of_date }),
+      h('td', { class: 'num', text: money0(v.value_cents) }),
+      h('td', { class: 'num', text: v.low_cents != null && v.high_cents != null ? `${money0(v.low_cents)} – ${money0(v.high_cents)}` : '—' }),
+      h('td', { text: v.notes || '—' }),
+      h('td', { class: 'num' },
+        h('button', {
+          type: 'button',
+          class: 'ghost danger small',
+          text: 'Remove',
+          onclick: async () => {
+            try {
+              await api(`/api/properties/${p.id}/valuations/${v.id}/delete`, {});
+              invalidateMoneyCaches();
+              showMessage('Estimate removed.');
+              await renderAssets();
+            } catch (err) {
+              showMessage(err.message, true);
+            }
+          },
+        })
+      ),
+    )
+  );
+
+  // Comparable sales from most recent valuation that carries comps
+  const compVal = (p.valuations || []).find((v) => Array.isArray(v.comps) && v.comps.length);
+  const compsSection = compVal
+    ? h('div', {},
+        h('h3', { style: 'font-size:0.9rem;margin:0 0 8px', text: `Comparable sales (${SOURCE_LABELS[compVal.source] || compVal.source}, ${compVal.as_of_date})` }),
+        h('div', { class: 'table-wrap' },
+          h('table', { class: 'stack' },
+            h('thead', {}, h('tr', {}, h('th', { text: 'Address' }), h('th', { text: 'Details' }), h('th', { class: 'num', text: 'Distance' }), h('th', { class: 'num', text: 'Price' }))),
+            h('tbody', {}, ...compVal.comps.map((c) =>
+              h('tr', {},
+                h('td', { text: c.address }),
+                h('td', { text: [c.beds != null ? `${c.beds} bd` : null, c.baths != null ? `${c.baths} ba` : null, c.sqft != null ? `${Number(c.sqft).toLocaleString()} sq ft` : null].filter(Boolean).join(' · ') || '—' }),
+                h('td', { class: 'num', text: c.distance_miles != null ? `${c.distance_miles} mi` : '—' }),
+                h('td', { class: 'num', text: c.price_cents != null ? money0(c.price_cents) : '—' }),
+              )
+            )),
+          )
+        )
+      )
+    : null;
+
+  return h('section', { class: 'panel property-card' },
+    h('div', { class: 'property-head' },
+      h('div', {},
+        h('h2', { text: p.display_name }),
+        h('div', { class: 'property-meta' },
+          h('span', { text: p.formatted_address }),
+          specs ? h('span', { text: specs }) : null,
+          be.is_stale ? h('span', { class: 'stale-pill', text: 'Estimate >180 days old' }) : null,
+        ),
+      ),
+      h('div', { class: 'property-links' },
+        h('a', { class: 'button', href: p.lookup_links.zillow, target: '_blank', rel: 'noopener noreferrer', text: 'Zillow' }),
+        h('a', { class: 'button', href: p.lookup_links.redfin, target: '_blank', rel: 'noopener noreferrer', text: 'Redfin' }),
+        h('a', { class: 'button', href: p.lookup_links.realtor, target: '_blank', rel: 'noopener noreferrer', text: 'Realtor.com' }),
+        refreshBtn,
+        deleteBtn,
+      ),
+    ),
+    h('div', { class: 'stats property-stats' },
+      h('div', { class: 'stat' },
+        h('span', { text: 'Estimated value' }),
+        h('strong', { text: be.value_cents != null ? money0(be.value_cents) : 'No estimate' }),
+        be.as_of_date ? h('small', { text: `As of ${be.as_of_date}` }) : null,
+      ),
+      h('div', { class: 'stat' },
+        h('span', { text: 'Linked mortgage' }),
+        h('strong', { text: p.linked_mortgage ? money0(p.linked_mortgage.balance_cents) : 'None linked' }),
+        p.linked_mortgage ? h('small', { text: p.linked_mortgage.name }) : null,
+      ),
+      h('div', { class: 'stat' },
+        h('span', { text: 'Home equity' }),
+        h('strong', { text: p.home_equity_cents != null ? money0(p.home_equity_cents) : '—' }),
+        h('small', { text: 'Value minus mortgage (not double-counted)' }),
+      ),
+    ),
+    h('div', { class: 'property-advanced advanced-only' },
+      h('div', { class: 'property-range-note' },
+        h('span', { text: `Strategy: ${be.strategy_used === 'blended_median' ? 'Blended median' : be.strategy_used === 'primary_avm' ? 'Primary AVM' : 'Manual override'}` }),
+        be.low_cents != null && be.high_cents != null ? h('span', { text: `Range: ${money0(be.low_cents)} – ${money0(be.high_cents)}` }) : null,
+        be.sources_used?.length ? h('span', { text: `Sources: ${be.sources_used.map((s) => SOURCE_LABELS[s] || s).join(', ')}` }) : null,
+      ),
+      stratForm,
+      h('details', { class: 'disclosure' },
+        h('summary', {}, icon('plus'), 'Add reference estimate (Zillow, Redfin, appraisal, manual)'),
+        valForm,
+      ),
+      h('div', { class: 'table-wrap' },
+        h('table', { class: 'stack' },
+          h('thead', {}, h('tr', {}, h('th', { text: 'Source' }), h('th', { text: 'Date' }), h('th', { class: 'num', text: 'Estimate' }), h('th', { class: 'num', text: 'Range' }), h('th', { text: 'Notes' }), h('th', { text: '' }))),
+          h('tbody', {}, ...(valRows.length ? valRows : [h('tr', {}, h('td', { colspan: 6, class: 'muted', text: 'No valuations recorded yet.' }))])),
+        ),
+      ),
+      compsSection,
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// RentCast BYOK setup panel in Settings (#73)
+
+function renderRentCastSection(rc) {
+  const host = $('rentcast-panel');
+  if (!host) return;
+  const wrap = h('div', { class: 'rc-panel' });
+  wrap.append(
+    h('h2', { text: 'Real estate valuation (RentCast API)' }),
+    h('p', { class: 'muted lead' },
+      'Optional free-tier bring-your-own key for automated home value estimates (50 free calls/month). ',
+      h('a', { href: 'https://app.rentcast.io/app/api', target: '_blank', rel: 'noopener noreferrer', text: 'Get a free API key at app.rentcast.io' }),
+      '. Your key is write-only and never returned to the browser or included in backups.'
+    ),
+    h('div', { class: 'rc-quota' },
+      h('strong', { text: rc.configured ? 'Key saved' : 'No key saved (manual mode)' }),
+      h('span', { text: `${rc.callsUsedThisMonth} / ${rc.monthlyCap} calls used this month` }),
+      h('span', { class: 'muted', text: `${rc.callsRemaining} remaining` }),
+    ),
+  );
+
+  const keyInput = h('input', {
+    type: 'password',
+    autocomplete: 'off',
+    placeholder: rc.configured ? 'Enter a new key to replace the saved one' : 'Paste your RentCast API key',
+    maxlength: 200,
+    required: true,
+  });
+  const keyForm = h('form', {
+    class: 'entry-form',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      try {
+        const res = await apiWithStepUp('/api/setup/rentcast/key', { apiKey: keyInput.value }, { actionPhrase: 'save your RentCast API key' });
+        keyInput.value = '';
+        showMessage('RentCast API key saved.');
+        renderRentCastSection(res.rentcast);
+      } catch (err) {
+        if (!err.cancelled) showMessage(err.message, true);
+      }
+    },
+  },
+    h('label', { class: 'field wide' }, 'RentCast API key (write-only)', keyInput),
+    h('div', { class: 'wide actions' },
+      h('button', { type: 'submit', class: 'primary', text: rc.configured ? 'Replace key' : 'Save key' }),
+      rc.configured ? h('button', {
+        type: 'button',
+        class: 'ghost danger',
+        text: 'Remove key',
+        onclick: async () => {
+          const ok = await ask({
+            title: 'Remove RentCast API key?',
+            text: 'Existing home valuations remain saved. You can keep updating estimates manually or add a new key later.',
+            ok: 'Remove key',
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            const res = await apiWithStepUp('/api/setup/rentcast/remove', { confirm: true }, { actionPhrase: 'remove your RentCast API key' });
+            showMessage('RentCast API key removed.');
+            renderRentCastSection(res.rentcast);
+          } catch (err) {
+            if (!err.cancelled) showMessage(err.message, true);
+          }
+        },
+      }) : null,
+    ),
+  );
+
+  const capInput = h('input', { type: 'number', min: 1, max: 49, step: 1, value: String(rc.monthlyCap) });
+  const autoBox = h('input', { type: 'checkbox', checked: Boolean(rc.autoRefresh) });
+  const prefsForm = h('form', {
+    class: 'property-strategy-row',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      try {
+        const res = await api('/api/setup/rentcast/settings', {
+          monthlyCap: Number(capInput.value),
+          autoRefresh: autoBox.checked,
+        });
+        showMessage('RentCast quota settings saved.');
+        renderRentCastSection(res.rentcast);
+      } catch (err) {
+        showMessage(err.message, true);
+      }
+    },
+  },
+    h('label', { class: 'field' }, 'Monthly call cap (max 49)', capInput),
+    h('label', { class: 'switch' }, autoBox, 'Auto-refresh monthly'),
+    h('div', {}, h('button', { type: 'submit', class: 'ghost', text: 'Save quota settings' })),
+  );
+
+  wrap.append(keyForm, prefsForm);
+  host.replaceChildren(wrap);
+}
 
 // ---------------------------------------------------------------------------
 // Start

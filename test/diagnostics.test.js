@@ -13,6 +13,8 @@ import { addFileAccount } from '../src/services/accounts.js';
 import { saveGroup } from '../src/services/accountSettings.js';
 import { addManualEntry, addRepayment } from '../src/services/manualEntries.js';
 import { commitImport, planImport, readFile } from '../src/services/imports.js';
+import { addPropertyValuation, createProperty } from '../src/services/properties.js';
+import { createFakePropertyProvider } from '../src/properties/fake.js';
 import express from 'express';
 import {
   KNOWN_ERROR_CODES,
@@ -769,6 +771,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       loadDotenv: false,
       dataDir: dir,
       createPlaid: (cfg) => createPlaidClient({ ...cfg, adapter: createSucceedingPlaidAdapter() }),
+      propertyProvider: createFakePropertyProvider(),
       log: (...args) => console.log(...args),
       warn: (...args) => console.warn(...args),
       error: (...args) => console.error(...args),
@@ -857,6 +860,29 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       const fileAccountToDeleteId = addFileAccount(db, { name: 'Delete File Checking', kind: 'checking', institution: 'File Bank' });
       const group = saveGroup(db, { name: 'Canary Group', accountIds: [fileAccountId] });
       const groupToDelete = saveGroup(db, { name: 'Delete Group', accountIds: [fileAccountId] });
+      const seededProperty = createProperty(db, {
+        name: 'Diag Canary Home',
+        address_line1: '100 Diag Way',
+        city: 'Austin',
+        state: 'TX',
+        postal_code: '78704',
+        initial_value_cents: 45000000,
+      }, { environment: 'production' });
+      const seededValuation = addPropertyValuation(db, seededProperty.id, {
+        source: 'zillow',
+        value_cents: 45500000,
+      }, { environment: 'production' });
+      const seededPropertyToDelete = createProperty(db, {
+        name: 'Diag Delete Home',
+        address_line1: '200 Delete Way',
+        city: 'Austin',
+        state: 'TX',
+        postal_code: '78704',
+      }, { environment: 'production' });
+      runtime.store.update((s) => {
+        s.rentcast.apiKey = CANARIES.rentcastApiKey;
+        s.rentcast.verifiedAt = '2026-12-04T18:00:00Z';
+      });
       const seedCsv = 'Date,Description,Amount\n2026-11-15,SEEDED COFFEE,-4.25\n';
       const seedParsed = readFile({ filename: 'seed.csv', content: seedCsv });
       const seedPlan = planImport(db, { accountId: fileAccountId, parsed: seedParsed });
@@ -1174,9 +1200,94 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: {},
             failParams: { id: 999999 },
           },
+          // #20 + #73 Balance history, real estate properties & RentCast setup routes (12)
+          'GET /api/balance-history': { expectedStatus: 200 },
+          'GET /api/properties': { expectedStatus: 200 },
+          'POST /api/properties': {
+            expectedStatus: 201,
+            body: {
+              name: 'Diag Sweep Home',
+              address_line1: '300 Diag Rd',
+              city: 'Austin',
+              state: 'TX',
+              postal_code: '78704',
+            },
+            failBody: { address_line1: '' },
+          },
+          'POST /api/properties/:id/update': {
+            expectedStatus: 200,
+            params: { id: seededProperty.id },
+            body: { beds: 4 },
+            failBody: { estimate_strategy: 'bogus' },
+          },
+          'POST /api/properties/:id/valuations': {
+            expectedStatus: 201,
+            params: { id: seededProperty.id },
+            body: { source: 'redfin', value: '460000' },
+            failBody: { source: 'bogus', value: -1 },
+          },
+          'POST /api/properties/:id/valuations/:valId/delete': {
+            expectedStatus: 200,
+            params: { id: seededProperty.id, valId: seededValuation.valuation_id },
+            body: {},
+          },
+          'POST /api/properties/:id/refresh': {
+            expectedStatus: 200,
+            params: { id: seededProperty.id },
+            body: {},
+          },
+          'POST /api/properties/:id/delete': {
+            expectedStatus: 200,
+            params: { id: seededPropertyToDelete.id },
+            body: {},
+          },
+          'GET /api/setup/rentcast': { expectedStatus: 200 },
+          'POST /api/setup/rentcast/key': {
+            expectedStatus: 200,
+            body: { apiKey: CANARIES.rentcastApiKey },
+            failBody: { apiKey: '' },
+          },
+          'POST /api/setup/rentcast/settings': {
+            expectedStatus: 200,
+            body: { monthlyCap: 40, autoRefresh: true },
+            failBody: { monthlyCap: 99 },
+          },
+          'POST /api/setup/rentcast/remove': {
+            expectedStatus: 200,
+            body: { confirm: true },
+            failBody: { confirm: false },
+          },
+          // Issue #26 / #76 AI Agent (MCP) setup routes (6)
+          'GET /api/mcp/status': { expectedStatus: 200 },
+          'POST /api/mcp/settings': {
+            expectedStatus: 200,
+            body: { enabled: false },
+            failBody: { publicUrl: 'http://insecure.example.com' },
+          },
+          'POST /api/mcp/tokens': {
+            expectedStatus: 201,
+            body: { name: 'Diagnostics Canary Token' },
+            failBody: { name: '' },
+          },
+          'POST /api/mcp/tokens/:id/revoke': {
+            expectedStatus: 404,
+            cannotSucceedReason: 'revoking a missing token id returns 404 (200 path swept in canary.test.js and mcp-main-port.test.js)',
+            params: { id: 'tok_missing_diag' },
+            body: {},
+          },
+          'POST /api/mcp/clients/:clientId/revoke': {
+            expectedStatus: 404,
+            cannotSucceedReason: 'revoking a missing client id returns 404 (200 path swept in canary.test.js and mcp-main-port.test.js)',
+            params: { clientId: 'client_missing_diag' },
+            body: {},
+          },
+          'POST /api/mcp/clients/revoke-all': {
+            expectedStatus: 200,
+            body: {},
+          },
         },
       });
-      assert.equal(routeCount, 65, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 83, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

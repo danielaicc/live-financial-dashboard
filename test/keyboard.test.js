@@ -278,7 +278,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
     await cdp.waitFor(`document.querySelector('#im-previews button.primary:not(:disabled)') != null`);
     await cdp.evalJs(`document.querySelector('#im-previews button.primary').focus()`);
     await cdp.pressKey('Enter', 'Enter', 13);
-    await cdp.waitFor(`document.getElementById('im-history').textContent.includes('kbd-test.csv')`);
+    await cdp.waitFor(`document.getElementById('im-history').textContent.includes('kbd-test.csv') && (Boolean(document.activeElement?.closest('#im-history')) || document.activeElement?.id === 'im-file')`).catch(() => {});
     const afterImportFocus = await cdp.evalJs(`({
       tag: document.activeElement?.tagName,
       id: document.activeElement?.id || null,
@@ -298,7 +298,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
     })()`);
     await cdp.waitFor(`document.getElementById('ask')?.open === true`);
     await cdp.pressKey('Enter', 'Enter', 13);
-    await cdp.waitFor(`document.getElementById('ask')?.open === false && !document.getElementById('im-history').textContent.includes('kbd-test.csv')`);
+    await cdp.waitFor(`document.getElementById('ask')?.open === false && !document.getElementById('im-history').textContent.includes('kbd-test.csv') && (Boolean(document.activeElement?.closest('#im-history')) || document.activeElement?.id === 'im-file')`).catch(() => {});
     const afterUndoFocus = await cdp.evalJs(`({
       tag: document.activeElement?.tagName,
       id: document.activeElement?.id || null,

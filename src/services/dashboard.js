@@ -111,43 +111,131 @@ export function searchTransactions(
  * (History starts the first day the app synced each account.)
  */
 export function balanceHistory(db, environment, { days = 90, accountId, today = localDate() } = {}) {
-  const n = Math.min(Math.max(Number(days) || 90, 2), 730);
-  const start = addDays(today, -(n - 1));
-  const accounts = listAccounts(db, environment).filter((a) => accountId == null || a.id === accountId);
+  return balanceHistoryDetailed(db, environment, { days, accountId, today }).points;
+}
+
+/**
+ * Full balance history payload including all balance-sheet buckets, the date
+ * history starts, and events marking accounts that first appeared part-way
+ * through the series (so charts can explain step changes instead of faking gains).
+ */
+export function balanceHistoryDetailed(db, environment, { days = 90, accountId, manual = null, today = localDate() } = {}) {
+  const filterId = accountId != null && accountId !== '' ? Number(accountId) : null;
+  const accounts = listAccounts(db, environment).filter((a) => filterId == null || a.id === filterId);
   const ids = accounts.map((a) => a.id);
-  if (!ids.length) return [];
+  const owedToPeopleCents =
+    filterId == null && manual ? manual.manualEntriesSummary(db)?.loansOutstandingCents ?? 0 : 0;
+
+  if (!ids.length) {
+    return {
+      points: [],
+      starts_on: null,
+      events: [],
+      current_net_worth_cents: -owedToPeopleCents,
+      accounts: [],
+    };
+  }
   const byId = new Map(accounts.map((a) => [a.id, a]));
+  const placeholders = ids.map(() => '?').join(',');
 
   const snaps = db
     .prepare(
       `SELECT account_id, as_of_date, current_cents FROM balance_snapshots
-        WHERE account_id IN (${ids.map(() => '?').join(',')}) AND as_of_date <= ?
+        WHERE account_id IN (${placeholders}) AND as_of_date <= ?
         ORDER BY as_of_date`
     )
     .all(...ids, today);
 
+  // Track the true first appearance of every account in the DB.
+  const firstSeenByAccount = new Map();
+  let globalStartsOn = null;
+  for (const s of snaps) {
+    if (s.current_cents == null) continue;
+    if (!globalStartsOn || s.as_of_date < globalStartsOn) globalStartsOn = s.as_of_date;
+    if (!firstSeenByAccount.has(s.account_id)) {
+      firstSeenByAccount.set(s.account_id, { date: s.as_of_date, cents: s.current_cents });
+    }
+  }
+
+  let n;
+  if (days === 'all') {
+    if (globalStartsOn) {
+      const [sy, sm, sd] = globalStartsOn.split('-').map(Number);
+      const [ty, tm, td] = today.split('-').map(Number);
+      const diff = Math.floor((Date.UTC(ty, tm - 1, td) - Date.UTC(sy, sm - 1, sd)) / 86400000) + 1;
+      n = Math.min(Math.max(diff, 2), 3650);
+    } else {
+      n = 730;
+    }
+  } else {
+    n = Math.min(Math.max(Number(days) || 90, 2), 3650);
+  }
+
+  const start = addDays(today, -(n - 1));
   const latest = new Map();
   let i = 0;
   const points = [];
   for (let d = 0; d < n; d++) {
     const date = addDays(start, d);
     while (i < snaps.length && snaps[i].as_of_date <= date) {
-      latest.set(snaps[i].account_id, snaps[i].current_cents);
+      if (snaps[i].current_cents != null) {
+        latest.set(snaps[i].account_id, snaps[i].current_cents);
+      }
       i++;
     }
     if (!latest.size) continue;
     const rows = [...latest].map(([id, current_cents]) => ({ ...byId.get(id), current_cents }));
-    const s = balanceSheet(rows);
+    const s = balanceSheet(rows, owedToPeopleCents);
     points.push({
       date,
       cash_cents: s.cash_cents,
+      investments_cents: s.investments_cents,
+      real_estate_cents: s.real_estate_cents,
+      other_assets_cents: s.other_assets_cents,
+      credit_cards_cents: s.credit_cards_cents,
+      loans_cents: s.loans_cents,
+      owed_to_people_cents: s.owed_to_people_cents,
       total_assets_cents: s.total_assets_cents,
       total_debt_cents: s.total_debt_cents,
-      // Manual loans aren't in snapshots, so this is net worth of linked accounts.
       net_worth_cents: s.net_worth_cents,
     });
   }
-  return points;
+
+  const windowStart = points[0]?.date ?? null;
+  const events = [];
+  if (globalStartsOn && windowStart) {
+    for (const [acctId, info] of firstSeenByAccount.entries()) {
+      // Flag accounts added after history started so jumps are explained clearly.
+      if (info.date > globalStartsOn && info.date >= windowStart && info.date <= today) {
+        const acct = byId.get(acctId);
+        const signedDelta = acct.kind === 'liability' ? -info.cents : info.cents;
+        events.push({
+          date: info.date,
+          account_id: acctId,
+          name: displayName(acct),
+          kind: acct.kind,
+          group: accountGroup(acct),
+          delta_cents: signedDelta,
+        });
+      }
+    }
+    events.sort((a, b) => (a.date === b.date ? a.account_id - b.account_id : a.date < b.date ? -1 : 1));
+  }
+
+  const currentSheet = balanceSheet(accounts, owedToPeopleCents);
+  return {
+    points,
+    starts_on: globalStartsOn,
+    events,
+    current_net_worth_cents: currentSheet.net_worth_cents,
+    accounts: accounts.map((a) => ({
+      id: a.id,
+      name: displayName(a),
+      group: accountGroup(a),
+      kind: a.kind,
+      balance_cents: a.current_cents,
+    })),
+  };
 }
 
 /** How fresh the data is and whether any bank connection needs attention. */

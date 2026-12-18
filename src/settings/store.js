@@ -40,6 +40,10 @@ export function clientFingerprint(clientId) {
   return crypto.createHash('sha256').update(clean).digest('hex').slice(0, 12);
 }
 
+export const DEFAULT_RENTCAST_MONTHLY_CAP = 45;
+export const MAX_RENTCAST_MONTHLY_CAP = 49;
+const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 /** Default empty settings shape (version 1, architecture D1). */
 export function defaultSettings() {
   return {
@@ -58,9 +62,16 @@ export function defaultSettings() {
       linkMode: 'auto',
       redirectUri: null,
     },
+    rentcast: {
+      apiKey: null,
+      verifiedAt: null,
+      monthlyCap: DEFAULT_RENTCAST_MONTHLY_CAP,
+      autoRefresh: false,
+    },
     password: null,
     web: { publicUrl: null },
-    counters: { productionConnections: {} },
+    mcp: { enabled: false, publicUrl: null, tokens: [] },
+    counters: { productionConnections: {}, rentcastCalls: {} },
     onboarding: { completedAt: null },
   };
 }
@@ -138,6 +149,45 @@ function normalizeSettings(raw, filePath) {
   }
 
   const web = expectObjectOrAbsent(raw.web, 'web', filePath);
+  const rc = expectObjectOrAbsent(raw.rentcast, 'rentcast', filePath);
+  let rentcastMonthlyCap = DEFAULT_RENTCAST_MONTHLY_CAP;
+  if (!isAbsent(rc.monthlyCap)) {
+    if (!Number.isInteger(rc.monthlyCap) || rc.monthlyCap < 1 || rc.monthlyCap > MAX_RENTCAST_MONTHLY_CAP) {
+      throw damagedError(filePath, `rentcast.monthlyCap must be between 1 and ${MAX_RENTCAST_MONTHLY_CAP}`);
+    }
+    rentcastMonthlyCap = rc.monthlyCap;
+  }
+  const rentcastAutoRefresh = isAbsent(rc.autoRefresh) ? false : Boolean(rc.autoRefresh);
+  if (!isAbsent(rc.autoRefresh) && typeof rc.autoRefresh !== 'boolean') {
+    throw damagedError(filePath, 'rentcast.autoRefresh must be true or false');
+  }
+
+  const mcp = expectObjectOrAbsent(raw.mcp, 'mcp', filePath);
+  if (!isAbsent(mcp.enabled) && typeof mcp.enabled !== 'boolean') {
+    throw damagedError(filePath, 'mcp.enabled must be true or false');
+  }
+  const mcpEnabled = isAbsent(mcp.enabled) ? false : mcp.enabled;
+  const mcpPublicUrl = expectStringOrAbsent(mcp.publicUrl, 'mcp.publicUrl', filePath);
+  let mcpTokens = [];
+  if (!isAbsent(mcp.tokens)) {
+    if (!Array.isArray(mcp.tokens)) {
+      throw damagedError(filePath, 'mcp.tokens must be a list');
+    }
+    mcpTokens = mcp.tokens.map((item, idx) => {
+      if (!isPlainObject(item)) {
+        throw damagedError(filePath, `mcp.tokens[${idx}] must be an object`);
+      }
+      const id = expectStringOrAbsent(item.id, `mcp.tokens[${idx}].id`, filePath);
+      const name = expectStringOrAbsent(item.name, `mcp.tokens[${idx}].name`, filePath);
+      const hash = expectStringOrAbsent(item.hash, `mcp.tokens[${idx}].hash`, filePath);
+      const createdAt = expectStringOrAbsent(item.createdAt, `mcp.tokens[${idx}].createdAt`, filePath);
+      if (!id || !name || !hash || !createdAt) {
+        throw damagedError(filePath, `mcp.tokens[${idx}] is missing required fields`);
+      }
+      return { id, name, hash, createdAt };
+    });
+  }
+
   const counters = expectObjectOrAbsent(raw.counters, 'counters', filePath);
   const prodConns = expectObjectOrAbsent(counters.productionConnections, 'counters.productionConnections', filePath);
   const normalizedCounters = {};
@@ -146,6 +196,18 @@ function normalizeSettings(raw, filePath) {
       throw damagedError(filePath, `counters.productionConnections.${fp} must be a whole number`);
     }
     normalizedCounters[fp] = count;
+  }
+
+  const rcCalls = expectObjectOrAbsent(counters.rentcastCalls, 'counters.rentcastCalls', filePath);
+  const normalizedRentcastCalls = {};
+  for (const [mk, count] of Object.entries(rcCalls)) {
+    if (!MONTH_KEY_RE.test(mk)) {
+      throw damagedError(filePath, `counters.rentcastCalls.${mk} must use YYYY-MM`);
+    }
+    if (!Number.isInteger(count) || count < 0) {
+      throw damagedError(filePath, `counters.rentcastCalls.${mk} must be a whole number`);
+    }
+    normalizedRentcastCalls[mk] = count;
   }
 
   const onboarding = expectObjectOrAbsent(raw.onboarding, 'onboarding', filePath);
@@ -178,12 +240,24 @@ function normalizeSettings(raw, filePath) {
       linkMode,
       redirectUri: expectStringOrAbsent(p.redirectUri, 'plaid.redirectUri', filePath),
     },
+    rentcast: {
+      apiKey: expectStringOrAbsent(rc.apiKey, 'rentcast.apiKey', filePath),
+      verifiedAt: expectStringOrAbsent(rc.verifiedAt, 'rentcast.verifiedAt', filePath),
+      monthlyCap: rentcastMonthlyCap,
+      autoRefresh: rentcastAutoRefresh,
+    },
     password,
     web: {
       publicUrl: expectStringOrAbsent(web.publicUrl, 'web.publicUrl', filePath),
     },
+    mcp: {
+      enabled: mcpEnabled,
+      publicUrl: mcpPublicUrl,
+      tokens: mcpTokens,
+    },
     counters: {
       productionConnections: normalizedCounters,
+      rentcastCalls: normalizedRentcastCalls,
     },
     onboarding: {
       completedAt: expectStringOrAbsent(onboarding.completedAt, 'onboarding.completedAt', filePath),
@@ -191,15 +265,23 @@ function normalizeSettings(raw, filePath) {
   };
 }
 
+function currentMonthKey(now = Date.now()) {
+  const d = now instanceof Date ? now : new Date(now);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
 /**
  * Builds the secret-free public view of settings from a strict allow-list
- * (architecture D6 rules 3 and 4). Never returns any secret, password hash,
- * salt, or full client_id.
+ * (architecture D6 rules 3 and 4). Never returns any secret, API key, password
+ * hash, salt, or full client_id.
  */
-export function buildPublicView(settings) {
+export function buildPublicView(settings, { monthKey } = {}) {
   const s = settings ?? defaultSettings();
   const clientId = s.plaid?.clientId || null;
   const prodState = (v) => (PRODUCT_STATES.has(v) ? v : 'unknown');
+  const mk = monthKey && MONTH_KEY_RE.test(monthKey) ? monthKey : currentMonthKey();
+  const rcCap = s.rentcast?.monthlyCap ?? DEFAULT_RENTCAST_MONTHLY_CAP;
+  const rcUsed = s.counters?.rentcastCalls?.[mk] ?? 0;
   return {
     version: s.version ?? SETTINGS_VERSION,
     mode: s.mode ?? 'real',
@@ -231,12 +313,29 @@ export function buildPublicView(settings) {
       linkMode: s.plaid?.linkMode ?? 'auto',
       redirectUri: s.plaid?.redirectUri ?? null,
     },
+    rentcast: {
+      configured: Boolean(s.rentcast?.apiKey),
+      verifiedAt: s.rentcast?.verifiedAt ?? null,
+      monthlyCap: rcCap,
+      callsUsedThisMonth: rcUsed,
+      callsRemaining: Math.max(0, rcCap - rcUsed),
+      autoRefresh: Boolean(s.rentcast?.autoRefresh),
+    },
     password: {
       set: Boolean(s.password?.hash),
       changedAt: s.password?.changedAt ?? null,
     },
     web: {
       publicUrl: s.web?.publicUrl ?? null,
+    },
+    mcp: {
+      enabled: Boolean(s.mcp?.enabled),
+      publicUrl: s.mcp?.publicUrl ?? null,
+      tokens: (Array.isArray(s.mcp?.tokens) ? s.mcp.tokens : []).map((t) => ({
+        id: t.id,
+        name: t.name,
+        createdAt: t.createdAt,
+      })),
     },
     onboarding: {
       completedAt: s.onboarding?.completedAt ?? null,

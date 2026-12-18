@@ -12,6 +12,11 @@ export const ACCOUNT_KINDS = {
   savings: { type: 'depository', subtype: 'savings', kind: 'asset', label: 'Savings' },
   credit_card: { type: 'credit', subtype: 'credit card', kind: 'liability', label: 'Credit card' },
   loan: { type: 'loan', subtype: 'loan', kind: 'liability', label: 'Loan' },
+  real_estate: { type: 'real_estate', subtype: 'property', kind: 'asset', label: 'Real estate' },
+  vehicle: { type: 'other', subtype: 'vehicle', kind: 'asset', label: 'Vehicle' },
+  investment: { type: 'investment', subtype: 'brokerage', kind: 'asset', label: 'Investment / retirement' },
+  valuables: { type: 'other', subtype: 'valuables', kind: 'asset', label: 'Cash & valuables' },
+  other_liability: { type: 'loan', subtype: 'other', kind: 'liability', label: 'Other liability' },
   other: { type: 'other', subtype: null, kind: 'asset', label: 'Other' },
 };
 

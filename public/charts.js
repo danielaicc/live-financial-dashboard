@@ -234,7 +234,7 @@
    * `series`: [{ key, name, className, points: [{ x, label, value, tip }] }]
    * `x` is a sortable numeric value (e.g. UTC epoch ms); `yMin`/`yMax` bound the axis.
    */
-  function lines(
+  function trendLines(
     container,
     { series, height = 240, yMin = 300, yMax = 850, yTicks = [300, 580, 670, 740, 800, 850], bands = [], formatY = (v) => String(v), ariaLabel = 'Line chart' }
   ) {
@@ -334,9 +334,201 @@
         }
       });
     });
-
     container.replaceChildren(svg);
   }
 
-  window.Charts = { bars, hbars, lines, compact, hideTip };
+  /**
+   * Multi-series SVG line chart with optional area fill and vertical event
+   * markers (e.g. when a new account first appears in balance history).
+   * `points`: [{ date, ... }]
+   * `series`: [{ name, values, className, dashed, area }]
+   * `events`: [{ date, label, detail }]
+   */
+  function lines(container, { points = [], series = [], events = [], height = 240, format = compact, ariaLabel = 'Line chart', onSelectDate } = {}) {
+    hideTip();
+    if (!points.length || !series.length) {
+      container.replaceChildren(Object.assign(document.createElement('p'), { className: 'chart-empty', textContent: 'No balance history recorded yet.' }));
+      return;
+    }
+    const W = Math.max(300, container.clientWidth || 640);
+    const H = height;
+    const pad = { l: 56, r: 16, t: 16, b: 28 };
+    const allVals = series.flatMap((s) => s.values.filter((v) => v != null && Number.isFinite(v)));
+    if (!allVals.length) {
+      container.replaceChildren(Object.assign(document.createElement('p'), { className: 'chart-empty', textContent: 'No balance history recorded yet.' }));
+      return;
+    }
+    let minVal = Math.min(...allVals);
+    let maxVal = Math.max(...allVals);
+    if (minVal > 0 && minVal < maxVal * 0.25) minVal = 0;
+    if (minVal === maxVal) {
+      const bump = Math.max(10000, Math.abs(maxVal) * 0.1);
+      minVal -= bump;
+      maxVal += bump;
+    } else {
+      const span = maxVal - minVal;
+      minVal -= span * 0.08;
+      maxVal += span * 0.08;
+    }
+    const valSpan = maxVal - minVal || 1;
+    const plotW = W - pad.l - pad.r;
+    const plotH = H - pad.t - pad.b;
+    const x = (i) => (points.length === 1 ? pad.l + plotW / 2 : pad.l + (i / (points.length - 1)) * plotW);
+    const y = (v) => pad.t + plotH * (1 - (v - minVal) / valSpan);
+
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', height: H, role: 'group', 'aria-label': ariaLabel, class: 'line-svg' });
+
+    // Horizontal gridlines
+    for (let g = 0; g <= 4; g++) {
+      const v = minVal + (valSpan / 4) * g;
+      const gy = y(v);
+      svg.append(el('line', { x1: pad.l, x2: W - pad.r, y1: gy, y2: gy, class: Math.abs(v) < 1 ? 'grid zero' : 'grid' }));
+      svg.append(el('text', { x: pad.l - 8, y: gy + 4, 'text-anchor': 'end', class: 'axis' }, format(v)));
+    }
+    if (minVal < 0 && maxVal > 0) {
+      const zy = y(0);
+      svg.append(el('line', { x1: pad.l, x2: W - pad.r, y1: zy, y2: zy, class: 'grid zero' }));
+    }
+
+    // Event markers map by date
+    const eventsByDate = new Map();
+    for (const ev of events) {
+      if (!eventsByDate.has(ev.date)) eventsByDate.set(ev.date, []);
+      eventsByDate.get(ev.date).push(ev);
+    }
+    const dateIdx = new Map(points.map((p, i) => [p.date, i]));
+    for (const [dt, evList] of eventsByDate.entries()) {
+      const idx = dateIdx.get(dt);
+      if (idx == null) continue;
+      const ex = x(idx);
+      svg.append(el('line', { x1: ex, x2: ex, y1: pad.t, y2: H - pad.b, class: 'event-guide' }));
+      const dot = el('circle', { cx: ex, cy: pad.t + 5, r: 3.5, class: 'event-dot' });
+      dot.append(el('title', {}, evList.map((e) => `${e.label}: ${e.detail || ''}`).join('\n')));
+      svg.append(dot);
+    }
+
+    // Draw series (area first, then strokes)
+    for (const s of series) {
+      const pts = [];
+      points.forEach((_, i) => {
+        const v = s.values[i];
+        if (v != null && Number.isFinite(v)) pts.push([x(i), y(v)]);
+      });
+      if (!pts.length) continue;
+      const d = pts.map(([px, py], i) => `${i === 0 ? 'M' : 'L'}${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
+      if (s.area && pts.length > 1) {
+        const baseY = y(Math.max(minVal, Math.min(maxVal, 0)));
+        const areaD = `${d} L${pts.at(-1)[0].toFixed(1)},${baseY.toFixed(1)} L${pts[0][0].toFixed(1)},${baseY.toFixed(1)} Z`;
+        svg.append(el('path', { d: areaD, class: `line-area ${s.className || ''}` }));
+      }
+      if (pts.length > 1) {
+        svg.append(el('path', {
+          d,
+          class: `line-path ${s.className || ''}${s.dashed ? ' dashed' : ''}`,
+          fill: 'none',
+        }));
+      }
+      // Highlight last point
+      const last = pts.at(-1);
+      svg.append(el('circle', { cx: last[0], cy: last[1], r: 3.5, class: `line-end-dot ${s.className || ''}` }));
+    }
+
+    // X-axis labels
+    const labelCount = Math.min(points.length, Math.max(2, Math.floor(plotW / 84)));
+    const labelIndices = new Set([0, points.length - 1]);
+    for (let k = 1; k < labelCount - 1; k++) {
+      labelIndices.add(Math.round((k / (labelCount - 1)) * (points.length - 1)));
+    }
+    const fmtDate = (iso) => {
+      const [yy, mm, dd] = iso.split('-').map(Number);
+      return new Date(Date.UTC(yy, mm - 1, dd)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    };
+    for (const idx of [...labelIndices].sort((a, b) => a - b)) {
+      const anchor = idx === 0 ? 'start' : idx === points.length - 1 ? 'end' : 'middle';
+      svg.append(el('text', { x: x(idx), y: H - 8, 'text-anchor': anchor, class: 'axis' }, fmtDate(points[idx].date)));
+    }
+
+    // Hover / touch crosshair & tooltip
+    const hoverLine = el('line', { x1: 0, x2: 0, y1: pad.t, y2: H - pad.b, class: 'hover-guide', visibility: 'hidden' });
+    const hoverDots = series.map((s) => el('circle', { cx: 0, cy: 0, r: 4.5, class: `hover-dot ${s.className || ''}`, visibility: 'hidden' }));
+    svg.append(hoverLine, ...hoverDots);
+
+    let activeIdx = points.length - 1;
+    const renderIndexTip = (idx, clientX, clientY) => {
+      activeIdx = Math.max(0, Math.min(points.length - 1, idx));
+      const p = points[activeIdx];
+      const hx = x(activeIdx);
+      hoverLine.setAttribute('x1', hx);
+      hoverLine.setAttribute('x2', hx);
+      hoverLine.setAttribute('visibility', 'visible');
+      series.forEach((s, si) => {
+        const v = s.values[activeIdx];
+        if (v != null && Number.isFinite(v)) {
+          hoverDots[si].setAttribute('cx', hx);
+          hoverDots[si].setAttribute('cy', y(v));
+          hoverDots[si].setAttribute('visibility', 'visible');
+        } else {
+          hoverDots[si].setAttribute('visibility', 'hidden');
+        }
+      });
+      const evs = eventsByDate.get(p.date) || [];
+      const html =
+        `<strong>${esc(p.date)}</strong>` +
+        series
+          .map((s) => {
+            const v = s.values[activeIdx];
+            if (v == null || !Number.isFinite(v)) return '';
+            return `<div><span><i class="sw ${s.className || ''}"></i>${esc(s.name)}</span><span>${full(v)}</span></div>`;
+          })
+          .join('') +
+        evs.map((e) => `<div class="tip-event">${esc(e.label)}${e.detail ? `: ${esc(e.detail)}` : ''}</div>`).join('');
+      if (clientX != null && clientY != null) {
+        showTipAt(clientX, clientY, html);
+      } else {
+        const rect = svg.getBoundingClientRect();
+        showTipAt(rect.left + (hx / W) * rect.width, rect.top + 36, html);
+      }
+    };
+    const clearHover = () => {
+      hoverLine.setAttribute('visibility', 'hidden');
+      hoverDots.forEach((d) => d.setAttribute('visibility', 'hidden'));
+      hideTip();
+    };
+
+    const overlay = el('rect', {
+      x: pad.l,
+      y: pad.t,
+      width: Math.max(1, plotW),
+      height: Math.max(1, plotH),
+      fill: 'transparent',
+      tabindex: '0',
+      role: 'application',
+      'aria-label': `${ariaLabel}. Use left and right arrow keys to inspect dates.`,
+    });
+    const idxFromClientX = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      const svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * W;
+      const frac = Math.max(0, Math.min(1, (svgX - pad.l) / Math.max(1, plotW)));
+      return Math.round(frac * (points.length - 1));
+    };
+    overlay.addEventListener('pointermove', (e) => {
+      renderIndexTip(idxFromClientX(e.clientX), e.clientX, e.clientY);
+    });
+    overlay.addEventListener('pointerdown', (e) => {
+      const idx = idxFromClientX(e.clientX);
+      renderIndexTip(idx, e.clientX, e.clientY);
+      if (onSelectDate) onSelectDate(points[idx].date, idx);
+    });
+    overlay.addEventListener('pointerleave', clearHover);
+    overlay.addEventListener('blur', clearHover);
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { clearHover(); return; }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); renderIndexTip(activeIdx - 1); }
+      if (e.key === 'ArrowRight') { e.preventDefault(); renderIndexTip(activeIdx + 1); }
+    });
+    svg.append(overlay);
+    container.replaceChildren(svg);
+  }
+
+  window.Charts = { bars, hbars, lines, trendLines, compact, hideTip };
 })();

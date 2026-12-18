@@ -122,7 +122,14 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
   const hasPassword = Boolean(envPassword || passwordHash);
 
   const host = (env.HOST || '127.0.0.1').trim();
-  const mcp = loadMcpConfig(env, envPassword, hasPassword, passwordHash, passwordChangedAt);
+  const cloudHost = env.RENDER
+    ? 'Render'
+    : env.RAILWAY_PUBLIC_DOMAIN || env.RAILWAY_ENVIRONMENT
+      ? 'Railway'
+      : env.FLY_APP_NAME
+        ? 'Fly.io'
+        : null;
+  const mcp = loadMcpConfig(env, s, envPassword, hasPassword, passwordHash, passwordChangedAt, cloudHost);
 
   // --- Group 3: Public address ----------------------------------------------
   const envPublicUrl = (env.WEB_PUBLIC_URL || '').trim().replace(/\/+$/, '');
@@ -175,6 +182,8 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
       publicUrl: publicUrlFromEnv ? 'environment' : 'app',
       redirectUri: redirectFromEnv ? 'environment' : 'app',
       linkMode: linkModeFromEnv ? 'environment' : 'app',
+      mcp: mcp.enabledManagedBy,
+      mcpPublicUrl: mcp.publicUrlManagedBy,
     },
     mcp,
     web,
@@ -190,13 +199,7 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
       language: (env.PLAID_LANGUAGE || 'en').trim(),
     },
     // Set when a known cloud host runs the app (docs/CLOUD.md); updating differs there.
-    cloudHost: env.RENDER
-      ? 'Render'
-      : env.RAILWAY_PUBLIC_DOMAIN || env.RAILWAY_ENVIRONMENT
-        ? 'Railway'
-        : env.FLY_APP_NAME
-          ? 'Fly.io'
-          : null,
+    cloudHost,
     // Look for a newer release once a day (UPDATE_CHECK=false turns it off).
     updateCheck: !/^(0|false|no|off)$/i.test((env.UPDATE_CHECK || '').trim()),
     port: Number(env.PORT || 3000),
@@ -204,6 +207,7 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
     allowedHosts: [
       ...(env.ALLOWED_HOSTS || '').split(','),
       web.publicUrl ? new URL(web.publicUrl).hostname : '',
+      mcp.publicUrl ? new URL(mcp.publicUrl).hostname : '',
       // Cloud hosts say which address they gave the app (docs/CLOUD.md).
       env.RENDER_EXTERNAL_HOSTNAME || '',
       env.RAILWAY_PUBLIC_DOMAIN || '',
@@ -224,36 +228,66 @@ function loadEnvPassword(env) {
   return password;
 }
 
-function loadMcpConfig(env, ownerPassphrase, hasPassword, passwordHash, passwordChangedAt) {
-  const wanted = /^(1|true|yes)$/i.test(env.MCP_ENABLED || '');
-  if (wanted && !hasPassword) {
+function loadMcpConfig(env, settings, ownerPassphrase, hasPassword, passwordHash, passwordChangedAt, cloudHost) {
+  const envEnabledRaw = (env.MCP_ENABLED || '').trim();
+  const enabledManagedBy = envEnabledRaw !== '' ? 'environment' : 'app';
+  const configuredEnabled =
+    enabledManagedBy === 'environment'
+      ? /^(1|true|yes)$/i.test(envEnabledRaw)
+      : Boolean(settings?.mcp?.enabled);
+  if (enabledManagedBy === 'environment' && configuredEnabled && !hasPassword) {
     throw new Error('MCP_ENABLED needs a password first. Run ./setup.sh, set APP_PASSWORD in .env, or set a password in Banks & sync.');
   }
+  const wanted = configuredEnabled && hasPassword;
+
   const apiToken = (env.MCP_API_TOKEN || '').trim();
   if (apiToken && apiToken.length < 32) {
     throw new Error('MCP_API_TOKEN must be at least 32 characters. Run `npm run mcp:setup` to make one, or leave it empty.');
   }
-  const publicUrl = (env.MCP_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+
+  const envPublicUrl = (env.MCP_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  const publicUrlManagedBy = envPublicUrl ? 'environment' : 'app';
+  const publicUrl = publicUrlManagedBy === 'environment'
+    ? envPublicUrl
+    : (settings?.mcp?.publicUrl || '').trim().replace(/\/+$/, '');
   if (publicUrl) {
+    const label = publicUrlManagedBy === 'environment' ? 'MCP_PUBLIC_URL' : 'mcp.publicUrl in settings.json';
     let url;
     try {
       url = new URL(publicUrl);
     } catch {
-      throw new Error(`MCP_PUBLIC_URL is not a valid address (got "${publicUrl}").`);
+      throw new Error(`${label} is not a valid address (got "${publicUrl}").`);
     }
-    if (url.protocol !== 'https:') throw new Error('MCP_PUBLIC_URL must start with https://');
+    if (url.protocol !== 'https:') throw new Error(`${label} must start with https://`);
     if (url.pathname !== '/' || url.search || url.hash) {
-      throw new Error('MCP_PUBLIC_URL must be just the address, like https://finance.example.com (no path).');
+      throw new Error(`${label} must be just the address, like https://finance.example.com (no path).`);
     }
   }
+
+  const rawMcpPort = (env.MCP_PORT || '').trim();
+  const portExplicitlyDisabled = /^(none|off|false)$/i.test(rawMcpPort);
+  const standaloneExplicitlyDisabled = /^(0|false|no|off)$/i.test((env.MCP_STANDALONE || '').trim());
+  const port = !portExplicitlyDisabled && rawMcpPort !== '' ? Number(rawMcpPort) : 3100;
+  const standaloneEnabled =
+    !portExplicitlyDisabled && !standaloneExplicitlyDisabled && !(cloudHost && rawMcpPort === '');
+
+  const staticTokens = Array.isArray(settings?.mcp?.tokens)
+    ? settings.mcp.tokens.map((t) => ({ id: t.id, name: t.name, hash: t.hash, createdAt: t.createdAt }))
+    : [];
+
   return {
     enabled: wanted,
+    configuredEnabled,
+    enabledManagedBy,
+    publicUrlManagedBy,
     ownerPassphrase,
     passwordHash,
     passwordChangedAt: Number.isInteger(passwordChangedAt) ? passwordChangedAt : null,
     apiToken: apiToken || undefined,
+    staticTokens,
     publicUrl: publicUrl || undefined,
-    port: Number(env.MCP_PORT || 3100),
+    port,
+    standaloneEnabled,
     host: (env.MCP_HOST || env.HOST || '127.0.0.1').trim(),
   };
 }

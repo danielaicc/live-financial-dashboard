@@ -660,6 +660,8 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       password: false,
       diagnostics: false,
       backups: false,
+      mcpSetup: false,
+      realEstateSetup: false,
     });
   } finally {
     linkSessions.retire();
@@ -1174,6 +1176,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           CANARIES.passwordSalt,
           CANARIES.accessToken,
           CANARIES.publicToken,
+          CANARIES.rentcastApiKey,
         ],
         routeCases: {
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
@@ -1250,9 +1253,41 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
             failBody: { hard_inquiries_2y: -1 },
           },
           'POST /api/credit-profile/factors/:id/delete': { params: { id: 999999 }, body: {} },
+          'GET /api/balance-history': {},
+          'GET /api/properties': {},
+          'POST /api/properties': { body: { address_line1: '100 Main St', city: 'Austin', state: 'TX', postal_code: '78704' }, failBody: {} },
+          'POST /api/properties/:id/update': { params: { id: '999999' }, body: {} },
+          'POST /api/properties/:id/valuations': { params: { id: '999999' }, body: {} },
+          'POST /api/properties/:id/valuations/:valId/delete': { params: { id: '999999', valId: '999999' }, body: {} },
+          'POST /api/properties/:id/refresh': { params: { id: '999999' }, body: {} },
+          'POST /api/properties/:id/delete': { params: { id: '999999' }, body: {} },
+          'GET /api/setup/rentcast': {},
+          'POST /api/setup/rentcast/key': { body: { apiKey: CANARIES.rentcastApiKey }, failBody: { apiKey: '' } },
+          'POST /api/setup/rentcast/settings': { body: { monthlyCap: 40, autoRefresh: true }, failBody: { monthlyCap: 99 } },
+          'POST /api/setup/rentcast/remove': { body: { confirm: true }, failBody: { confirm: false } },
+          'GET /api/mcp/status': {},
+          'POST /api/mcp/settings': {
+            body: { enabled: false },
+            failBody: { publicUrl: 'http://insecure.example.com' },
+          },
+          'POST /api/mcp/tokens': {
+            body: { name: 'Canary Swept Token' },
+            failBody: { name: '' },
+          },
+          'POST /api/mcp/tokens/:id/revoke': {
+            params: { id: 'tok_missing_canary' },
+            body: {},
+          },
+          'POST /api/mcp/clients/:clientId/revoke': {
+            params: { clientId: 'client_missing_canary' },
+            body: {},
+          },
+          'POST /api/mcp/clients/revoke-all': {
+            body: {},
+          },
         },
       });
-      assert.equal(routeCount, 65, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 83, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

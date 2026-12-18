@@ -39,6 +39,20 @@ import * as manualEntries from './services/manualEntries.js';
 import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance } from './services/accounts.js';
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
+import { balanceHistoryDetailed } from './services/dashboard.js';
+import {
+  ESTIMATE_STRATEGIES,
+  PROPERTY_TYPES,
+  PropertyError,
+  VALUATION_SOURCES,
+  addPropertyValuation,
+  createProperty,
+  deleteProperty,
+  deletePropertyValuation,
+  listProperties,
+  netWorthBreakdown,
+  updateProperty,
+} from './services/properties.js';
 import {
   CreditProfileError,
   addCreditFactors,
@@ -80,7 +94,7 @@ function filterFromQuery(db, q) {
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-const CAPABILITY_NAMES = ['plaidSetup', 'linkSessions', 'password', 'diagnostics', 'backups'];
+const CAPABILITY_NAMES = ['plaidSetup', 'linkSessions', 'password', 'diagnostics', 'backups', 'mcpSetup', 'realEstateSetup'];
 
 /**
  * Checks whether an `Origin` header matches the request's `Host` header
@@ -113,8 +127,10 @@ function isAllowedOrigin(originHeader, hostHeader, publicHostnames) {
  * allows for life (10 on the free Trial plan); 0 means no limit. `updates` is
  * the checker from updates.js; without it the app never looks for new versions.
  * `routes` is an optional list of route-group registrars handed in by the
- * runtime (architecture D12), and `capabilities` declares which optional
- * groups are active.
+ * runtime (architecture D12), `preAuthRoutes` mounts protocol endpoints such
+ * as `/mcp` and OAuth 2.1 after the Host allow-list and security headers but
+ * before the dashboard JSON-only gate and `webLogin.guard`, and `capabilities`
+ * declares which optional groups are active.
  */
 export function createApp({
   db,
@@ -126,14 +142,19 @@ export function createApp({
   linkMode = 'auto',
   clientFingerprint = null,
   getProductionConnectionsUsed,
+  refreshProperty,
   updates,
   version,
   instanceId,
+  preAuthRoutes = [],
   routes = [],
   capabilities = {},
 }) {
   const app = express();
   app.disable('x-powered-by');
+  // Reverse proxies / tunnels / cloud hosts connect from loopback and pass the
+  // visitor's address in X-Forwarded-For; trust only that local hop.
+  app.set('trust proxy', 'loopback');
   const env = plaid.env;
   const appMode = mode ?? (env === 'sandbox' ? 'sandbox' : 'real');
   const hosts = new Set([...LOCAL_HOSTS, ...allowedHosts.map((h) => h.toLowerCase())]);
@@ -152,16 +173,26 @@ export function createApp({
       ? () => getProductionConnectionsUsed()
       : () => productionConnectionsUsed(db, clientFingerprint);
 
-  // Setup, Plaid help, link session, and backup routes must NEVER be cached —
+  // Setup, Plaid help, link session, backup, and MCP/OAuth routes must NEVER be cached —
   // including 401, 403, 415, and 400 answers produced by guards before the route handler runs.
   app.use((req, res, next) => {
+    const p = req.path;
     if (
-      req.path.startsWith('/api/setup/') ||
-      req.path.startsWith('/api/plaid/') ||
-      req.path === '/api/link/sessions' ||
-      req.path.startsWith('/api/link/sessions/') ||
-      req.path === '/api/backups' ||
-      req.path.startsWith('/api/backups/')
+      p.startsWith('/api/setup/') ||
+      p.startsWith('/api/plaid/') ||
+      p === '/api/link/sessions' ||
+      p.startsWith('/api/link/sessions/') ||
+      p === '/api/backups' ||
+      p.startsWith('/api/backups/') ||
+      p === '/api/mcp' ||
+      p.startsWith('/api/mcp/') ||
+      p === '/mcp' ||
+      p === '/authorize' ||
+      p.startsWith('/authorize/') ||
+      p === '/token' ||
+      p === '/register' ||
+      p === '/revoke' ||
+      p.startsWith('/.well-known/oauth-')
     ) {
       res.setHeader('Cache-Control', 'no-store');
     }
@@ -175,6 +206,18 @@ export function createApp({
     if (!anyHost && !hosts.has(host)) return res.status(403).send('Host not allowed. Add it to ALLOWED_HOSTS in .env.');
     next();
   });
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
+  // Protocol routes mounted before dashboard JSON-only & cookie-login guards
+  // (e.g. Bearer-authenticated /mcp and OAuth 2.1 form-encoded endpoints).
+  for (const register of preAuthRoutes) {
+    register(app);
+  }
 
   // Refuse cross-site state changes twice over (architecture D10).
   const CROSS_SITE_ERROR =
@@ -216,12 +259,6 @@ export function createApp({
   app.use((req, res, next) => {
     if (isLargeJsonPath(req.path)) return next();
     return smallJson(req, res, next);
-  });
-
-  app.use((req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    next();
   });
 
   // Health check for the local launcher, Docker and cloud hosts. No sign-in
@@ -505,6 +542,83 @@ export function createApp({
     res.json({ deleted: true });
   });
 
+  // --- Net worth history & real estate properties ----------------------------
+  app.get('/api/balance-history', (req, res) => {
+    const rawDays = req.query.days;
+    const days = rawDays === 'all' ? 'all' : rawDays != null && rawDays !== '' ? Number(rawDays) : 90;
+    const accountId = req.query.accountId != null && req.query.accountId !== '' ? Number(req.query.accountId) : null;
+    if (accountId != null && (!Number.isInteger(accountId) || accountId <= 0)) {
+      throw new SettingsError('Account id must be a positive whole number.');
+    }
+    res.json(balanceHistoryDetailed(db, env, { days, accountId, manual: manualEntries }));
+  });
+
+  app.get('/api/properties', (req, res) => {
+    const properties = listProperties(db, env);
+    const summary = netWorthBreakdown(db, env, { manual: manualEntries });
+    const liabilityAccounts = accountsDetailed(db, env)
+      .filter((a) => a.kind === 'liability')
+      .map((a) => ({
+        id: a.id,
+        name: a.display_name,
+        institution: a.institution,
+        type: a.type,
+        subtype: a.subtype,
+        balance_cents: a.balance_cents,
+      }));
+    res.json({
+      properties,
+      summary,
+      property_types: PROPERTY_TYPES,
+      estimate_strategies: ESTIMATE_STRATEGIES,
+      valuation_sources: VALUATION_SOURCES,
+      liability_accounts: liabilityAccounts,
+    });
+  });
+
+  app.post('/api/properties', (req, res) => {
+    const property = createProperty(db, req.body ?? {}, { environment: env });
+    res.status(201).json({ property });
+  });
+
+  app.post('/api/properties/:id/update', (req, res) => {
+    const property = updateProperty(db, req.params.id, req.body ?? {}, { environment: env });
+    if (!property) return res.status(404).json({ error: 'Property not found.' });
+    res.json({ property });
+  });
+
+  app.post('/api/properties/:id/valuations', (req, res) => {
+    const saved = addPropertyValuation(db, req.params.id, req.body ?? {}, { environment: env });
+    if (!saved) return res.status(404).json({ error: 'Property not found.' });
+    res.status(201).json(saved);
+  });
+
+  app.post('/api/properties/:id/valuations/:valId/delete', (req, res) => {
+    const property = deletePropertyValuation(db, req.params.id, req.params.valId, { environment: env });
+    if (!property) return res.status(404).json({ error: 'Valuation not found.' });
+    res.json({ property });
+  });
+
+  app.post('/api/properties/:id/refresh', async (req, res, next) => {
+    try {
+      if (typeof refreshProperty !== 'function') {
+        return res.status(409).json({
+          code: 'RENTCAST_NOT_CONFIGURED',
+          error: 'Add your free RentCast API key in Settings (or enter estimates manually).',
+        });
+      }
+      const r = await refreshProperty(req.params.id);
+      res.status(r.status).json(r.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/properties/:id/delete', (req, res) => {
+    if (!deleteProperty(db, req.params.id)) return res.status(404).json({ error: 'Property not found.' });
+    res.json({ deleted: true });
+  });
+
   // Optional server-only route groups handed in by the runtime (architecture D12).
   for (const register of routes) {
     register(app);
@@ -529,6 +643,9 @@ export function createApp({
     if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400 && 'body' in err)) {
       console.error(err.name || 'SyntaxError');
       return res.status(400).json({ error: 'Invalid JSON request body.' });
+    }
+    if (err instanceof PropertyError) {
+      return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
       || err instanceof UiSettingsError || err instanceof CreditProfileError) {

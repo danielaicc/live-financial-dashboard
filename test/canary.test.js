@@ -12,6 +12,8 @@ import { addFileAccount } from '../src/services/accounts.js';
 import { saveGroup } from '../src/services/accountSettings.js';
 import { addManualEntry, addRepayment } from '../src/services/manualEntries.js';
 import { commitImport, planImport, readFile } from '../src/services/imports.js';
+import { addPropertyValuation, createProperty } from '../src/services/properties.js';
+import { createFakePropertyProvider } from '../src/properties/fake.js';
 import {
   CANARIES,
   assertNoCanaries,
@@ -108,6 +110,8 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       s.plaid.secrets.production = CANARIES.plaidProductionSecret;
       s.plaid.verifiedAt.production = '2026-12-04T18:00:00Z';
       s.plaid.liveSince = '2026-12-04T18:05:00Z';
+      s.rentcast.apiKey = CANARIES.rentcastApiKey;
+      s.rentcast.verifiedAt = '2026-12-04T18:00:00Z';
       s.password = {
         algo: 'scrypt',
         N: 32768,
@@ -116,6 +120,18 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         salt: CANARIES.passwordSalt,
         hash: CANARIES.passwordHash,
         changedAt: 1796400000,
+      };
+      s.mcp = {
+        enabled: false,
+        publicUrl: null,
+        tokens: [
+          {
+            id: 'tok_canary_seed',
+            name: 'Canary Seeded Token',
+            hash: 'CANARY_MCP_TOKEN_HASH_77441122',
+            createdAt: '2026-12-04T18:00:00Z',
+          },
+        ],
       };
     });
 
@@ -135,12 +151,14 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         HOST: '127.0.0.1',
         REQUIRE_LOGIN: 'true',
         APP_PASSWORD: CANARIES.appPassword,
+        MCP_STANDALONE: 'false',
         SYNC_INTERVAL_HOURS: '0',
         UPDATE_CHECK: 'false',
       },
       loadDotenv: false,
       dataDir: dir,
       plaidFactory: (cfg) => createPlaidClient({ ...cfg, adapter }),
+      propertyProvider: createFakePropertyProvider(),
     });
 
     try {
@@ -204,9 +222,38 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
            (id, environment, kind, connection_id, add_products, link_token, hosted_url, public_token, status, created_at, expires_at)
          VALUES (?, 'production', 'update', ?, '', ?, ?, ?, 'pending', '2026-12-04T12:00:00Z', '2099-01-01T00:00:00Z')`
       ).run(seededLinkSessionId, connId, CANARIES.linkToken, CANARIES.hostedLinkUrl, CANARIES.publicToken);
+      db.exec(
+        `CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+          client_id TEXT PRIMARY KEY,
+          info_json TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
+      );
+      db.prepare(
+        `INSERT INTO mcp_oauth_clients (client_id, info_json) VALUES (?, ?)`
+      ).run('client-canary-mcp-1', JSON.stringify({ client_id: 'client-canary-mcp-1', client_name: 'Canary Claude' }));
       const seededBackupFilename = path.basename(
         backupDatabase(db, runtime.current.config.databasePath, 'canary', { manual: true })
       );
+      const seededProperty = createProperty(db, {
+        name: 'Canary Home',
+        address_line1: '100 Canary Way',
+        city: 'Austin',
+        state: 'TX',
+        postal_code: '78704',
+        initial_value_cents: 45000000,
+      }, { environment: 'production' });
+      const seededValuation = addPropertyValuation(db, seededProperty.id, {
+        source: 'zillow',
+        value_cents: 45500000,
+      }, { environment: 'production' });
+      const seededPropertyToDelete = createProperty(db, {
+        name: 'Delete Me Home',
+        address_line1: '200 Delete Ln',
+        city: 'Austin',
+        state: 'TX',
+        postal_code: '78704',
+      }, { environment: 'production' });
       const seededScoreId = Number(
         db.prepare(`INSERT INTO credit_scores (as_of_date, score, bureau, model, source) VALUES ('2026-12-01', 735, 'experian', 'fico_8', 'Seed')`).run().lastInsertRowid
       );
@@ -241,6 +288,8 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         CANARIES.linkToken,
         CANARIES.hostedLinkUrl,
         CANARIES.itemId,
+        CANARIES.rentcastApiKey,
+        'CANARY_MCP_TOKEN_HASH_77441122',
       ];
 
       // Every single registered route is given valid inputs and its exact expected 2xx status.
@@ -457,6 +506,91 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             body: { localFilename: seededBackupFilename, confirm: true },
             failBody: { localFilename: seededBackupFilename, confirm: false },
           },
+          // #20 + #73 Balance history, real estate properties & RentCast setup routes (12)
+          'GET /api/balance-history': { expectedStatus: 200 },
+          'GET /api/properties': { expectedStatus: 200 },
+          'POST /api/properties': {
+            expectedStatus: 201,
+            body: {
+              name: 'Sweep Home',
+              address_line1: '300 Sweep Rd',
+              city: 'Austin',
+              state: 'TX',
+              postal_code: '78704',
+            },
+            failBody: { address_line1: '' },
+          },
+          'POST /api/properties/:id/update': {
+            expectedStatus: 200,
+            params: { id: seededProperty.id },
+            body: { beds: 4, baths: 3 },
+            failBody: { estimate_strategy: 'bogus' },
+          },
+          'POST /api/properties/:id/valuations': {
+            expectedStatus: 201,
+            params: { id: seededProperty.id },
+            body: { source: 'redfin', value: '460000' },
+            failBody: { source: 'bogus', value: -5 },
+          },
+          'POST /api/properties/:id/valuations/:valId/delete': {
+            expectedStatus: 200,
+            params: { id: seededProperty.id, valId: seededValuation.valuation_id },
+            body: {},
+          },
+          'POST /api/properties/:id/refresh': {
+            expectedStatus: 200,
+            params: { id: seededProperty.id },
+            body: {},
+          },
+          'POST /api/properties/:id/delete': {
+            expectedStatus: 200,
+            params: { id: seededPropertyToDelete.id },
+            body: {},
+          },
+          'GET /api/setup/rentcast': { expectedStatus: 200 },
+          'POST /api/setup/rentcast/key': {
+            expectedStatus: 200,
+            body: { apiKey: CANARIES.rentcastApiKey },
+            failBody: { apiKey: '' },
+          },
+          'POST /api/setup/rentcast/settings': {
+            expectedStatus: 200,
+            body: { monthlyCap: 40, autoRefresh: true },
+            failBody: { monthlyCap: 99 },
+          },
+          'POST /api/setup/rentcast/remove': {
+            expectedStatus: 200,
+            body: { confirm: true },
+            failBody: { confirm: false },
+          },
+          // Issue #26 / #76 AI Agent (MCP) setup routes (6)
+          'GET /api/mcp/status': { expectedStatus: 200 },
+          'POST /api/mcp/settings': {
+            expectedStatus: 200,
+            body: { enabled: true, publicUrl: 'https://mcp-canary.example.com' },
+            failBody: { publicUrl: 'http://insecure.example.com' },
+          },
+          'POST /api/mcp/tokens': {
+            expectedStatus: 201,
+            body: { name: 'Canary Swept Token' },
+            failBody: { name: '' },
+          },
+          'POST /api/mcp/tokens/:id/revoke': {
+            expectedStatus: 200,
+            params: { id: 'tok_canary_seed' },
+            body: {},
+            failParams: { id: 'tok_missing_canary' },
+          },
+          'POST /api/mcp/clients/:clientId/revoke': {
+            expectedStatus: 200,
+            params: { clientId: 'client-canary-mcp-1' },
+            body: {},
+            failParams: { clientId: 'client-missing-canary' },
+          },
+          'POST /api/mcp/clients/revoke-all': {
+            expectedStatus: 200,
+            body: { includeTokens: true },
+          },
           // Issue #74 Credit profile routes (7)
           'GET /api/credit-profile': { expectedStatus: 200 },
           'POST /api/credit-profile/scores': {
@@ -498,7 +632,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 65, `expected all 65 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 83, `expected all 83 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {
