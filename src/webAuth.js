@@ -42,26 +42,61 @@ function readCookie(req, name) {
  * so reloading settings never resets wrong-password counts.
  */
 export function createLoginRateLimiter({ now = () => Date.now() } = {}) {
-  const failures = new Map(); // visitor -> [timestamps]
+  const failures = new Map(); // visitor -> [{ id, ts }]
   let allFailures = [];
+  let nextId = 1;
+
+  function prune(who) {
+    const cutoff = now() - FAILURE_WINDOW_MS;
+    allFailures = allFailures.filter((e) => e.ts > cutoff);
+    const mine = (failures.get(who) ?? []).filter((e) => e.ts > cutoff);
+    if (mine.length) failures.set(who, mine);
+    else failures.delete(who);
+    return mine;
+  }
 
   function tooMany(who) {
-    const cutoff = now() - FAILURE_WINDOW_MS;
-    allFailures = allFailures.filter((t) => t > cutoff);
-    const mine = (failures.get(who) ?? []).filter((t) => t > cutoff);
-    failures.set(who, mine);
+    const mine = prune(who);
     return mine.length >= MAX_FAILURES_PER_WINDOW || allFailures.length >= MAX_FAILURES_TOTAL;
   }
 
   function recordFailure(who) {
-    const ts = now();
+    const entry = { id: nextId++, ts: now() };
     const mine = failures.get(who) ?? [];
-    mine.push(ts);
+    mine.push(entry);
     failures.set(who, mine);
-    allFailures.push(ts);
+    allFailures.push(entry);
+    return entry;
   }
 
-  return { tooMany, recordFailure };
+  /**
+   * Atomically checks the rate limit and reserves one failure slot BEFORE an
+   * async password check (e.g. scrypt). Call `release()` only when the password
+   * turns out to be valid so concurrent bursts cannot outrun the limiter.
+   */
+  function reserveAttempt(who) {
+    if (tooMany(who)) {
+      return { allowed: false, release() {} };
+    }
+    const entry = recordFailure(who);
+    let released = false;
+    return {
+      allowed: true,
+      release() {
+        if (released) return;
+        released = true;
+        const mine = failures.get(who);
+        if (mine) {
+          const filtered = mine.filter((e) => e.id !== entry.id);
+          if (filtered.length) failures.set(who, filtered);
+          else failures.delete(who);
+        }
+        allFailures = allFailures.filter((e) => e.id !== entry.id);
+      },
+    };
+  }
+
+  return { tooMany, recordFailure, reserveAttempt };
 }
 
 function ensureSessionsTable(targetDb) {
@@ -164,14 +199,15 @@ export function createWebLogin({
     app.post('/login', async (req, res, next) => {
       try {
         const who = visitor(req);
-        if (limiter.tooMany(who)) {
+        const attempt = limiter.reserveAttempt(who);
+        if (!attempt.allowed) {
           return res.status(429).json({ error: 'Too many wrong tries. Wait 15 minutes and try again.' });
         }
         const ok = await checkPassword(String(req.body?.password ?? '').trim());
         if (!ok) {
-          limiter.recordFailure(who);
           return res.status(401).json({ error: 'Wrong password.' });
         }
+        attempt.release();
         issueSession(req, res);
         res.json({ signedIn: true });
       } catch (err) {

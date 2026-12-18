@@ -2545,7 +2545,7 @@ function renderPasswordSection(pwStatus) {
     wrap.append(
       h('p', {
         id: 'pw-saved',
-        class: 'note pw-note',
+        class: 'note ok pw-note',
         role: 'status',
         tabindex: '-1',
         text: passwordUi.notice,

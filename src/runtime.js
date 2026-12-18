@@ -724,6 +724,9 @@ export function createRuntime({
     recordFailure(who) {
       return rateLimiter.recordFailure(who);
     },
+    reserveAttempt(who) {
+      return rateLimiter.reserveAttempt(who);
+    },
     issueFreshSession(req, res, opts) {
       if (current?.webLogin) {
         return current.webLogin.issueSession(req, res, opts);
@@ -1193,13 +1196,6 @@ export function createRuntime({
         }
       }
 
-      // D8: clear in-progress AI-app authorization codes whenever a database is
-      // opened, and delete any web sessions / AI-app tokens older than changedAt.
-      purgeOlderMcpAuthRows(db, config.web.passwordChangedAt);
-      if (Number.isInteger(config.web.passwordChangedAt)) {
-        purgeOlderWebSessions(db, config.web.passwordChangedAt);
-      }
-
       plaid = plaidFactory(config.plaid);
       gen.plaid = plaid;
 
@@ -1496,6 +1492,11 @@ export function createRuntime({
         log('AI agent (MCP) server is off. Run `npm run mcp:setup` to turn it on (see docs/MCP.md).');
       }
 
+      if (Number.isInteger(config.web.passwordChangedAt)) {
+        purgeOlderMcpAuthRows(initialGen.db, config.web.passwordChangedAt);
+        purgeOlderWebSessions(initialGen.db, config.web.passwordChangedAt);
+      }
+
       if (config.syncIntervalHours > 0) {
         nextSyncDueAt = now() + syncInitialDelayMs;
         initialGen.startSchedule(nextSyncDueAt);
@@ -1592,6 +1593,7 @@ export function createRuntime({
       // the old generation. Once `current = nextGen` runs, nothing after the swap
       // may fail `reload()`.
       const dbChanged = normalizeDbKey(oldGen.config.databasePath) !== normalizeDbKey(nextConfig.databasePath);
+      const passwordChanged = oldGen.config.web.passwordChangedAt !== nextConfig.web.passwordChangedAt;
       let movedTokenHashes = [];
       if (dbChanged) {
         movedTokenHashes = stageCrossDbState(
@@ -1646,6 +1648,15 @@ export function createRuntime({
           // Ignore logger failure after swap.
         }
       };
+
+      if ((dbChanged || passwordChanged || opts.force) && Number.isInteger(nextConfig.web.passwordChangedAt)) {
+        try {
+          purgeOlderMcpAuthRows(nextGen.db, nextConfig.web.passwordChangedAt);
+          purgeOlderWebSessions(nextGen.db, nextConfig.web.passwordChangedAt);
+        } catch (postErr) {
+          logPostSwapError('stale auth cleanup', postErr);
+        }
+      }
 
       if (publicOpened) {
         try {

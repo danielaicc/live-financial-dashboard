@@ -250,6 +250,7 @@ main { padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 2
 .lead { margin: -4px 0 16px; max-width: 70ch; font-size: 14px; }
 .footnote { font-size: 12.5px; margin-top: 12px; }
 .note { background: var(--warn-soft); color: var(--warn); padding: 12px 14px; border-radius: var(--radius-sm); margin-bottom: 16px; font-size: 14px; }
+.note.ok { background: var(--pos-soft); color: var(--pos); }
 .note a { color: inherit; font-weight: 600; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .two-col { display: grid; grid-template-columns: 1fr; gap: 0 16px; }

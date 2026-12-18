@@ -221,7 +221,10 @@ Open **Banks & sync → Sign-in password**:
   your password first. Your current browser stays signed in.
 - **Lost-password reset (no terminal needed):** sit at the computer running the
   dashboard, open **Banks & sync → Sign-in password**, and enter a new password
-  (no current password is required on the computer itself).
+  (no current password is required on the computer itself). This works only
+  when the dashboard listens on this computer only — if `HOST=0.0.0.0` or
+  `REQUIRE_LOGIN` is set in `.env`, every request counts as remote; remove that
+  line from `.env`, restart, and reset the password.
 
 Changing an in-app password **immediately signs out every other browser and
 disconnects every AI app that was approved through sign-in**, across both the

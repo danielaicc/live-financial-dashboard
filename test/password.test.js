@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -21,6 +22,8 @@ import { createSettingsStore } from '../src/settings/store.js';
 import { resolveConfig } from '../src/settings/resolve.js';
 import { createPasswordService } from '../src/services/password.js';
 import { createRuntime } from '../src/runtime.js';
+import { openDatabase } from '../src/db/index.js';
+import { createOAuthProvider } from '../src/mcp/auth.js';
 import { runMcpSetup } from '../src/cli/mcp-setup.js';
 import { createFakePlaid } from './fake-plaid.js';
 import { assertNoCanaries, captureLogs } from './canary.js';
@@ -164,6 +167,8 @@ test('PR-10 unit: scrypt hashing uses D8 parameters (N=32768, r=8, p=1, maxmem=6
   assert.equal(rec1.r, SCRYPT_R);
   assert.equal(rec1.p, SCRYPT_P);
   assert.equal(rec1.changedAt, 1700000001);
+  assert.equal(Buffer.from(rec1.salt, 'base64').length, 16, 'salt must be 16 random bytes (D8)');
+  assert.equal(Buffer.from(rec1.hash, 'base64').length, 32, 'derived key must be 32 bytes (D8)');
   assert.notEqual(rec1.salt, rec2.salt, 'each hash must use a fresh random salt');
   assert.notEqual(rec1.hash, rec2.hash);
   assert.equal(JSON.stringify(rec1).includes(pw), false, 'plain password must never appear in stored record');
@@ -976,6 +981,11 @@ test('PR-10 (Browser): create locally, remote change with D9 step-up prompt reus
   await focusElement(cdp, '#pw-submit');
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`(document.getElementById('pw-saved')?.textContent || '').includes('Password saved')`);
+  assert.equal(
+    await cdp.evalJs(`document.getElementById('pw-saved').classList.contains('ok')`),
+    true,
+    'password confirmation banner must use success style (.ok), not warning style'
+  );
   const mcpNote = await cdp.evalJs(`document.getElementById('pw-mcp-token-note')?.textContent || ''`);
   assert.match(mcpNote, /MCP_API_TOKEN/);
   assert.match(mcpNote, /\.env/);
@@ -1001,17 +1011,28 @@ test('PR-10 (Browser): create locally, remote change with D9 step-up prompt reus
   await cdp.waitFor(
     `Boolean(document.querySelector('.view[data-view="settings"]:not([hidden])') && document.getElementById('pw-current') && document.getElementById('pw-current').offsetParent !== null)`
   );
+  assert.equal(
+    await cdp.evalJs(`document.getElementById('pw-current').type`),
+    'password',
+    'current-password input must be masked (type="password")'
+  );
 
-  // Wrong current password shows inline error and MUST NOT kick the browser to /login.html!
+  // Wrong current password shows inline error, clears the original input nodes on send, and stays on Settings.
   await focusElement(cdp, '#pw-current');
   await cdp.typeText('wrong-current-pass-99');
   await focusElement(cdp, '#pw-new');
   await cdp.typeText(pw2);
   await focusElement(cdp, '#pw-confirm');
   await cdp.typeText(pw2);
+  await cdp.evalJs(`window.__pwOldInputs = [document.getElementById('pw-current'), document.getElementById('pw-new'), document.getElementById('pw-confirm')];`);
   await focusElement(cdp, '#pw-submit');
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`(document.getElementById('pw-error')?.textContent || '').includes('Current password is wrong')`);
+  assert.deepEqual(
+    await cdp.evalJs(`window.__pwOldInputs.map((el) => el.value)`),
+    ['', '', ''],
+    'all password inputs must be emptied immediately on submit'
+  );
   assert.equal(await cdp.evalJs(`location.pathname`), '/', 'wrong current password must stay on Settings, not redirect to /login.html');
 
   // Advance clock 16 minutes so D9 step-up fires -> PR-07 password prompt opens, retries automatically, succeeds!
@@ -1046,3 +1067,403 @@ test('PR-10 (Browser): create locally, remote change with D9 step-up prompt reus
   assert.match(envView.text, /APP_PASSWORD/);
   assert.equal(envView.inputCount, 0, 'env-managed password view must render zero inputs');
 });
+
+/** Registers an MCP client and fetches a fresh approval request_id without submitting it yet. */
+async function startMcpApproval(mcpBase) {
+  const regRes = await fetch(`${mcpBase}/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_name: 'Burst Test AI App',
+      redirect_uris: ['https://ai.example.com/callback'],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+    }),
+  });
+  assert.equal(regRes.status, 201);
+  const client = await regRes.json();
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const authUrl = new URL(`${mcpBase}/authorize`);
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', client.client_id);
+  authUrl.searchParams.set('redirect_uri', 'https://ai.example.com/callback');
+  authUrl.searchParams.set('code_challenge', challenge);
+  authUrl.searchParams.set('code_challenge_method', 'S256');
+  const authRes = await fetch(authUrl, { redirect: 'manual' });
+  assert.equal(authRes.status, 200);
+  const html = await authRes.text();
+  const idMatch = html.match(/name="request_id"\s+value="([^"]+)"/);
+  assert.ok(idMatch, 'approval form must include request_id');
+  return { client, requestId: idMatch[1] };
+}
+
+test('PR-10 (Concurrency & shared limiter): simultaneous wrong-password bursts are capped at 10 per visitor and 50 globally on /login, /authorize/approve, and /api/setup/password', { timeout: 60_000 }, async (t) => {
+  const pw = 'concurrent-scrypt-pass-99';
+
+  // 1. Concurrent burst on POST /login (24 wrong + 1 right from same visitor): at most 10 checked, right one gets 429.
+  {
+    const dir = mkTmpDir('pfd-pw-burst-login-');
+    const store = createSettingsStore(dir);
+    store.update((s) => ({
+      ...s,
+      password: null,
+      web: { ...(s.web || {}), publicUrl: 'https://finance.example.com' },
+    }));
+    const rec = await hashPassword(pw, { changedAt: 1700000001 });
+    store.update((s) => ({ ...s, password: rec }));
+
+    const runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', WEB_PUBLIC_PORT: '0', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      plaidFactory: (c) => createFakePlaid({ env: c.env, enabled: c.enabled }),
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    await runtime.start();
+    const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
+
+    const attempts = Array.from({ length: 24 }, (_, i) =>
+      loginOn(pubBase, `wrong-burst-guess-${i}`, { 'X-Forwarded-For': '203.0.113.10' })
+    );
+    attempts.push(loginOn(pubBase, pw, { 'X-Forwarded-For': '203.0.113.10' }));
+    const results = await Promise.all(attempts);
+    const count401 = results.filter((r) => r.status === 401).length;
+    const count429 = results.filter((r) => r.status === 429).length;
+    const count200 = results.filter((r) => r.status === 200).length;
+    assert.equal(count401, 10, `expected exactly 10 scrypt checks before lockout, got ${count401}`);
+    assert.equal(count200, 0, 'right password sent behind 10+ concurrent wrong tries must be rate-limited');
+    assert.equal(count429, 15, `expected remaining 15 requests to receive 429, got ${count429}`);
+
+    // Global cap across distinct visitors: 40 more failures (50 total) locks out a brand-new IP too.
+    const globalBatch = [];
+    for (let ipIdx = 1; ipIdx <= 5; ipIdx += 1) {
+      for (let k = 0; k < 10; k += 1) {
+        globalBatch.push(loginOn(pubBase, `global-wrong-${ipIdx}-${k}`, { 'X-Forwarded-For': `203.0.113.${20 + ipIdx}` }));
+      }
+    }
+    const globalRes = await Promise.all(globalBatch);
+    assert.equal(globalRes.filter((r) => r.status === 401).length, 40, 'global cap must allow exactly 40 more failures (50 total)');
+    assert.equal(globalRes.filter((r) => r.status === 429).length, 10, 'requests beyond global cap 50 must get 429');
+    const freshIpRes = await loginOn(pubBase, pw, { 'X-Forwarded-For': '203.0.113.99' });
+    assert.equal(freshIpRes.status, 429, 'fresh IP must be locked out once global cap 50 is reached');
+  }
+
+  // 2. Concurrent burst on MCP POST /authorize/approve AND shared rate limiter between web /login and MCP approval.
+  {
+    const dir = mkTmpDir('pfd-pw-burst-mcp-');
+    const rec = await hashPassword(pw, { changedAt: 1700000001 });
+    createSettingsStore(dir).update((s) => ({
+      ...s,
+      password: rec,
+      web: { ...(s.web || {}), publicUrl: 'https://finance.example.com' },
+    }));
+    const runtime = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        WEB_PUBLIC_PORT: '0',
+        MCP_ENABLED: 'true',
+        MCP_HOST: '127.0.0.1',
+        MCP_PORT: '0',
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dir,
+      plaidFactory: (c) => createFakePlaid({ env: c.env, enabled: c.enabled }),
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    await runtime.start();
+    const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
+    const mcpBase = `http://127.0.0.1:${runtime.addresses().mcp.port}`;
+    const { requestId } = await startMcpApproval(mcpBase);
+
+    // Send 4 wrong tries via web /login first (same loopback visitor) to prove the MCP approval page shares the limiter.
+    for (let i = 0; i < 4; i += 1) {
+      const r = await loginOn(pubBase, `pre-mcp-wrong-${i}`);
+      assert.equal(r.status, 401);
+    }
+
+    // Now burst 20 wrong tries + 1 right try on MCP /authorize/approve simultaneously -> only 6 left (4 + 6 = 10)!
+    const postApprove = (pass) =>
+      fetch(`${mcpBase}/authorize/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ request_id: requestId, passphrase: pass, decision: 'approve' }),
+        redirect: 'manual',
+      });
+    const mcpAttempts = Array.from({ length: 20 }, (_, i) => postApprove(`mcp-wrong-${i}`));
+    mcpAttempts.push(postApprove(pw));
+    const mcpResults = await Promise.all(mcpAttempts);
+    assert.equal(mcpResults.filter((r) => r.status === 401).length, 6, 'shared limiter must leave exactly 6 tries for MCP approval');
+    assert.equal(mcpResults.filter((r) => r.status === 302).length, 0, 'right password behind burst must not succeed');
+    assert.equal(mcpResults.filter((r) => r.status === 429).length, 15, 'remaining 15 MCP approval attempts must get 429');
+  }
+
+  // 3. Concurrent burst on remote POST /api/setup/password (wrong currentPassword).
+  {
+    const dir = mkTmpDir('pfd-pw-burst-change-');
+    const rec = await hashPassword(pw, { changedAt: 1700000001 });
+    createSettingsStore(dir).update((s) => ({
+      ...s,
+      password: rec,
+      web: { ...(s.web || {}), publicUrl: 'https://finance.example.com' },
+    }));
+    const runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', WEB_PUBLIC_PORT: '0', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      plaidFactory: (c) => createFakePlaid({ env: c.env, enabled: c.enabled }),
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    await runtime.start();
+    const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
+    const login = await loginOn(pubBase, pw, { 'X-Forwarded-For': '198.51.100.7' });
+    assert.equal(login.status, 200);
+
+    const changeBurst = Array.from({ length: 20 }, (_, i) =>
+      reqJson(pubBase, '/api/setup/password', {
+        method: 'POST',
+        cookie: login.cookie,
+        headers: { 'X-Forwarded-For': '198.51.100.7' },
+        body: { currentPassword: `wrong-cur-${i}`, newPassword: 'replacement-passphrase-2026' },
+      })
+    );
+    const changeRes = await Promise.all(changeBurst);
+    assert.equal(changeRes.filter((r) => r.status === 400).length, 10, 'at most 10 wrong currentPassword checks allowed in burst');
+    assert.equal(changeRes.filter((r) => r.status === 429).length, 10, 'remaining 10 password-change attempts must get 429');
+  }
+});
+
+test('PR-10 (Revocation edge cases): direct changedAt check rejects old MCP tokens without DB reopen; DB switch filters old sessions by changedAt; env APP_PASSWORD ignores stored changedAt', { timeout: 30_000 }, async (t) => {
+  // 1. Direct changedAt time check on MCP access & refresh tokens WITHOUT purging rows from the DB.
+  {
+    const db = openDatabase(':memory:');
+    t.after(() => db.close());
+    let minChangedAt = null;
+    const baseMs = Date.UTC(2026, 11, 10, 15, 0, 0);
+    const { provider } = createOAuthProvider({
+      db,
+      ownerPassphrase: 'direct-check-password-99',
+      getPasswordChangedAt: () => minChangedAt,
+      now: () => baseMs,
+    });
+    const client = provider.clientsStore.registerClient({
+      client_id: 'cli-direct-1',
+      redirect_uris: ['https://ai.example.com/cb'],
+      client_name: 'Direct Check App',
+    });
+    // Insert valid-looking access & refresh tokens stamped at baseMs / 1000.
+    const rawAccess = 'raw-access-token-old-1';
+    const rawRefresh = 'raw-refresh-token-old-1';
+    const ts = Math.floor(baseMs / 1000);
+    const hash = (s) => crypto.createHash('sha256').update(s).digest('hex');
+    db.prepare(
+      `INSERT INTO mcp_oauth_tokens (token_hash, kind, client_id, scopes, expires_at, created_at)
+       VALUES (?, 'access', ?, '', ?, datetime(?, 'unixepoch')),
+              (?, 'refresh', ?, '', ?, datetime(?, 'unixepoch'))`
+    ).run(hash(rawAccess), client.client_id, ts + 3600, ts, hash(rawRefresh), client.client_id, ts + 86400, ts);
+
+    // Before password change, access token verifies cleanly.
+    const verified = await provider.verifyAccessToken(rawAccess);
+    assert.equal(verified.clientId, client.client_id);
+
+    // Advance changedAt past token creation WITHOUT deleting the rows -> both access and refresh MUST be rejected!
+    minChangedAt = ts + 5;
+    await assert.rejects(() => provider.verifyAccessToken(rawAccess), /Invalid or expired access token/);
+    await assert.rejects(() => provider.exchangeRefreshToken(client, rawRefresh), /Invalid or expired refresh token/);
+  }
+
+  // 2. Switching databases filters moved web_sessions by passwordChangedAt (stale row in old DB is NOT copied).
+  {
+    const dir = mkTmpDir('pfd-pw-crossdb-filter-');
+    const nowSec = Math.floor(Date.UTC(2026, 11, 10, 16, 0, 0) / 1000);
+    const pw = 'crossdb-filter-password-99';
+    const rec = await hashPassword(pw, { changedAt: nowSec });
+    const store = createSettingsStore(dir);
+    store.update((s) => ({
+      ...s,
+      mode: 'real',
+      password: rec,
+      plaid: {
+        ...s.plaid,
+        clientId: 'cid-filter',
+        secrets: { sandbox: 'sbx-secret-filter', production: null },
+      },
+      web: { ...(s.web || {}), publicUrl: 'https://finance.example.com' },
+    }));
+
+    const runtime = createRuntime({
+      env: { PORT: '0', HOST: '127.0.0.1', WEB_PUBLIC_PORT: '0', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+      loadDotenv: false,
+      dataDir: dir,
+      now: () => nowSec * 1000,
+      plaidFactory: (c) => createFakePlaid({ env: c.env, enabled: c.enabled }),
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    await runtime.start();
+    const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
+
+    // Sign in for one fresh session (created_at = nowSec), AND plant a stale unexpired session (created_at = nowSec - 60) directly in real DB.
+    const freshLogin = await loginOn(pubBase, pw);
+    assert.equal(freshLogin.status, 200);
+    const staleHash = crypto.createHash('sha256').update('stale-session-token').digest('hex');
+    runtime.current.db
+      .prepare("INSERT INTO web_sessions (token_hash, expires_at, created_at) VALUES (?, ?, datetime(?, 'unixepoch'))")
+      .run(staleHash, nowSec + 86400, nowSec - 60);
+
+    // Switch to sandbox mode -> only the fresh session may be staged into finance-sandbox.db!
+    store.update((s) => ({ ...s, mode: 'sandbox' }));
+    await runtime.reload();
+
+    const rowsInSandbox = runtime.current.db.prepare('SELECT token_hash FROM web_sessions').all().map((r) => r.token_hash);
+    assert.equal(rowsInSandbox.includes(staleHash), false, 'stale session older than changedAt must not be copied on DB switch');
+    assert.equal(rowsInSandbox.length, 1, 'fresh session must still be copied on DB switch');
+    assert.equal((await reqJson(pubBase, '/api/status', { cookie: freshLogin.cookie })).status, 200);
+  }
+
+  // 3. When APP_PASSWORD is set in env, stored settings.json password.changedAt does NOT revoke sessions.
+  {
+    const dir = mkTmpDir('pfd-pw-env-ignores-changedat-');
+    const nowSec = Math.floor(Date.UTC(2026, 11, 10, 17, 0, 0) / 1000);
+    const oldRec = await hashPassword('old-app-password-unused-99', { changedAt: nowSec + 3600 });
+    createSettingsStore(dir).update((s) => ({
+      ...s,
+      password: oldRec,
+      web: { ...(s.web || {}), publicUrl: 'https://finance.example.com' },
+    }));
+    const runtime = createRuntime({
+      env: {
+        PORT: '0',
+        HOST: '127.0.0.1',
+        WEB_PUBLIC_PORT: '0',
+        APP_PASSWORD: 'env-master-password-2026',
+        SYNC_INTERVAL_HOURS: '0',
+        UPDATE_CHECK: 'false',
+      },
+      loadDotenv: false,
+      dataDir: dir,
+      now: () => nowSec * 1000,
+      plaidFactory: (c) => createFakePlaid({ env: c.env, enabled: c.enabled }),
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    });
+    t.after(async () => {
+      await runtime.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    await runtime.start();
+    const pubBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
+
+    // Sign in -> session created_at is nowSec, which is < stored settings.json changedAt (nowSec + 3600),
+    // yet must still be valid because env APP_PASSWORD overrides settings.json (passwordChangedAt === null).
+    const login = await loginOn(pubBase, 'env-master-password-2026');
+    assert.equal(login.status, 200);
+    assert.equal((await reqJson(pubBase, '/api/status', { cookie: login.cookie })).status, 200);
+  }
+});
+
+test('PR-10 (Reload safety): unrelated reload keeps in-progress MCP OAuth codes; failed password reload rolls back settings.json and preserves old password and codes', { timeout: 30_000 }, async (t) => {
+  const dir = mkTmpDir('pfd-pw-reload-safety-');
+  const pw1 = 'initial-reload-pass-11';
+  const pw2 = 'failed-reload-pass-22';
+  const nowSec = Math.floor(Date.UTC(2026, 11, 10, 18, 0, 0) / 1000);
+  const store = createSettingsStore(dir);
+  const rec1 = await hashPassword(pw1, { changedAt: nowSec });
+  store.update((s) => ({ ...s, password: rec1 }));
+
+  // Occupy a TCP port so we can make a later reload fail in Step 6 (opening public port).
+  const blocker = net.createServer();
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+  const blockedPort = blocker.address().port;
+
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      WEB_PUBLIC_PORT: String(blockedPort),
+      MCP_ENABLED: 'true',
+      MCP_HOST: '127.0.0.1',
+      MCP_PORT: '0',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    now: () => nowSec * 1000,
+    plaidFactory: (c) => createFakePlaid({ env: c.env, enabled: c.enabled }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    await runtime.stop();
+    await new Promise((resolve) => blocker.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await runtime.start();
+  const localBase = `http://127.0.0.1:${runtime.addresses().main.port}`;
+  const mcpBase = `http://127.0.0.1:${runtime.addresses().mcp.port}`;
+
+  // Plant an in-progress MCP OAuth authorization code.
+  const codeHash = crypto.createHash('sha256').update('in-flight-code-1').digest('hex');
+  runtime.current.db
+    .prepare(
+      `INSERT INTO mcp_oauth_codes (code_hash, client_id, code_challenge, redirect_uri, scopes, expires_at)
+       VALUES (?, 'cli-1', 'ch', 'https://ai.example.com/cb', '', ?)`
+    )
+    .run(codeHash, nowSec + 300);
+
+  // 1. Unrelated settings reload (e.g. changing linkMode) must NOT clear in-progress MCP OAuth codes!
+  store.update((s) => ({ ...s, plaid: { ...s.plaid, linkMode: 'hosted' } }));
+  await runtime.reload();
+  const afterUnrelated = runtime.current.db.prepare('SELECT COUNT(*) FROM mcp_oauth_codes').pluck().get();
+  assert.equal(afterUnrelated, 1, 'unrelated settings reload must keep in-progress MCP OAuth codes');
+
+  // 2. Now point web.publicUrl at an HTTPS URL whose WEB_PUBLIC_PORT is occupied by `blocker` so the password-change reload fails!
+  store.update((s) => ({ ...s, web: { ...(s.web || {}), publicUrl: 'https://blocked.example.com' } }));
+  const failedChange = await reqJson(localBase, '/api/setup/password', {
+    method: 'POST',
+    body: { newPassword: pw2 },
+  });
+  assert.equal(failedChange.status, 500, 'password change whose reload fails must return 500');
+  assert.match(failedChange.json.error, /restored/i);
+
+  // Verify settings.json rolled back to rec1, in-progress OAuth code is STILL untouched, and old password still works on MCP approval!
+  const storedAfter = store.read();
+  assert.equal(storedAfter.password.hash, rec1.hash, 'settings.json password hash must be rolled back on failed reload');
+  assert.equal(storedAfter.password.changedAt, rec1.changedAt);
+  const codesAfterFail = runtime.current.db.prepare('SELECT COUNT(*) FROM mcp_oauth_codes').pluck().get();
+  assert.equal(codesAfterFail, 1, 'failed password reload must NOT delete in-progress MCP OAuth codes');
+
+  const { tokens } = await completeMcpOAuth(mcpBase, pw1);
+  assert.ok(tokens.access_token, 'original password must still work after failed password reload rollback');
+});
+

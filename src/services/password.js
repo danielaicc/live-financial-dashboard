@@ -26,6 +26,7 @@ export function createPasswordService({
   isRecentSignIn,
   tooManyFailures,
   recordFailure,
+  reserveAttempt,
   issueFreshSession,
   now = () => Date.now(),
 }) {
@@ -91,9 +92,11 @@ export function createPasswordService({
 
     // D8: changing an existing password from another device requires the current
     // password and counts wrong tries against the shared sign-in rate limiter.
+    // Reserve the slot BEFORE awaiting scrypt so concurrent guesses cannot bypass the limit.
     if (!isCreate && remote) {
       const who = visitorOf(req);
-      if (tooManyFailures(who)) {
+      const attempt = typeof reserveAttempt === 'function' ? reserveAttempt(who) : null;
+      if (attempt ? !attempt.allowed : tooManyFailures(who)) {
         return {
           statusCode: 429,
           body: {
@@ -106,7 +109,7 @@ export function createPasswordService({
       const currentRaw = typeof body?.currentPassword === 'string' ? body.currentPassword.trim() : '';
       const validCurrent = currentRaw ? await verifyCurrentPassword(currentRaw) : false;
       if (!validCurrent) {
-        recordFailure(who);
+        if (!attempt) recordFailure(who);
         return {
           statusCode: 400,
           body: {
@@ -116,6 +119,7 @@ export function createPasswordService({
           },
         };
       }
+      attempt?.release();
     }
 
     // Validate new password length (min 12 chars).

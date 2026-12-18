@@ -148,18 +148,44 @@ export function createOAuthProvider({
     };
   };
 
-  const tooManyFailures = (ip) => {
-    if (rateLimiter) return rateLimiter.tooMany(ip);
-    const recent = (failures.get(ip) ?? []).filter((t) => t > now() - FAILURE_WINDOW_MS);
-    failures.set(ip, recent);
-    return recent.length >= MAX_FAILURES_PER_WINDOW;
-  };
+  let localAllFailures = [];
+  let localNextId = 1;
+  const MAX_FAILURES_TOTAL = 50;
 
-  const recordFailure = (ip) => {
-    if (rateLimiter) return rateLimiter.recordFailure(ip);
-    const list = failures.get(ip) ?? [];
-    list.push(now());
-    failures.set(ip, list);
+  const reserveAttempt = (ip) => {
+    if (rateLimiter) {
+      if (typeof rateLimiter.reserveAttempt === 'function') return rateLimiter.reserveAttempt(ip);
+      if (rateLimiter.tooMany(ip)) return { allowed: false, release() {} };
+      rateLimiter.recordFailure(ip);
+      return { allowed: true, release() {} };
+    }
+    const cutoff = now() - FAILURE_WINDOW_MS;
+    localAllFailures = localAllFailures.filter((e) => e.ts > cutoff);
+    const mine = (failures.get(ip) ?? []).filter((e) => e.ts > cutoff);
+    if (mine.length) failures.set(ip, mine);
+    else failures.delete(ip);
+    if (mine.length >= MAX_FAILURES_PER_WINDOW || localAllFailures.length >= MAX_FAILURES_TOTAL) {
+      return { allowed: false, release() {} };
+    }
+    const entry = { id: localNextId++, ts: now() };
+    mine.push(entry);
+    failures.set(ip, mine);
+    localAllFailures.push(entry);
+    let released = false;
+    return {
+      allowed: true,
+      release() {
+        if (released) return;
+        released = true;
+        const cur = failures.get(ip);
+        if (cur) {
+          const filtered = cur.filter((e) => e.id !== entry.id);
+          if (filtered.length) failures.set(ip, filtered);
+          else failures.delete(ip);
+        }
+        localAllFailures = localAllFailures.filter((e) => e.id !== entry.id);
+      },
+    };
   };
 
   const clientsStore = {
@@ -283,16 +309,19 @@ export function createOAuthProvider({
         return res.redirect(302, back.href);
       }
       const ip = req.ip ?? 'unknown';
-      if (tooManyFailures(ip)) {
+      const attempt = reserveAttempt(ip);
+      if (!attempt.allowed) {
         return res.status(429).type('html').send(messagePage('Too many wrong passwords. Wait 15 minutes and try again.'));
       }
       const ok = await checkPassword(String(passphrase ?? '').trim());
       if (!ok) {
-        recordFailure(ip);
         return res.status(401).type('html').send(approvalPage({ id, client, params: p.params, approvePath, error: 'Wrong password.' }));
       }
+      attempt.release();
 
-      pending.delete(id);
+      if (!pending.delete(id)) {
+        return res.status(400).type('html').send(messagePage('This sign-in link has expired. Go back to your AI app and connect again.'));
+      }
       const code = randomToken();
       db.prepare(
         `INSERT INTO mcp_oauth_codes (code_hash, client_id, code_challenge, redirect_uri, scopes, resource, expires_at)
