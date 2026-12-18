@@ -495,7 +495,7 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
 
   // Sign in via keyboard on login.html and wait for initial app boot to finish before opening Settings.
   await cdp.send('Page.navigate', { url: `${publicBase}/login.html` });
-  await cdp.waitFor(`Boolean(document.querySelector('input[type="password"]'))`);
+  await cdp.waitFor(`Boolean(document.querySelector('input[type="password"]')) && typeof document.getElementById('login-form')?.onsubmit === 'function'`);
   await clearAndType(cdp, 'input[type="password"]', password);
   await cdp.pressKey('Enter', 'Enter', 13);
   await cdp.waitFor(`location.pathname === '/' && Boolean(document.querySelector('.view[data-view="overview"]:not([hidden])'))`);
