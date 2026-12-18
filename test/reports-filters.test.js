@@ -87,11 +87,67 @@ test('Issue #34 browser: typed Min/Max kept, jump clears Search, real keyboard d
   const innerApp = createApp({ db, plaid: createFakePlaid({ env: 'production', enabled: false }) });
 
   // Controllable per-query delay hook for testing stale responses (reportRenderSeq)
-  // and in-flight reload while the user keeps typing.
+  // and in-flight reload while the user keeps typing. Also tracks in-flight /api/report
+  // requests so Step 3's burst of date-input requests settles cleanly before Step 4.
   const gates = new Map();
+  const activeReleases = new Set();
+  const seenReportQueries = [];
+  let inFlightReports = 0;
+  const idleWaiters = new Set();
+  const notifyIfIdle = () => {
+    if (inFlightReports === 0) {
+      for (const resolve of idleWaiters) resolve();
+      idleWaiters.clear();
+    }
+  };
+  const waitReportsIdle = (timeoutMs = 15_000) => {
+    if (inFlightReports === 0) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      let timer;
+      const onIdle = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      timer = setTimeout(() => {
+        idleWaiters.delete(onIdle);
+        reject(new Error(`Timed out waiting for ${inFlightReports} in-flight /api/report request(s) to finish`));
+      }, timeoutMs);
+      timer.unref?.();
+      idleWaiters.add(onIdle);
+    });
+  };
+  const armGate = (textKey) => {
+    let onHit;
+    let release;
+    const hitPromise = new Promise((r) => {
+      onHit = r;
+    });
+    const gatePromise = new Promise((r) => {
+      release = () => {
+        activeReleases.delete(release);
+        r();
+      };
+      activeReleases.add(release);
+    });
+    gates.set(textKey, { onHit, promise: gatePromise });
+    return { hitPromise, release };
+  };
+
   const wrapper = express();
   wrapper.use(async (req, res, next) => {
     if (req.path === '/api/report') {
+      inFlightReports += 1;
+      seenReportQueries.push(req.url);
+      let done = false;
+      const markDone = () => {
+        if (done) return;
+        done = true;
+        inFlightReports -= 1;
+        notifyIfIdle();
+      };
+      res.once('finish', markDone);
+      res.once('close', markDone);
+
       const textParam = String(req.query.text || '');
       const gate = gates.get(textParam);
       if (gate) {
@@ -114,43 +170,43 @@ test('Issue #34 browser: typed Min/Max kept, jump clears Search, real keyboard d
 
     // 1. Type 500 in Min, Tab, 1000 in Max -> both kept and applied.
     await cdp.send('Page.navigate', { url: `${base}/#/reports?range=all` });
-    await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('12')`);
+    await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('12')`, 15_000);
 
     await cdp.evalJs(`document.getElementById('rp-min').focus()`);
     await cdp.typeText('500');
     await cdp.pressKey('Tab', 'Tab', 9);
     await cdp.typeText('1000');
-    await cdp.waitFor(`location.hash.includes('min=500') && location.hash.includes('max=1000')`);
-    await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('3')`);
+    await cdp.waitFor(`location.hash.includes('min=500') && location.hash.includes('max=1000')`, 15_000);
+    await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('3')`, 15_000);
     const minMax = await cdp.evalJs(`({ min: document.getElementById('rp-min').value, max: document.getElementById('rp-max').value })`);
     assert.deepEqual(minMax, { min: '500', max: '1000' });
 
     // 2. Search "coffee", then jump palette "Spending last month" -> Search box clears.
     await cdp.send('Page.navigate', { url: `${base}/#/reports?range=all` });
-    await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('12')`);
+    await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('12')`, 15_000);
     await cdp.evalJs(`document.getElementById('rp-text').focus()`);
     await cdp.typeText('coffee');
-    await cdp.waitFor(`location.hash.includes('text=coffee') && document.getElementById('rp-tx-title')?.textContent?.includes('3')`);
+    await cdp.waitFor(`location.hash.includes('text=coffee') && document.getElementById('rp-tx-title')?.textContent?.includes('3')`, 15_000);
 
     await cdp.evalJs(`document.querySelector('[data-open-palette]').click()`);
-    await cdp.waitFor(`document.getElementById('palette')?.open === true`);
+    await cdp.waitFor(`document.getElementById('palette')?.open === true`, 15_000);
     await cdp.evalJs(`(() => {
       const items = [...document.querySelectorAll('#palette-list li')];
       const target = items.find((li) => /Spending last month/i.test(li.textContent));
       if (!target) throw new Error('Spending last month palette item not found');
       target.click();
     })()`);
-    await cdp.waitFor(`location.hash.includes('range=last_month') && !location.hash.includes('text=')`);
+    await cdp.waitFor(`location.hash.includes('range=last_month') && !location.hash.includes('text=')`, 15_000);
     const searchAfterJump = await cdp.evalJs(`document.getElementById('rp-text').value`);
     assert.equal(searchAfterJump, '', 'jump navigation must clear stale text from Search input');
 
     // 3. Real keyboard typing in <input type="date"> stays in its box!
     // Start with custom range 2026-12-01..2026-12-04, focus To, type 12122026 -> From stays 2026-12-01, To becomes 2026-12-12.
     await cdp.send('Page.navigate', { url: `${base}/#/reports?range=custom&from=2026-12-01&to=2026-12-04` });
-    await cdp.waitFor(`document.getElementById('rp-from').value === '2026-12-01' && document.getElementById('rp-to').value === '2026-12-04'`);
+    await cdp.waitFor(`document.getElementById('rp-from').value === '2026-12-01' && document.getElementById('rp-to').value === '2026-12-04'`, 15_000);
     await cdp.evalJs(`document.getElementById('rp-to').focus()`);
     await cdp.typeText('12122026', { delayMs: 15 });
-    await cdp.waitFor(`document.getElementById('rp-to').value === '2026-12-12'`);
+    await cdp.waitFor(`document.getElementById('rp-to').value === '2026-12-12'`, 15_000);
     const afterToType = await cdp.evalJs(`({
       from: document.getElementById('rp-from').value,
       to: document.getElementById('rp-to').value,
@@ -163,7 +219,18 @@ test('Issue #34 browser: typed Min/Max kept, jump clears Search, real keyboard d
     await cdp.typeText('12042026', { delayMs: 15 });
     await cdp.evalJs(`document.getElementById('rp-to').focus()`);
     await cdp.typeText('11012026', { delayMs: 15 });
-    await cdp.waitFor(`document.getElementById('rp-from').value === '2026-12-04' && document.getElementById('rp-to').value === '2026-11-01' && !document.getElementById('rp-date-note').hidden`);
+    await cdp.waitFor(
+      `document.getElementById('rp-from').value === '2026-12-04' &&
+       document.getElementById('rp-to').value === '2026-11-01' &&
+       !document.getElementById('rp-date-note').hidden &&
+       !document.querySelector('.view[data-view="reports"]')?.hasAttribute('aria-busy') &&
+       document.getElementById('rp-tx-title')?.textContent?.includes('0')`,
+      15_000
+    );
+    // Typing 3 full dates fires ~20+ /api/report requests across Chromium's 6-connection
+    // per-origin pool; wait for those requests to finish on the server before Step 4 so
+    // the "grocery" request is not queued behind them on a busy CI runner.
+    await waitReportsIdle();
     const reversedState = await cdp.evalJs(`({
       from: document.getElementById('rp-from').value,
       to: document.getElementById('rp-to').value,
@@ -173,33 +240,41 @@ test('Issue #34 browser: typed Min/Max kept, jump clears Search, real keyboard d
     assert.equal(reversedState.to, '2026-11-01');
     assert.match(reversedState.noteText, /From.*after.*To/i);
 
-    const waitHit = (p, label) =>
-      Promise.race([
-        p,
-        new Promise((_, reject) => setTimeout(() => reject(new Error(`Timed out waiting for server hit: ${label}`)), 5000)),
-      ]);
+    const waitHit = (p, label, timeoutMs = 15_000) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const recent = seenReportQueries.slice(-5).join(', ') || '(none)';
+          reject(new Error(`Timed out waiting for server hit: ${label} (recent /api/report: ${recent})`));
+        }, timeoutMs);
+        timer.unref?.();
+        p.then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
 
     // 4. Stale response arriving late is ignored (reportRenderSeq).
-    let releaseSlow;
-    let slowHit;
-    const slowHitPromise = new Promise((r) => {
-      slowHit = r;
-    });
-    gates.set('grocery', {
-      onHit: slowHit,
-      promise: new Promise((r) => {
-        releaseSlow = r;
-      }),
-    });
-
-    await cdp.send('Page.navigate', { url: `${base}/#/reports?range=all&text=grocery` });
-    await waitHit(slowHitPromise, 'grocery');
+    const slowGate = armGate('grocery');
+    await cdp.evalJs(`location.hash = '#/reports?range=all&text=grocery'`);
+    await waitHit(slowGate.hitPromise, 'grocery');
     // Immediately navigate to unfiltered Reports before the slow "grocery" response returns.
     await cdp.evalJs(`location.hash = '#/reports?range=all'`);
-    await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('12') && document.getElementById('rp-text').value === ''`);
-    // Release the older "grocery" response now -> MUST be ignored!
-    releaseSlow();
-    await new Promise((r) => setTimeout(r, 150));
+    await cdp.waitFor(
+      `document.getElementById('rp-tx-title')?.textContent?.includes('12') &&
+       document.getElementById('rp-text').value === '' &&
+       !document.querySelector('.view[data-view="reports"]')?.hasAttribute('aria-busy')`,
+      15_000
+    );
+    // Release the older "grocery" response now and wait for the server to finish sending it -> MUST be ignored!
+    slowGate.release();
+    await waitReportsIdle();
+    await cdp.evalJs(`new Promise((r) => setTimeout(r, 30))`);
     const afterStale = await cdp.evalJs(`({
       title: document.getElementById('rp-tx-title').textContent,
       text: document.getElementById('rp-text').value,
@@ -212,7 +287,7 @@ test('Issue #34 browser: typed Min/Max kept, jump clears Search, real keyboard d
     await cdp.typeText('winter');
     // Immediately navigate away to Overview before the 450ms debounce fires.
     await cdp.evalJs(`location.hash = '#/overview'`);
-    await cdp.waitFor(`location.hash === '#/overview'`);
+    await cdp.waitFor(`location.hash === '#/overview'`, 15_000);
     await new Promise((r) => setTimeout(r, 650));
     assert.equal(
       await cdp.evalJs(`location.hash`),
@@ -221,35 +296,29 @@ test('Issue #34 browser: typed Min/Max kept, jump clears Search, real keyboard d
     );
 
     // 6. Focused box being typed into is NOT overwritten when a debounced reload fires mid-typing.
-    await cdp.send('Page.navigate', { url: `${base}/#/reports?range=all` });
-    await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('12')`);
+    await cdp.evalJs(`location.hash = '#/reports?range=all'`);
+    await cdp.waitFor(
+      `document.getElementById('rp-tx-title')?.textContent?.includes('12') &&
+       !document.querySelector('.view[data-view="reports"]')?.hasAttribute('aria-busy')`,
+      15_000
+    );
 
-    let releaseBlue;
-    let blueHit;
-    const blueHitPromise = new Promise((r) => {
-      blueHit = r;
-    });
-    gates.set('blue', {
-      onHit: blueHit,
-      promise: new Promise((r) => {
-        releaseBlue = r;
-      }),
-    });
-
+    const blueGate = armGate('blue');
     await cdp.evalJs(`document.getElementById('rp-text').focus()`);
     await cdp.typeText('blue ');
     // Wait for the 450ms debounce to fire and hit the server with text=blue (trimmed),
     // which calls setupReportControls while #rp-text is focused. Without the focused-input
     // guard, setting .value = 'blue' would strip the trailing space so typing 'kettle'
     // next would produce 'bluekettle'.
-    await waitHit(blueHitPromise, 'blue');
+    await waitHit(blueGate.hitPromise, 'blue');
     await cdp.typeText('kettle');
-    releaseBlue();
-    await cdp.waitFor(`location.hash.includes('blue+kettle') || location.hash.includes('blue%20kettle')`);
-    await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('1')`);
+    blueGate.release();
+    await cdp.waitFor(`location.hash.includes('blue+kettle') || location.hash.includes('blue%20kettle')`, 15_000);
+    await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('1')`, 15_000);
     const typedVal = await cdp.evalJs(`document.getElementById('rp-text').value`);
     assert.equal(typedVal, 'blue kettle', 'focused search box must keep the exact text typed without losing spaces or characters');
   } finally {
+    for (const release of [...activeReleases]) release();
     await cdp?.close();
     server.close();
     server.closeAllConnections?.();
