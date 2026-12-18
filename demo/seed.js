@@ -2,6 +2,7 @@
 // merchant, person and number here is invented.
 import { addManualEntry, addRepayment } from '../src/services/manualEntries.js';
 import { saveGroup, setNickname } from '../src/services/accountSettings.js';
+import { addCreditFactors, addCreditScore } from '../src/services/creditProfile.js';
 
 /** Fills an empty, migrated database with about 14 months of invented activity ending today. */
 export function seedDemo(db, { today: TODAY = new Date(), environment = 'production' } = {}) {
@@ -68,4 +69,61 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
   const loan = addManualEntry(db, { type: 'loan', date: iso(new Date(TODAY - 150 * 864e5)), amount: '2400', counterparty: 'Jordan', description: 'Car repair', category: 'TRANSPORTATION' });
   addRepayment(db, loan.id, { amount: '900', date: iso(new Date(TODAY - 40 * 864e5)) });
   addManualEntry(db, { type: 'gift', date: iso(new Date(TODAY - 60 * 864e5)), amount: '500', counterparty: 'Aunt Riley', description: 'Birthday gift', category: 'TRANSFER_IN' });
+
+  // Invented credit score history (9 months) and 2 report-factor snapshots.
+  const expSeries = [712, 718, 716, 725, 731, 736, 740, 744, 748];
+  const tuSeries = [704, 709, 714, 719, 722, 727, 730, 733, 736];
+  const eqSeries = [710, 715, 724, 732, 739];
+  const monthDate = (monthsAgo, day) => {
+    const dt = new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth() - monthsAgo, day));
+    return iso(dt > TODAY ? TODAY : dt);
+  };
+  expSeries.forEach((score, i) => {
+    addCreditScore(db, {
+      as_of_date: monthDate(expSeries.length - 1 - i, 14),
+      score,
+      bureau: 'experian',
+      model: 'fico_8',
+      source: 'Experian',
+      notes: i === expSeries.length - 1 ? 'After paying down travel card balance' : null,
+    });
+  });
+  tuSeries.forEach((score, i) => {
+    addCreditScore(db, {
+      as_of_date: monthDate(tuSeries.length - 1 - i, 18),
+      score,
+      bureau: 'transunion',
+      model: 'vantagescore_3',
+      source: 'CreditWise',
+    });
+  });
+  eqSeries.forEach((score, i) => {
+    addCreditScore(db, {
+      as_of_date: monthDate((eqSeries.length - 1 - i) * 2, 10),
+      score,
+      bureau: 'equifax',
+      model: 'vantagescore_3',
+      source: 'Annual report check',
+    });
+  });
+  addCreditFactors(db, {
+    as_of_date: monthDate(3, 12),
+    bureau: 'experian',
+    on_time_payment_pct: 99.4,
+    oldest_account_months: 98,
+    average_account_months: 51,
+    hard_inquiries_2y: 2,
+    derogatory_marks: 0,
+    notes: 'Quarterly report check',
+  });
+  addCreditFactors(db, {
+    as_of_date: monthDate(0, Math.min(12, TODAY.getUTCDate())),
+    bureau: 'transunion',
+    on_time_payment_pct: 100,
+    oldest_account_months: 101,
+    average_account_months: 54,
+    hard_inquiries_2y: 1,
+    derogatory_marks: 0,
+    notes: 'All accounts reported current',
+  });
 }

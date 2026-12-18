@@ -129,6 +129,7 @@ test('lists tools, all read-only, and the dashboard links its visual UI', async 
     'balance_history',
     'card_details',
     'cash_flow',
+    'credit_profile',
     'data_status',
     'interest_report',
     'list_accounts',

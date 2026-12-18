@@ -1229,9 +1229,30 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
             body: { localFilename: 'canary-missing.db', confirm: true },
             failBody: { localFilename: 'canary-missing.db', confirm: false },
           },
+          'GET /api/credit-profile': {},
+          'POST /api/credit-profile/scores': {
+            body: { as_of_date: '2026-12-03', score: 742, bureau: 'experian', model: 'fico_8' },
+            failBody: { as_of_date: '2026-12-03', score: 900, bureau: 'experian' },
+          },
+          'POST /api/credit-profile/scores/:id/update': {
+            params: { id: 999999 },
+            body: { score: 745 },
+            failBody: { score: 200 },
+          },
+          'POST /api/credit-profile/scores/:id/delete': { params: { id: 999999 }, body: {} },
+          'POST /api/credit-profile/factors': {
+            body: { as_of_date: '2026-12-03', bureau: 'transunion', on_time_payment_pct: 99.5 },
+            failBody: { as_of_date: '2026-12-03', bureau: 'transunion', on_time_payment_pct: 150 },
+          },
+          'POST /api/credit-profile/factors/:id/update': {
+            params: { id: 999999 },
+            body: { hard_inquiries_2y: 1 },
+            failBody: { hard_inquiries_2y: -1 },
+          },
+          'POST /api/credit-profile/factors/:id/delete': { params: { id: 999999 }, body: {} },
         },
       });
-      assert.equal(routeCount, 58, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 65, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

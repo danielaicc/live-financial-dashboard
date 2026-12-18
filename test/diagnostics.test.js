@@ -870,6 +870,18 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       const seededBackupFilename = path.basename(
         backupDatabase(db, runtime.current.config.databasePath, 'canary', { manual: true })
       );
+      const seededScoreId = Number(
+        db.prepare(`INSERT INTO credit_scores (as_of_date, score, bureau, model, source) VALUES ('2026-12-01', 735, 'experian', 'fico_8', 'Seed')`).run().lastInsertRowid
+      );
+      const scoreToDeleteId = Number(
+        db.prepare(`INSERT INTO credit_scores (as_of_date, score, bureau, model, source) VALUES ('2026-11-01', 720, 'equifax', 'vantagescore_3', 'Delete')`).run().lastInsertRowid
+      );
+      const seededFactorsId = Number(
+        db.prepare(`INSERT INTO credit_factors (as_of_date, bureau, on_time_payment_pct, hard_inquiries_2y, derogatory_marks) VALUES ('2026-12-01', 'experian', 99, 1, 0)`).run().lastInsertRowid
+      );
+      const factorsToDeleteId = Number(
+        db.prepare(`INSERT INTO credit_factors (as_of_date, bureau, on_time_payment_pct, hard_inquiries_2y, derogatory_marks) VALUES ('2026-11-01', 'equifax', 98, 2, 0)`).run().lastInsertRowid
+      );
 
       const loginRes = await fetch(`${base}/login`, {
         method: 'POST',
@@ -1124,9 +1136,47 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: { localFilename: seededBackupFilename, confirm: true },
             failBody: { localFilename: seededBackupFilename, confirm: false },
           },
+          // Issue #74 Credit profile routes (7)
+          'GET /api/credit-profile': { expectedStatus: 200 },
+          'POST /api/credit-profile/scores': {
+            expectedStatus: 201,
+            body: { as_of_date: '2026-12-03', score: 742, bureau: 'experian', model: 'fico_8', source: 'Canary' },
+            failBody: { as_of_date: '2026-12-03', score: 900, bureau: 'experian', model: 'fico_8' },
+          },
+          'POST /api/credit-profile/scores/:id/update': {
+            expectedStatus: 200,
+            params: { id: seededScoreId },
+            body: { score: 745 },
+            failParams: { id: 999999 },
+            failBody: { score: 200 },
+          },
+          'POST /api/credit-profile/scores/:id/delete': {
+            expectedStatus: 200,
+            params: { id: scoreToDeleteId },
+            body: {},
+            failParams: { id: 999999 },
+          },
+          'POST /api/credit-profile/factors': {
+            expectedStatus: 201,
+            body: { as_of_date: '2026-12-03', bureau: 'transunion', on_time_payment_pct: 99.5, hard_inquiries_2y: 1, derogatory_marks: 0 },
+            failBody: { as_of_date: '2026-12-03', bureau: 'transunion', on_time_payment_pct: 150 },
+          },
+          'POST /api/credit-profile/factors/:id/update': {
+            expectedStatus: 200,
+            params: { id: seededFactorsId },
+            body: { hard_inquiries_2y: 2 },
+            failParams: { id: 999999 },
+            failBody: { hard_inquiries_2y: -1 },
+          },
+          'POST /api/credit-profile/factors/:id/delete': {
+            expectedStatus: 200,
+            params: { id: factorsToDeleteId },
+            body: {},
+            failParams: { id: 999999 },
+          },
         },
       });
-      assert.equal(routeCount, 58, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 65, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

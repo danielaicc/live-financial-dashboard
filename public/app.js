@@ -501,7 +501,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 
 const VIEW_TITLES = {
   overview: 'Overview', reports: 'Reports', interest: 'Interest & fees', cards: 'Cards & groups',
-  loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
+  credit: 'Credit profile', loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
 function parseHash() {
@@ -531,6 +531,7 @@ const VIEWS = {
   reports: renderReports,
   interest: renderInterest,
   cards: renderCards,
+  credit: renderCredit,
   loans: renderLoans,
   import: renderImport,
   settings: renderSettings,
@@ -555,7 +556,7 @@ async function route() {
       if (a.dataset.view === navActive) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
-    document.querySelector('[data-more]').classList.toggle('active', ['loans', 'import', 'settings', 'diagnostics'].includes(name));
+    document.querySelector('[data-more]').classList.toggle('active', ['credit', 'loans', 'import', 'settings', 'diagnostics'].includes(name));
     $('topbar-title').textContent = VIEW_TITLES[name];
     document.title = `${VIEW_TITLES[name]} · Finances`;
     $('env-note').hidden = name !== 'settings';
@@ -612,7 +613,7 @@ new MutationObserver((mutations) => {
 const WIDGETS = {
   balance: 'Balances', insights: 'Heads-up', month: 'This month', trend: 'Last 12 months',
   categories: 'Spending by category', merchants: 'Top merchants', cards: 'Cards',
-  upcoming: 'Upcoming payments', loans: 'Loans & gifts', recent: 'Recent transactions',
+  credit: 'Credit', upcoming: 'Upcoming payments', loans: 'Loans & gifts', recent: 'Recent transactions',
 };
 const DEFAULT_LAYOUT = [
   { id: 'balance', size: 'two-thirds' },
@@ -622,6 +623,7 @@ const DEFAULT_LAYOUT = [
   { id: 'categories', size: 'half' },
   { id: 'merchants', size: 'half' },
   { id: 'cards', size: 'full' },
+  { id: 'credit', size: 'half' },
   { id: 'upcoming', size: 'half', hidden: true },
   { id: 'loans', size: 'half', hidden: true },
   { id: 'recent', size: 'full' },
@@ -1044,6 +1046,32 @@ async function renderOverview(params) {
       h('strong', { class: 'num', text: `${money(p.minimum_payment_cents)} min` }));
   }) : [h('li', { class: 'muted', text: 'No card payments due. Nice.' })]));
 
+  // Credit summary card (compact on Overview in Simple and Advanced modes)
+  if (!layout.find((w) => w.id === 'credit')?.hidden) {
+    api('/api/credit-profile').then((cp) => {
+      const box = $('ov-credit');
+      if (!box) return;
+      const latest = cp.latest_score;
+      const util = cp.live?.overall_utilization;
+      const utilText = util == null ? '—' : `${Math.round(util * 100)}%`;
+      const primary = latest
+        ? h('div', { class: 'ov-credit-primary' },
+            h('strong', { class: 'ov-credit-score', text: String(latest.score) }),
+            h('span', { class: `band-pill band-${latest.band_key}`, text: latest.band }))
+        : h('div', { class: 'ov-credit-primary' },
+            h('span', { class: 'muted', text: 'No score logged yet' }));
+      const metaParts = [];
+      if (latest) {
+        metaParts.push(h('span', {}, latest.bureau_label, ' · ', latest.model_label, ' · ', shortDate(latest.as_of_date)));
+      }
+      metaParts.push(h('span', {}, 'Utilization ', h('strong', { text: utilText }), cp.live?.utilization_band ? ` (${cp.live.utilization_band})` : ''));
+      box.replaceChildren(primary, h('div', { class: 'ov-credit-meta' }, metaParts));
+    }).catch(() => {
+      const box = $('ov-credit');
+      if (box) box.replaceChildren(h('span', { class: 'muted', text: 'Credit details unavailable.' }));
+    });
+  }
+
   // Loans & gifts (only fetched when the panel is showing)
   if (!layout.find((w) => w.id === 'loans')?.hidden) {
     api('/api/manual-entries').then(({ summary }) => {
@@ -1410,6 +1438,414 @@ async function renderCards() {
     }
   };
 }
+
+// ---------------------------------------------------------------------------
+// Credit score & credit report profile (Issue #74)
+
+const CREDIT_CHECKLIST_KEY = 'credit-report-checklist';
+const BUREAU_CLASS = { experian: 'cr-exp', transunion: 'cr-tu', equifax: 'cr-eq', other: 'cr-oth' };
+const SCORE_BANDS_CHART = [
+  { from: 300, to: 580, label: 'Poor', className: 'b-poor' },
+  { from: 580, to: 670, label: 'Fair', className: 'b-fair' },
+  { from: 670, to: 740, label: 'Good', className: 'b-good' },
+  { from: 740, to: 800, label: 'Very good', className: 'b-vgood' },
+  { from: 800, to: 850, label: 'Exceptional', className: 'b-vgood' },
+];
+
+let lastCreditProfile = null;
+
+function formatAgeMonths(months) {
+  if (months == null) return '—';
+  const yrs = Math.floor(months / 12);
+  const rem = months % 12;
+  if (!yrs) return `${rem} mo`;
+  if (!rem) return `${yrs} yr`;
+  return `${yrs}y ${rem}m`;
+}
+
+function drawCreditTrend() {
+  const cp = lastCreditProfile;
+  const chartEl = $('cr-trend');
+  const legendEl = $('cr-legend');
+  if (!cp || !chartEl || !legendEl) return;
+
+  const bureauFilter = $('cr-filter-bureau').value;
+  const modelFilter = $('cr-filter-model').value;
+  const filtered = (cp.trend ?? []).filter((s) =>
+    (!bureauFilter || s.bureau === bureauFilter) && (!modelFilter || s.model === modelFilter));
+
+  const groups = new Map();
+  for (const s of filtered) {
+    const key = `${s.bureau}|${s.model}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        bureau: s.bureau,
+        name: `${s.bureau_label} · ${s.model_label}`,
+        className: BUREAU_CLASS[s.bureau] || 'cr-oth',
+        points: [],
+      });
+    }
+    const x = Date.parse(`${s.as_of_date}T12:00:00Z`);
+    const tipParts = [
+      `<strong>${escHtml(s.bureau_label)} · ${escHtml(s.model_label)}</strong>`,
+      `<div><span>${escHtml(shortDate(s.as_of_date))}</span><span>${s.score} (${escHtml(s.band)})</span></div>`,
+    ];
+    if (s.source) tipParts.push(`<div><span>Source</span><span>${escHtml(s.source)}</span></div>`);
+    groups.get(key).points.push({
+      x,
+      value: s.score,
+      label: shortDate(s.as_of_date),
+      shortLabel: new Date(x).toLocaleDateString('en-US', { month: 'short', year: '2-digit' }),
+      tip: tipParts.join(''),
+    });
+  }
+
+  const series = [...groups.values()];
+  Charts.lines(chartEl, {
+    series,
+    height: window.innerWidth <= 720 ? 220 : 260,
+    yMin: 300,
+    yMax: 850,
+    yTicks: [300, 580, 670, 740, 800, 850],
+    bands: SCORE_BANDS_CHART,
+    ariaLabel: 'Credit score trend over time',
+  });
+
+  legendEl.replaceChildren(...series.map((s) =>
+    h('span', {}, h('span', { class: `sw ${s.className}` }), s.name)));
+}
+
+function escHtml(s) {
+  return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+function resetCreditScoreForm() {
+  const form = $('cr-score-form');
+  form.reset();
+  form.id.value = '';
+  form.as_of_date.value = today();
+  $('cr-score-form-title').textContent = 'Log a credit score';
+  $('cr-score-submit').textContent = 'Save score';
+  $('cr-score-cancel').hidden = true;
+}
+
+function editCreditScore(entry) {
+  const form = $('cr-score-form');
+  form.id.value = String(entry.id);
+  form.score.value = String(entry.score);
+  form.as_of_date.value = entry.as_of_date;
+  form.bureau.value = entry.bureau;
+  form.model.value = entry.model;
+  form.source.value = entry.source ?? '';
+  form.notes.value = entry.notes ?? '';
+  $('cr-score-form-title').textContent = `Edit ${entry.bureau_label} score (${shortDate(entry.as_of_date)})`;
+  $('cr-score-submit').textContent = 'Update score';
+  $('cr-score-cancel').hidden = false;
+  $('cr-score-wrap').open = true;
+  form.score.focus();
+  $('cr-score-wrap').scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'nearest' });
+}
+
+function resetCreditFactorsForm() {
+  const form = $('cr-factors-form');
+  form.reset();
+  form.id.value = '';
+  form.as_of_date.value = today();
+  $('cr-factors-form-title').textContent = 'Add a report snapshot';
+  $('cr-factors-submit').textContent = 'Save snapshot';
+  $('cr-factors-cancel').hidden = true;
+}
+
+function editCreditFactors(entry) {
+  const form = $('cr-factors-form');
+  form.id.value = String(entry.id);
+  form.as_of_date.value = entry.as_of_date;
+  form.bureau.value = entry.bureau;
+  form.on_time_payment_pct.value = entry.on_time_payment_pct ?? '';
+  form.oldest_account_months.value = entry.oldest_account_months ?? '';
+  form.average_account_months.value = entry.average_account_months ?? '';
+  form.hard_inquiries_2y.value = entry.hard_inquiries_2y ?? '';
+  form.derogatory_marks.value = entry.derogatory_marks ?? '';
+  form.notes.value = entry.notes ?? '';
+  $('cr-factors-form-title').textContent = `Edit ${entry.bureau_label} snapshot (${shortDate(entry.as_of_date)})`;
+  $('cr-factors-submit').textContent = 'Update snapshot';
+  $('cr-factors-cancel').hidden = false;
+  $('cr-factors-wrap').open = true;
+  form.on_time_payment_pct.focus();
+  $('cr-factors-wrap').scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'nearest' });
+}
+
+async function deleteCreditScoreRow(entry) {
+  const ok = await ask({
+    title: `Delete ${entry.bureau_label} score (${entry.score})?`,
+    text: `Recorded on ${shortDate(entry.as_of_date)}.`,
+    ok: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/credit-profile/scores/${entry.id}/delete`, {});
+    showMessage('Score deleted.');
+    if ($('cr-score-form').id.value === String(entry.id)) resetCreditScoreForm();
+    await renderCredit();
+  } catch (err) {
+    showMessage(err.message, true);
+  }
+}
+
+async function deleteCreditFactorsRow(entry) {
+  const ok = await ask({
+    title: `Delete ${entry.bureau_label} report snapshot?`,
+    text: `Recorded on ${shortDate(entry.as_of_date)}.`,
+    ok: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/credit-profile/factors/${entry.id}/delete`, {});
+    showMessage('Report snapshot deleted.');
+    if ($('cr-factors-form').id.value === String(entry.id)) resetCreditFactorsForm();
+    await renderCredit();
+  } catch (err) {
+    showMessage(err.message, true);
+  }
+}
+
+async function loadCreditChecklist() {
+  try {
+    const { value } = await api(`/api/ui-settings/${CREDIT_CHECKLIST_KEY}`);
+    const checked = value && typeof value === 'object' ? value : {};
+    for (const input of $('cr-checklist').querySelectorAll('input[data-check-bureau]')) {
+      input.checked = Boolean(checked[input.dataset.checkBureau]);
+    }
+  } catch { /* ignore */ }
+}
+
+async function saveCreditChecklist() {
+  const value = {};
+  for (const input of $('cr-checklist').querySelectorAll('input[data-check-bureau]')) {
+    value[input.dataset.checkBureau] = input.checked;
+  }
+  try {
+    await api(`/api/ui-settings/${CREDIT_CHECKLIST_KEY}`, { value });
+  } catch (err) {
+    showMessage(`Couldn't save checklist: ${err.message}`, true);
+  }
+}
+
+async function renderCredit() {
+  const cp = await api('/api/credit-profile');
+  lastCreditProfile = cp;
+
+  // Latest score cards per bureau
+  const latestEntries = Object.values(cp.latest_by_bureau ?? {});
+  if (latestEntries.length) {
+    $('cr-latest').replaceChildren(...latestEntries.map((s) => {
+      const deltaEl = s.delta == null || s.delta === 0
+        ? (s.delta === 0 ? h('span', { class: 'credit-delta', text: '0 pts' }) : null)
+        : h('span', { class: `credit-delta ${s.delta > 0 ? 'up' : 'down'}`, text: `${s.delta > 0 ? '+' : ''}${s.delta} pts` });
+      return h('div', { class: 'credit-bureau-card' },
+        h('div', { class: 'credit-bureau-top' },
+          h('strong', { text: s.bureau_label }),
+          h('span', { class: `band-pill band-${s.band_key}`, text: s.band })),
+        h('div', { class: 'credit-bureau-score-row' },
+          h('strong', { class: 'credit-bureau-score', text: String(s.score) }),
+          deltaEl),
+        h('div', { class: 'credit-bureau-sub', text: [s.model_label, s.source, shortDate(s.as_of_date)].filter(Boolean).join(' · ') }));
+    }));
+  } else {
+    $('cr-latest').replaceChildren(
+      h('div', { class: 'credit-bureau-card' },
+        h('strong', { text: 'No credit scores logged yet' }),
+        h('div', { class: 'credit-bureau-sub', text: 'Click "Log score" to track Experian, Equifax, or TransUnion readings over time.' })));
+  }
+
+  // Trend chart
+  drawCreditTrend();
+
+  // Live credit factors from connected cards
+  const live = cp.live;
+  const utilPct = live.overall_utilization == null ? '—' : `${Math.round(live.overall_utilization * 1000) / 10}%`;
+  const utilTone = live.overall_utilization == null ? '' : live.overall_utilization >= 0.7 ? 'bad' : live.overall_utilization >= 0.3 ? 'warn' : 'good';
+  $('cr-live-stats').replaceChildren(
+    h('div', { class: `stat ${utilTone}` },
+      h('span', { text: 'Overall utilization' }),
+      h('strong', { text: utilPct }),
+      live.utilization_band ? h('small', { text: live.utilization_band }) : null),
+    stat('cr:debt', 'Total revolving debt', live.total_revolving_debt_cents, null, '', money),
+    stat('cr:limit', 'Total credit limit', live.total_credit_limit_cents, null, '', money),
+    h('div', { class: `stat${live.overdue_count ? ' bad' : ''}` },
+      h('span', { text: 'Cards tracked' }),
+      h('strong', { text: String(live.card_count) }),
+      live.overdue_count ? h('small', { text: `${live.overdue_count} overdue` }) : h('small', { text: `${live.upcoming_due_dates.length} due soon` })));
+
+  if (!live.cards.length) {
+    emptyRow($('cr-live-cards'), 6, 'No credit cards connected yet. Link a bank or import a card account to see live utilization.');
+  } else {
+    $('cr-live-cards').replaceChildren(...live.cards.map((c) => {
+      const u = c.utilization;
+      const due = c.next_payment_due_date;
+      const paid = (c.balance_cents ?? 0) <= 0;
+      const utilNode = u == null ? '—' : h('div', { class: 'util-wrap' },
+        h('span', { class: 'util' }, h('span', { class: `util-fill${u >= 0.7 ? ' bad' : u >= 0.3 ? ' warn' : ''}`, style: `transform:scaleX(${Math.min(1, u)})` })),
+        h('span', { text: pct(u) }));
+      const dueNode = paid
+        ? h('span', { class: 'paid-off' }, icon('check'), 'Paid off')
+        : c.is_overdue
+          ? h('span', { class: 'credit-delta down', text: 'Overdue' })
+          : due ? `${shortDate(due)} (${dueText(due)})` : '—';
+      return h('tr', {},
+        cell(c.display_name),
+        cell(money(c.balance_cents), 'num'),
+        cell(money(c.credit_limit_cents), 'num'),
+        cell(utilNode, 'cr-util-cell'),
+        cell(c.purchase_apr != null ? `${c.purchase_apr.toFixed(2)}%` : '—', 'num'),
+        cell(dueNode));
+    }));
+  }
+
+  // Score history table
+  if (!cp.scores.length) {
+    emptyRow($('cr-scores'), 8, 'No scores recorded yet. Use "Log a credit score" above to add your first reading.');
+  } else {
+    $('cr-scores').replaceChildren(...cp.scores.map((s) =>
+      h('tr', {},
+        cell(shortDate(s.as_of_date)),
+        cell(String(s.score), 'num'),
+        cell(h('span', { class: `band-pill band-${s.band_key}`, text: s.band })),
+        cell(s.bureau_label),
+        cell(s.model_label),
+        cell(s.source || '—'),
+        cell(s.notes || '—', 'cr-notes-cell'),
+        h('td', { class: 'row-actions' },
+          h('div', {},
+            h('button', { type: 'button', class: 'small ghost', text: 'Edit', onclick: () => editCreditScore(s) }),
+            h('button', { type: 'button', class: 'small ghost danger', text: 'Delete', onclick: () => deleteCreditScoreRow(s) }))))));
+  }
+
+  // Manual credit report factors
+  const lf = cp.latest_factors;
+  if (lf) {
+    $('cr-factors-latest').replaceChildren(
+      h('div', { class: 'stat' }, h('span', { text: 'On-time payments' }), h('strong', { text: lf.on_time_payment_pct == null ? '—' : `${lf.on_time_payment_pct}%` }), h('small', { text: `${lf.bureau_label} · ${shortDate(lf.as_of_date)}` })),
+      h('div', { class: 'stat' }, h('span', { text: 'Oldest account' }), h('strong', { text: formatAgeMonths(lf.oldest_account_months) })),
+      h('div', { class: 'stat' }, h('span', { text: 'Average age' }), h('strong', { text: formatAgeMonths(lf.average_account_months) })),
+      h('div', { class: 'stat' }, h('span', { text: 'Hard inquiries (2y)' }), h('strong', { text: lf.hard_inquiries_2y == null ? '—' : String(lf.hard_inquiries_2y) })),
+      h('div', { class: `stat${(lf.derogatory_marks ?? 0) > 0 ? ' bad' : ''}` }, h('span', { text: 'Derogatory marks' }), h('strong', { text: lf.derogatory_marks == null ? '—' : String(lf.derogatory_marks) })));
+  } else {
+    $('cr-factors-latest').replaceChildren();
+  }
+
+  if (!cp.factors.length) {
+    emptyRow($('cr-factors-list'), 8, 'No report factor snapshots yet. Optional — add one after checking AnnualCreditReport.com.');
+  } else {
+    $('cr-factors-list').replaceChildren(...cp.factors.map((f) =>
+      h('tr', {},
+        cell(shortDate(f.as_of_date)),
+        cell(f.bureau_label),
+        cell(f.on_time_payment_pct == null ? '—' : `${f.on_time_payment_pct}%`, 'num'),
+        cell(formatAgeMonths(f.oldest_account_months), 'num'),
+        cell(formatAgeMonths(f.average_account_months), 'num'),
+        cell(f.hard_inquiries_2y == null ? '—' : String(f.hard_inquiries_2y), 'num'),
+        cell(f.derogatory_marks == null ? '—' : String(f.derogatory_marks), 'num'),
+        h('td', { class: 'row-actions' },
+          h('div', {},
+            h('button', { type: 'button', class: 'small ghost', text: 'Edit', onclick: () => editCreditFactors(f) }),
+            h('button', { type: 'button', class: 'small ghost danger', text: 'Delete', onclick: () => deleteCreditFactorsRow(f) }))))));
+  }
+
+  if (cp.annual_report?.url) $('cr-annual-link').href = cp.annual_report.url;
+  if (cp.annual_report?.note) $('cr-annual-note').textContent = cp.annual_report.note;
+
+  await loadCreditChecklist();
+}
+
+$('cr-add-score-btn').onclick = () => {
+  resetCreditScoreForm();
+  $('cr-score-wrap').open = true;
+  $('cr-score-form').score.focus();
+  $('cr-score-wrap').scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'nearest' });
+};
+$('cr-score-cancel').onclick = () => {
+  resetCreditScoreForm();
+  $('cr-score-wrap').open = false;
+};
+$('cr-factors-cancel').onclick = () => {
+  resetCreditFactorsForm();
+  $('cr-factors-wrap').open = false;
+};
+$('cr-filter-bureau').onchange = drawCreditTrend;
+$('cr-filter-model').onchange = drawCreditTrend;
+for (const input of $('cr-checklist').querySelectorAll('input[data-check-bureau]')) {
+  input.onchange = saveCreditChecklist;
+}
+
+$('cr-score-form').as_of_date.value = today();
+$('cr-score-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const raw = Object.fromEntries(new FormData(form));
+  const id = raw.id;
+  const body = {
+    score: raw.score,
+    as_of_date: raw.as_of_date,
+    bureau: raw.bureau,
+    model: raw.model,
+    source: raw.source,
+    notes: raw.notes,
+  };
+  await busy(form.querySelector('[type=submit]'), async () => {
+    try {
+      if (id) {
+        await api(`/api/credit-profile/scores/${id}/update`, body);
+        showMessage('Credit score updated.');
+      } else {
+        await api('/api/credit-profile/scores', body);
+        showMessage('Credit score saved.');
+      }
+      resetCreditScoreForm();
+      $('cr-score-wrap').open = false;
+      await renderCredit();
+    } catch (err) {
+      showMessage(err.message, true);
+    }
+  });
+};
+
+$('cr-factors-form').as_of_date.value = today();
+$('cr-factors-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const raw = Object.fromEntries(new FormData(form));
+  const id = raw.id;
+  const body = {
+    as_of_date: raw.as_of_date,
+    bureau: raw.bureau,
+    on_time_payment_pct: raw.on_time_payment_pct === '' ? null : raw.on_time_payment_pct,
+    oldest_account_months: raw.oldest_account_months === '' ? null : raw.oldest_account_months,
+    average_account_months: raw.average_account_months === '' ? null : raw.average_account_months,
+    hard_inquiries_2y: raw.hard_inquiries_2y === '' ? null : raw.hard_inquiries_2y,
+    derogatory_marks: raw.derogatory_marks === '' ? null : raw.derogatory_marks,
+    notes: raw.notes,
+  };
+  await busy(form.querySelector('[type=submit]'), async () => {
+    try {
+      if (id) {
+        await api(`/api/credit-profile/factors/${id}/update`, body);
+        showMessage('Report snapshot updated.');
+      } else {
+        await api('/api/credit-profile/factors', body);
+        showMessage('Report snapshot saved.');
+      }
+      resetCreditFactorsForm();
+      $('cr-factors-wrap').open = false;
+      await renderCredit();
+    } catch (err) {
+      showMessage(err.message, true);
+    }
+  });
+};
 
 // ---------------------------------------------------------------------------
 // Loans and gifts (entered by hand)
@@ -4599,8 +5035,8 @@ function paletteSource() {
   const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
     if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
-    add('Go to', title, { overview: 'overview', reports: 'reports', interest: 'interest', cards: 'cards', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view],
-      () => go(view), { warm: view === 'overview' ? overviewUrl('all', today().slice(0, 7)) : null });
+    add('Go to', title, { overview: 'overview', reports: 'reports', interest: 'interest', cards: 'cards', credit: 'credit', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view],
+      () => go(view), { warm: view === 'overview' ? overviewUrl('all', today().slice(0, 7)) : view === 'credit' ? '/api/credit-profile' : null });
   }
   const month = parseHash().view === 'overview' ? (parseHash().params.get('month') || today().slice(0, 7)) : today().slice(0, 7);
   for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`, month) });
@@ -4620,6 +5056,7 @@ function paletteSource() {
   report('Income this year', { range: 'ytd', type: 'income' });
   add('Actions', 'Sync now', 'sync', () => syncNow());
   if (status?.plaidEnabled) add('Actions', 'Add a bank account', 'plus', () => { go('settings'); setTimeout(() => openLink(), 50); });
+  add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });
   add('Actions', 'Add a loan or gift', 'loans', () => { go('loans'); setTimeout(() => { $('me-form-wrap').open = true; }, 50); });
   add('Actions', 'Customize the overview', 'edit', () => { go('overview'); setTimeout(() => setEditing(true), 50); });
   add('Actions', 'Switch to Simple view', 'overview', () => setExperienceMode('simple', { announce: true }),
@@ -4725,6 +5162,7 @@ for (const a of document.querySelectorAll('a[data-view]')) {
   a.addEventListener('pointerenter', () => {
     if (a.dataset.view === 'overview') prefetch(overviewUrl('all', today().slice(0, 7)));
     if (a.dataset.view === 'reports') prefetch(reportUrl(new URLSearchParams()));
+    if (a.dataset.view === 'credit') prefetch('/api/credit-profile');
   });
 }
 for (const a of $('more-sheet').querySelectorAll('a')) a.addEventListener('click', () => $('more-sheet').hidePopover());
@@ -4771,7 +5209,9 @@ window.addEventListener('resize', () => {
   lastWidth = window.innerWidth;
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    if (['overview', 'reports', 'interest'].includes(parseHash().view) && !editing) route();
+    const view = parseHash().view;
+    if (view === 'credit') drawCreditTrend();
+    else if (['overview', 'reports', 'interest'].includes(view) && !editing) route();
   }, 300);
 });
 

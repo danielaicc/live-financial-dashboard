@@ -229,5 +229,114 @@
     }));
   }
 
-  window.Charts = { bars, hbars, compact, hideTip };
+  /**
+   * Multi-series line chart with optional horizontal reference lines/labels.
+   * `series`: [{ key, name, className, points: [{ x, label, value, tip }] }]
+   * `x` is a sortable numeric value (e.g. UTC epoch ms); `yMin`/`yMax` bound the axis.
+   */
+  function lines(
+    container,
+    { series, height = 240, yMin = 300, yMax = 850, yTicks = [300, 580, 670, 740, 800, 850], bands = [], formatY = (v) => String(v), ariaLabel = 'Line chart' }
+  ) {
+    hideTip();
+    const active = (series || []).filter((s) => s.points && s.points.length);
+    if (!active.length) {
+      container.replaceChildren(Object.assign(document.createElement('p'), { className: 'chart-empty', textContent: 'No credit score readings match this filter yet.' }));
+      return;
+    }
+    const W = Math.max(280, container.clientWidth || 640);
+    const showBandLabels = W >= 520 && bands.length > 0;
+    const H = height;
+    const pad = { l: 40, r: showBandLabels ? 78 : 16, t: 14, b: 28 };
+    const plotW = W - pad.l - pad.r;
+    const plotH = H - pad.t - pad.b;
+
+    const allPts = active.flatMap((s) => s.points);
+    const xs = allPts.map((p) => p.x);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const spanX = maxX - minX;
+
+    const xPos = (xv) => (spanX <= 0 ? pad.l + plotW / 2 : pad.l + ((xv - minX) / spanX) * plotW);
+    const yPos = (yv) => pad.t + plotH * (1 - Math.max(0, Math.min(1, (yv - yMin) / (yMax - yMin || 1))));
+
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', height: H, role: 'group', 'aria-label': ariaLabel });
+
+    // Optional shaded score bands behind gridlines.
+    for (const b of bands) {
+      const top = yPos(b.to);
+      const bot = yPos(b.from);
+      if (bot > top) {
+        svg.append(el('rect', { x: pad.l, y: top, width: plotW, height: bot - top, class: `band-rect ${b.className || ''}` }));
+        if (showBandLabels && bot - top >= 14) {
+          svg.append(el('text', { x: W - pad.r + 8, y: (top + bot) / 2 + 4, class: 'axis band-label' }, b.label));
+        }
+      }
+    }
+
+    // Horizontal reference ticks.
+    for (const tick of yTicks) {
+      const py = yPos(tick);
+      svg.append(el('line', { x1: pad.l, x2: pad.l + plotW, y1: py, y2: py, class: tick === yMin ? 'grid zero' : 'grid band-ref' }));
+      svg.append(el('text', { x: pad.l - 8, y: py + 4, 'text-anchor': 'end', class: 'axis' }, formatY(tick)));
+    }
+
+    // X-axis date ticks (up to ~6 evenly spaced labels).
+    const uniqueX = [...new Map(allPts.map((p) => [p.x, p.shortLabel ?? p.label])).entries()].sort((a, b) => a[0] - b[0]);
+    const maxLabels = Math.max(2, Math.floor(plotW / 72));
+    const step = Math.max(1, Math.ceil(uniqueX.length / maxLabels));
+    uniqueX.forEach(([xv, lbl], idx) => {
+      if (idx === 0 || idx === uniqueX.length - 1 || idx % step === 0) {
+        if (idx > 0 && idx < uniqueX.length - 1 && uniqueX.length - 1 - idx < step / 2) return;
+        const anchor = idx === 0 && uniqueX.length > 1 ? 'start' : idx === uniqueX.length - 1 && uniqueX.length > 1 ? 'end' : 'middle';
+        svg.append(el('text', { x: xPos(xv), y: H - 7, 'text-anchor': anchor, class: 'axis' }, lbl));
+      }
+    });
+
+    // Series polylines and interactive dots.
+    const dotList = [];
+    for (const s of active) {
+      const sorted = [...s.points].sort((a, b) => a.x - b.x);
+      if (sorted.length > 1) {
+        const d = sorted.map((p, i) => `${i === 0 ? 'M' : 'L'}${xPos(p.x).toFixed(1)},${yPos(p.value).toFixed(1)}`).join(' ');
+        svg.append(el('path', { d, fill: 'none', class: `line-path ${s.className || ''}` }));
+      }
+      sorted.forEach((p, i) => {
+        const cx = xPos(p.x);
+        const cy = yPos(p.value);
+        const dot = el('circle', {
+          cx: cx.toFixed(1),
+          cy: cy.toFixed(1),
+          r: sorted.length === 1 ? '5.5' : '4',
+          class: `line-dot ${s.className || ''}`,
+          role: 'img',
+          tabindex: i === sorted.length - 1 && dotList.length === 0 ? '0' : '-1',
+          'aria-label': `${s.name}, ${p.label}: ${p.value}`,
+        });
+        const tipHtml = p.tip || `<strong>${esc(s.name)}</strong><div><span>${esc(p.label)}</span><span>${esc(p.value)}</span></div>`;
+        dot.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') showTip(e, tipHtml); });
+        dot.addEventListener('pointerleave', hideTip);
+        dot.addEventListener('focus', () => showTipForEl(dot, tipHtml));
+        dot.addEventListener('blur', hideTip);
+        dotList.push(dot);
+        svg.append(dot);
+      });
+    }
+
+    dotList.forEach((dot, idx) => {
+      dot.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { hideTip(); return; }
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const next = dotList[(idx + (e.key === 'ArrowRight' ? 1 : dotList.length - 1)) % dotList.length];
+          dotList.forEach((d) => d.setAttribute('tabindex', d === next ? '0' : '-1'));
+          next.focus();
+        }
+      });
+    });
+
+    container.replaceChildren(svg);
+  }
+
+  window.Charts = { bars, hbars, lines, compact, hideTip };
 })();

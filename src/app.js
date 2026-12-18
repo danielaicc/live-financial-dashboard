@@ -39,6 +39,16 @@ import * as manualEntries from './services/manualEntries.js';
 import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance } from './services/accounts.js';
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
+import {
+  CreditProfileError,
+  addCreditFactors,
+  addCreditScore,
+  deleteCreditFactors,
+  deleteCreditScore,
+  getCreditProfile,
+  updateCreditFactors,
+  updateCreditScore,
+} from './services/creditProfile.js';
 
 const MONEY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
 const toCentsParam = (v, name) => {
@@ -460,6 +470,41 @@ export function createApp({
     res.json(r);
   });
 
+  // --- Credit score & credit report profile (Issue #74) ---------------------
+  app.get('/api/credit-profile', (req, res) => {
+    res.json(getCreditProfile(db, env));
+  });
+
+  app.post('/api/credit-profile/scores', (req, res) => {
+    res.status(201).json({ score: addCreditScore(db, req.body ?? {}) });
+  });
+
+  app.post('/api/credit-profile/scores/:id/update', (req, res) => {
+    const score = updateCreditScore(db, req.params.id, req.body ?? {});
+    if (!score) return res.status(404).json({ error: 'Credit score entry not found.' });
+    res.json({ score });
+  });
+
+  app.post('/api/credit-profile/scores/:id/delete', (req, res) => {
+    if (!deleteCreditScore(db, req.params.id)) return res.status(404).json({ error: 'Credit score entry not found.' });
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/credit-profile/factors', (req, res) => {
+    res.status(201).json({ factors: addCreditFactors(db, req.body ?? {}) });
+  });
+
+  app.post('/api/credit-profile/factors/:id/update', (req, res) => {
+    const factors = updateCreditFactors(db, req.params.id, req.body ?? {});
+    if (!factors) return res.status(404).json({ error: 'Credit factors entry not found.' });
+    res.json({ factors });
+  });
+
+  app.post('/api/credit-profile/factors/:id/delete', (req, res) => {
+    if (!deleteCreditFactors(db, req.params.id)) return res.status(404).json({ error: 'Credit factors entry not found.' });
+    res.json({ deleted: true });
+  });
+
   // Optional server-only route groups handed in by the runtime (architecture D12).
   for (const register of routes) {
     register(app);
@@ -486,7 +531,7 @@ export function createApp({
       return res.status(400).json({ error: 'Invalid JSON request body.' });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {
