@@ -222,7 +222,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
     assert.equal(rpRowSemantics.hasButtonInFirstCell, true, 'First cell must contain a real button.row-link');
 
     // Reach the Reports account row button by real Tab presses and activate with Space!
-    await cdp.evalJs(`document.getElementById('rp-detailed').focus()`);
+    await cdp.evalJs(`document.getElementById('rp-reset').focus()`);
     await tabUntil(cdp, `document.activeElement?.matches('#rp-accounts button.row-link')`, {
       maxTabs: 12,
       label: '#rp-accounts button.row-link',

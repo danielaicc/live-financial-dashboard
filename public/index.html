@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-experience-mode="simple">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -69,15 +69,19 @@
       <nav id="nav" class="side-nav">
         <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg>Overview</a>
         <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
-        <a href="#/interest" data-view="interest"><svg class="icon"><use href="#i-interest"/></svg>Interest &amp; fees</a>
+        <a href="#/interest" data-view="interest" class="advanced-only"><svg class="icon"><use href="#i-interest"/></svg>Interest &amp; fees</a>
         <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Cards &amp; groups</a>
-        <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
-        <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
+        <a href="#/loans" data-view="loans" class="advanced-only"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
+        <a href="#/import" data-view="import" class="advanced-only"><svg class="icon"><use href="#i-import"/></svg>Import</a>
         <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
       </nav>
       <div class="side-foot">
         <a id="update-pill" class="badge update" href="#/settings" hidden>Update available</a>
         <span id="env-badge" class="badge"></span>
+        <div class="mode-switch" role="group" aria-label="View mode">
+          <button type="button" data-mode-set="simple" aria-pressed="true">Simple</button>
+          <button type="button" data-mode-set="advanced" aria-pressed="false">Advanced</button>
+        </div>
         <div class="theme-switch" role="radiogroup" aria-label="Theme">
           <button type="button" role="radio" data-theme-set="system" aria-label="Match device"><svg class="icon"><use href="#i-system"/></svg></button>
           <button type="button" role="radio" data-theme-set="light" aria-label="Light"><svg class="icon"><use href="#i-sun"/></svg></button>
@@ -177,12 +181,20 @@
             </table></div>
           </section>
         </div>
+        <div class="mode-hint simple-only">
+          <span>Simple view keeps the day-to-day essentials front and center.</span>
+          <button type="button" class="link-btn" data-switch-mode="advanced">Switch to Advanced</button>
+        </div>
       </div>
 
       <!-- REPORTS -->
       <div class="view" data-view="reports" hidden>
         <div class="page-head"><h1>Reports</h1>
-          <div class="head-actions"><a id="rp-csv" class="button" href="#"><svg class="icon"><use href="#i-download"/></svg>CSV</a></div>
+          <div class="head-actions"><a id="rp-csv" class="button advanced-only" href="#"><svg class="icon"><use href="#i-download"/></svg>CSV</a></div>
+        </div>
+        <div class="mode-hint simple-only">
+          <span>Showing a simple summary.</span>
+          <button type="button" class="link-btn" data-switch-mode="advanced">Show exports &amp; details (Advanced)</button>
         </div>
         <section class="filters panel">
           <div class="filter-grid">
@@ -217,7 +229,7 @@
         </section>
         <div class="two-col">
           <section class="panel">
-            <div class="section-head"><h2>By category</h2><label class="switch"><input type="checkbox" id="rp-detailed"> Detailed</label></div>
+            <div class="section-head"><h2>By category</h2><label class="switch advanced-only"><input type="checkbox" id="rp-detailed"> Detailed</label></div>
             <div id="rp-categories" class="bars"></div>
           </section>
           <section class="panel">
@@ -429,7 +441,7 @@
           <h2>Bank connections</h2>
           <ul id="connections" class="connections"></ul>
         </section>
-        <section class="panel" id="apr-section">
+        <section class="panel advanced-only" id="apr-section">
           <h2>Interest rates (APR)</h2>
           <p class="muted lead">Plaid can share each card's APR, last statement, minimum payment and due date. If a bank shows a button here, it needs a one-time OK: click it, approve in Plaid, done. It does <strong>not</strong> count as a new bank connection.</p>
           <ul id="apr-connections" class="connections"></ul>
@@ -440,13 +452,17 @@
         <section class="panel" id="backups-section" hidden>
           <div id="backups-panel"></div>
         </section>
-        <section class="panel" id="diagnostics-section" hidden>
+        <section class="panel advanced-only" id="diagnostics-section" hidden>
           <div class="section-head">
             <h2>Diagnostics &amp; support bundle</h2>
             <a href="#/diagnostics" class="button"><svg class="icon"><use href="#i-info"/></svg>Open diagnostics</a>
           </div>
           <p class="muted lead">View a safe summary of your setup to share when asking for help. Secrets, passwords, bank and account names, amounts, file paths and device addresses are never included.</p>
         </section>
+        <div class="mode-hint simple-only">
+          <span>APR details, file import, and diagnostics are in Advanced view.</span>
+          <button type="button" class="link-btn" data-switch-mode="advanced">Switch to Advanced</button>
+        </div>
         <p id="version-line" class="muted version-line"></p>
       </div>
 
@@ -507,7 +523,7 @@
     <nav class="tabbar" aria-label="Main">
       <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg><span>Overview</span></a>
       <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg><span>Reports</span></a>
-      <a href="#/interest" data-view="interest"><svg class="icon"><use href="#i-interest"/></svg><span>Interest</span></a>
+      <a href="#/interest" data-view="interest" class="advanced-only"><svg class="icon"><use href="#i-interest"/></svg><span>Interest</span></a>
       <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg><span>Cards</span></a>
       <button type="button" popovertarget="more-sheet" data-more><svg class="icon"><use href="#i-more"/></svg><span>More</span></button>
     </nav>
@@ -516,10 +532,17 @@
   <div id="more-sheet" class="sheet" popover>
     <div class="sheet-grip" aria-hidden="true"></div>
     <nav class="sheet-nav" aria-label="More">
-      <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
-      <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
+      <a href="#/loans" data-view="loans" class="advanced-only"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
+      <a href="#/import" data-view="import" class="advanced-only"><svg class="icon"><use href="#i-import"/></svg>Import</a>
       <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
     </nav>
+    <div class="sheet-row">
+      <span class="muted">View</span>
+      <div class="mode-switch" role="group" aria-label="View mode">
+        <button type="button" data-mode-set="simple" aria-pressed="true">Simple</button>
+        <button type="button" data-mode-set="advanced" aria-pressed="false">Advanced</button>
+      </div>
+    </div>
     <div class="sheet-row">
       <span class="muted">Theme</span>
       <div class="theme-switch" role="radiogroup" aria-label="Theme">
