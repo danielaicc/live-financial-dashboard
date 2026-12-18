@@ -96,7 +96,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
   let cdp = null;
 
   try {
-    cdp = await createCdpClient(chromePath, { prefix: 'pfd-kbd-chrome-' });
+    cdp = await createCdpClient(chromePath, { prefix: 'pfd-kbd-chrome-', signal: t.signal });
 
     // --- 1. Dialog stale-close race fix + modal focus trap + Enter saves ---
     await cdp.send('Page.navigate', { url: `${base}/#/loans` });
@@ -539,7 +539,7 @@ test('Issue #51: holding Enter on Delete, Delete group, or Undo leaves the confi
   };
 
   try {
-    cdp = await createCdpClient(chromePath, { prefix: 'pfd-hold-enter-' });
+    cdp = await createCdpClient(chromePath, { prefix: 'pfd-hold-enter-', signal: t.signal });
     await cdp.send('Page.bringToFront');
 
     // 1. Loans & gifts -> Delete: holding Enter opens dialog and leaves it open with zero delete requests.
