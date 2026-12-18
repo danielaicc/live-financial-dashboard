@@ -189,7 +189,7 @@ test('PR-12 unit: encrypted backup container (scrypt + AES-256-GCM + AAD) detect
       assert.throws(() => resolveLocalBackupPath(sampleDbPath, bad), { code: 'INVALID_FILENAME' });
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -224,7 +224,7 @@ test('PR-12: round-trip restores accounts/transactions/manual entries exactly; e
 
   t.after(async () => {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -412,7 +412,7 @@ test('PR-12: keeps banks linked after backup (NULL cursor), keeps Production cou
 
   t.after(async () => {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -532,7 +532,7 @@ test('PR-12: who is signed in comes from NOW (not the backup) for both browsers 
 
   t.after(async () => {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -654,7 +654,7 @@ test('PR-12 (Browser): encrypted download form, warned unencrypted opt-in, local
     await runtime.stop();
     noBkpServer?.close();
     noBkpDb.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   noBkpServer = await new Promise((resolve) => {
@@ -803,7 +803,7 @@ test('PR-12 (Required 1): exchanging link_sessions inside raw and downloaded bac
   });
   t.after(async () => {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
   await runtime.start();
   const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
@@ -906,7 +906,7 @@ test('PR-12 (Required 2): failed restore rollback (preflight, two consecutive bu
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
     await runtime.start();
     const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
@@ -999,7 +999,7 @@ test('PR-12 (Required 2): failed restore rollback (preflight, two consecutive bu
     });
     t.after(async () => {
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
     await runtime.start();
     const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
@@ -1101,7 +1101,7 @@ test('PR-12 (Hardening & coverage): download strips auth & sends Content-Disposi
   });
   t.after(async () => {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
   await runtime.start();
 

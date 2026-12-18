@@ -167,7 +167,7 @@ test('PR-05 (D4, D5, I6): reload switches database, moves all unexpired sessions
     assert.deepEqual(uiReal.value, { theme: 'real-pref' });
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -198,7 +198,7 @@ test('PR-05 (D5): switching databases succeeds when neither web_sessions nor ui_
     assert.equal((await fetch(`${base}/api/status`)).status, 200);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -250,7 +250,7 @@ test('PR-05 (D5): sign-in rate limiter lives in the runtime and survives reloads
     assert.equal((await badLogin()).status, 429);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -307,7 +307,7 @@ test('PR-05 (D5, I12): a failing reload (unopenable DB) leaves the old generatio
     assert.equal((await (await fetch(`${base}/api/accounts`)).json()).accounts.length, 0);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -351,7 +351,7 @@ test('PR-05 (D5): a request in flight during reload finishes on the old generati
   t.after(async () => {
     releaseHandler?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   try {
@@ -388,7 +388,7 @@ test('PR-05 (D5): a request in flight during reload finishes on the old generati
   } finally {
     releaseHandler?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -439,7 +439,7 @@ test('PR-05 (D5): public web port opens and closes dynamically on reload', { tim
     );
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -514,7 +514,7 @@ test('PR-05 (D5): reload skips no-ops, serializes concurrent callers, and runs l
     ]);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -606,7 +606,7 @@ test('PR-05 (D5): follow-up sync due after reload runs on the new DB (never clos
   } finally {
     process.off('unhandledRejection', onUnhandled);
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -659,7 +659,7 @@ test('PR-05 (D5): reload waits for an in-progress sync to finish before swapping
   t.after(async () => {
     finishSync?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   try {
@@ -717,7 +717,7 @@ test('PR-05 (D5): reload waits for an in-progress sync to finish before swapping
   } finally {
     finishSync?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -753,7 +753,7 @@ test('PR-05: starting with only environment settings (no settings.json) behaves 
     assert.equal(fs.existsSync(path.join(dir, 'settings.json')), false, 'must not create settings.json');
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -865,7 +865,7 @@ test('PR-05 (D5): turning public address off refuses a half-sent unauthenticated
   } finally {
     for (const s of socketsToDestroy) s.destroy();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -961,7 +961,7 @@ test('PR-05 (D5, I6): a failed reload due to a taken port leaves zero session ro
       // Ignore if already closed.
     }
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1067,7 +1067,7 @@ test('PR-05 (D5, I6): a sign-out or sign-in whose body arrives after a DB switch
     assert.equal(afterLogin.status, 200, 'sign-in in flight during switch must remain valid on the new database');
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1100,7 +1100,7 @@ test('PR-05 (D5): src/server.js exits within 2 seconds on SIGTERM even with an o
     } catch {
       // Ignore if already exited.
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   try {
@@ -1178,7 +1178,7 @@ test('PR-05 (D5): src/server.js exits within 2 seconds on SIGTERM even with an o
     } catch {
       // Ignore if already exited.
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1230,7 +1230,7 @@ test('PR-05 (D6 rule 2): createRouteGroups receives only narrow secret-free argu
     assert.equal(runtime.current.fingerprint.includes(secretValue), false);
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1307,7 +1307,7 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
   t.after(async () => {
     releaseBlockedSync?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   try {
@@ -1367,7 +1367,7 @@ test('PR-05 (D5): sync schedule runs after initial start delay, never fires a fr
   } finally {
     releaseBlockedSync?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1399,7 +1399,7 @@ test('PR-05: runtime enforces sign-in on main port when HOST is non-loopback and
     assert.equal((await fetch(`${base}/api/status`, { headers: { Cookie: cookie } })).status, 200);
   } finally {
     await rtRemote.stop();
-    fs.rmSync(dir1, { recursive: true, force: true });
+    fs.rmSync(dir1, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 
   // (b) ALLOWED_HOSTS: default/empty refuses unknown Host with 403; '*' accepts any Host.
@@ -1439,7 +1439,7 @@ test('PR-05: runtime enforces sign-in on main port when HOST is non-loopback and
     assert.match(await rawCheck('evil.example.com'), /^HTTP\/1\.1 403/, 'empty ALLOWED_HOSTS must refuse unknown Host');
   } finally {
     await rtHosts.stop();
-    fs.rmSync(dir2, { recursive: true, force: true });
+    fs.rmSync(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 
   const dir3 = mkTmpDir();
@@ -1476,7 +1476,7 @@ test('PR-05: runtime enforces sign-in on main port when HOST is non-loopback and
     assert.match(out, /^HTTP\/1\.1 200/, 'ALLOWED_HOSTS=* must allow any Host');
   } finally {
     await rtWildcard.stop();
-    fs.rmSync(dir3, { recursive: true, force: true });
+    fs.rmSync(dir3, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1517,7 +1517,7 @@ test('PR-05 (D5): stop() called while a reload is in progress waits for the relo
   t.after(async () => {
     releaseWait?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   try {
@@ -1549,7 +1549,7 @@ test('PR-05 (D5): stop() called while a reload is in progress waits for the relo
   } finally {
     releaseWait?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1648,7 +1648,7 @@ test('PR-05 leftover: a failing ui_settings copy leaves zero session rows in the
     );
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1742,7 +1742,7 @@ test('PR-05 leftover: a failure after the swap never rejects reload(), still clo
     );
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1795,7 +1795,7 @@ test('PR-05 leftover: a sync that starts during reload keeps the old database op
   t.after(async () => {
     releaseSync?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   try {
@@ -1853,7 +1853,7 @@ test('PR-05 leftover: a sync that starts during reload keeps the old database op
   } finally {
     releaseSync?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1930,7 +1930,7 @@ test('PR-06 review (Item 14, I6): a signed-out session never returns even when o
     );
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1981,7 +1981,7 @@ test('PR-06 review (Item 17): retire() throwing never rejects reload() and stop(
   t.after(async () => {
     releaseHttpSync?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   try {
@@ -2031,7 +2031,7 @@ test('PR-06 review (Item 17): retire() throwing never rejects reload() and stop(
   } finally {
     releaseHttpSync?.();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -2065,7 +2065,7 @@ test('PR-06 (#57): hasActiveWork independently keeps a retired generation open f
     t.after(async () => {
       releaseTracked?.();
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -2086,7 +2086,7 @@ test('PR-06 (#57): hasActiveWork independently keeps a retired generation open f
     } finally {
       releaseTracked?.();
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 
@@ -2130,7 +2130,7 @@ test('PR-06 (#57): hasActiveWork independently keeps a retired generation open f
     t.after(async () => {
       releaseSync?.();
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     try {
@@ -2161,7 +2161,7 @@ test('PR-06 (#57): hasActiveWork independently keeps a retired generation open f
     } finally {
       releaseSync?.();
       await runtime.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 });

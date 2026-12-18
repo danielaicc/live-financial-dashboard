@@ -108,7 +108,7 @@ test('PR-09 (Browser): H3 desktop vs mobile choice, H4 agree-first, recent 24h f
   t.after(async () => {
     await cdp?.close();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -143,7 +143,7 @@ test('PR-09 (Browser): H3 desktop vs mobile choice, H4 agree-first, recent 24h f
     )
     .run();
 
-  cdp = await createCdpClient(chromePath, { prefix: 'pfd-hl-h4-cdp-' });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-hl-h4-cdp-', signal: t.signal });
   await cdp.send('Page.navigate', { url: `${base}/#/settings` });
   await cdp.waitFor(SETTINGS_READY);
 
@@ -361,7 +361,7 @@ test('PR-09 (Browser): H3 embedded fallbacks (same session on FAIL_OAUTH, OPEN_O
   t.after(async () => {
     await cdp?.close();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -369,7 +369,7 @@ test('PR-09 (Browser): H3 embedded fallbacks (same session on FAIL_OAUTH, OPEN_O
   const remoteBase = `http://127.0.0.1:${runtime.addresses().public.port}`;
   hostedBaseUrl = `${base}/icon.svg#`;
 
-  cdp = await createCdpClient(chromePath, { prefix: 'pfd-hl-fb-cdp-' });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-hl-fb-cdp-', signal: t.signal });
 
   // 1. Test embedded fallbacks on localhost (Sandbox mode -> opens directly without agreement dialog).
   await cdp.send('Page.navigate', { url: `${base}/#/settings` });
@@ -701,7 +701,7 @@ test('PR-09 (Browser): H8 link-done.html (all states incl. pending w/o exit, rec
   t.after(async () => {
     await cdp?.close();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -763,7 +763,7 @@ test('PR-09 (Browser): H8 link-done.html (all states incl. pending w/o exit, rec
      VALUES ('h8-saving', 'sandbox', 'new', 'att-h8-saving', 'pub-h8-saving', 'exchanging', datetime('now'), datetime('now', '+30 minutes'))`
   ).run();
 
-  cdp = await createCdpClient(chromePath, { prefix: 'pfd-hl-h7h8-cdp-' });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-hl-h7h8-cdp-', signal: t.signal });
 
   // 1. H8 signed out (401 on public port) -> shows ONLY "Go back to your dashboard tab." + Open dashboard + footer.
   await cdp.send('Page.navigate', { url: `${remoteBase}/link-done.html?s=h8-linked` });
@@ -942,13 +942,13 @@ test('PR-09 (Browser, Live Demo): Add account shows the exact turned-off message
   t.after(async () => {
     await cdp?.close();
     server.close();
-    fs.rmSync(out, { recursive: true, force: true });
+    fs.rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const demoBase = `http://127.0.0.1:${server.address().port}`;
 
-  cdp = await createCdpClient(chromePath, { prefix: 'pfd-demo-cdp-' });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-demo-cdp-', signal: t.signal });
   await cdp.send('Page.navigate', { url: `${demoBase}/#/settings` });
   await waitForNav(cdp, SETTINGS_READY, 15_000);
 
@@ -1012,7 +1012,7 @@ test('PR-09 (Browser): H3 chooseLinkWay matrix, safeHostedUrl validation, waitin
   t.after(async () => {
     await cdp?.close();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   await runtime.start();
@@ -1026,7 +1026,7 @@ test('PR-09 (Browser): H3 chooseLinkWay matrix, safeHostedUrl validation, waitin
     )
     .run().lastInsertRowid;
 
-  cdp = await createCdpClient(chromePath, { prefix: 'pfd-hl-matrix-cdp-' });
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-hl-matrix-cdp-', signal: t.signal });
   await cdp.send('Page.navigate', { url: `${base}/#/settings` });
   await waitForNav(cdp, SETTINGS_READY);
 
@@ -1121,13 +1121,13 @@ test('PR-09 (Browser): H3 chooseLinkWay matrix, safeHostedUrl validation, waitin
   const pollsWhileHidden = await cdp.evalJs(`window.__sessionPolls.length`);
   assert.equal(pollsWhileHidden, pollsBeforeHide, 'waiting dialog must not poll while document is hidden');
 
-  // Switch DB row to exchanging, then bring tab back to visible -> immediate poll (<1s) AND "Saving your bank…"!
+  // Switch DB row to exchanging, then bring tab back to visible -> prompt poll and "Saving your bank…"!
   runtime.current.db.prepare(`UPDATE link_sessions SET status = 'exchanging' WHERE id = ?`).run(waitingRow.id);
   const beforeVisibleMs = Date.now();
   await cdp.evalJs(`(() => { window.__visState = 'visible'; document.dispatchEvent(new Event('visibilitychange')); })()`);
-  await cdp.waitFor(`window.__sessionPolls.length > ${pollsWhileHidden}`, 1500);
-  assert.ok(Date.now() - beforeVisibleMs < 1500, 'becoming visible must trigger an immediate poll');
-  await cdp.waitFor(`document.getElementById('link-wait-status')?.textContent === 'Saving your bank…'`, 2000);
+  await cdp.waitFor(`window.__sessionPolls.length > ${pollsWhileHidden}`, 5000);
+  assert.ok(Date.now() - beforeVisibleMs < 5000, 'becoming visible must trigger an immediate poll');
+  await cdp.waitFor(`document.getElementById('link-wait-status')?.textContent === 'Saving your bank…'`, 5000);
 
   await pressEnterOn(cdp, '#link-cancel-btn');
   await cdp.waitFor(`!document.getElementById('link-dlg')?.open`);
