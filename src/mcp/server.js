@@ -10,7 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
   accountsWithGroups,
-  balanceHistory,
+  balanceHistoryDetailed,
   buildDashboard,
   cashFlowByMonth,
   currentMonth,
@@ -20,6 +20,7 @@ import {
   shiftMonth,
   spendingByCategory,
 } from '../services/dashboard.js';
+import { listProperties, netWorthBreakdown } from '../services/properties.js';
 import { hasManualEntriesTable, loadManualEntries } from '../services/manualEntriesBridge.js';
 import { displayName, listGroups, resolveAccountIds } from '../services/accountSettings.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../services/reports.js';
@@ -30,14 +31,15 @@ import { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE, dashboardHtml } from './ui.js';
 export const SERVER_NAME = 'personal-finance-dashboard';
 export const SERVER_VERSION = readPackageInfo().version;
 
-const INSTRUCTIONS = `The owner's personal finance data, from their own self-hosted app (bank and card accounts linked through Plaid or imported from bank files, plus loans and gifts entered by hand).
+const INSTRUCTIONS = `The owner's personal finance data, from their own self-hosted app (bank and card accounts linked through Plaid or imported from bank files, real estate properties with multi-source valuations, plus loans and gifts entered by hand).
 - When asked to "show my dashboard" or for the big picture, call show_dashboard.
-- For questions, prefer the specific tools: spending_by_category, search_transactions, cash_flow, list_accounts, balance_history, list_manual_entries, data_status.
+- For questions, prefer the specific tools: spending_by_category, search_transactions, cash_flow, list_accounts, balance_history, net_worth_breakdown, list_properties, list_manual_entries, data_status.
 - Cards have short names (nicknames) and the owner can group accounts (e.g. "Business cards"). Tools that take \`account\` accept a nickname, the last 4 digits, the bank name or an id; \`group\` takes a group name.
 - For credit cards (balance, limit, how much of the limit is used, APR, minimum payment, due date, interest paid), call card_details. For interest and fees over time, call interest_report. For any filtered report over dates, accounts, groups, categories or types (spending, income, interest, fees, transfers), call report.
 - APRs, minimum payments and due dates come from the bank through Plaid and may be missing until the owner turns on "interest rates" in the app's Settings; interest actually charged is always available from transactions.
 - Amounts are US dollars. For transactions, positive = money in, negative = money out. Debt balances are positive amounts owed.
 - Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
+- Mortgages are counted in loans and property values in real_estate so home equity is never double-counted.
 - If data_status shows a connection needing attention, mention it: numbers for that bank may be stale.
 - Budgets and alerts are not built yet; say so if asked.`;
 
@@ -98,7 +100,7 @@ export async function createMcpServer({ db, environment, manual, today } = {}) {
     {
       title: 'List accounts',
       description:
-        'Every account with its latest balance and group (cash, credit_cards, loans, investments, other_assets). Credit card and loan balances are amounts owed.',
+        'Every account with its latest balance and group (cash, investments, real_estate, other_assets, credit_cards, loans). Credit card and loan balances are amounts owed.',
       inputSchema: {},
       annotations: { title: 'List accounts', ...READ_ONLY },
     },
@@ -224,15 +226,76 @@ export async function createMcpServer({ db, environment, manual, today } = {}) {
     {
       title: 'Balance history',
       description:
-        'Daily cash, assets, debt and net worth of linked accounts over time (from saved daily balances; history starts when each account was first synced). Optionally for one account.',
+        'Daily cash, investments, real estate, assets, debt and net worth over time (from saved daily balances; history starts when each account was first synced). Flags newly added accounts as events. Optionally for one account.',
       inputSchema: {
-        days: z.number().int().min(2).max(730).optional().describe('How many days back (default 90)'),
+        days: z.union([z.number().int().min(2).max(3650), z.literal('all')]).optional().describe('How many days back (default 90), or "all"'),
         account_id: z.number().int().optional().describe('Only this account (from list_accounts)'),
       },
       annotations: { title: 'Balance history', ...READ_ONLY },
     },
-    async ({ days = 90, account_id: accountId }) =>
-      result({ points: balanceHistory(db, environment, { days, accountId, today: todayFn() }) })
+    async ({ days = 90, account_id: accountId }) => {
+      const hist = balanceHistoryDetailed(db, environment, {
+        days,
+        accountId,
+        manual: getManual(),
+        today: todayFn(),
+      });
+      return result({
+        starts_on: hist.starts_on,
+        current_net_worth_cents: hist.current_net_worth_cents,
+        events: hist.events,
+        points: hist.points,
+      });
+    }
+  );
+
+  server.registerTool(
+    'list_properties',
+    {
+      title: 'Real estate properties',
+      description:
+        'Every linked home or property with address, attributes, Best Estimate value, low-high range, valuation sources, comparable sales summary, linked mortgage balance, and home equity.',
+      inputSchema: {},
+      annotations: { title: 'Real estate properties', ...READ_ONLY },
+    },
+    async () => {
+      const properties = listProperties(db, environment, { today: todayFn() }).map((p) => ({
+        id: p.id,
+        name: p.display_name,
+        address: p.formatted_address,
+        property_type: p.property_type,
+        beds: p.beds,
+        baths: p.baths,
+        sqft: p.sqft,
+        year_built: p.year_built,
+        estimate_strategy: p.estimate_strategy,
+        best_estimate: p.best_estimate,
+        linked_mortgage: p.linked_mortgage,
+        home_equity_cents: p.home_equity_cents,
+        valuation_count: p.valuations.length,
+        latest_valuations: p.valuations.slice(0, 6).map((v) => ({
+          source: v.source,
+          value_cents: v.value_cents,
+          low_cents: v.low_cents,
+          high_cents: v.high_cents,
+          as_of_date: v.as_of_date,
+          comps_count: v.comps.length,
+        })),
+      }));
+      return result({ properties });
+    }
+  );
+
+  server.registerTool(
+    'net_worth_breakdown',
+    {
+      title: 'Net worth breakdown',
+      description:
+        'Exact balance-sheet breakdown matching the dashboard: cash, investments, real estate, other assets, credit cards, loans, owed to people, total assets, total debt, net worth, home equity summary, and history start date.',
+      inputSchema: {},
+      annotations: { title: 'Net worth breakdown', ...READ_ONLY },
+    },
+    async () => result(netWorthBreakdown(db, environment, { manual: getManual(), today: todayFn() }))
   );
 
   server.registerTool(

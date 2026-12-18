@@ -955,7 +955,7 @@ test('PR-09 (Browser, Live Demo): Add account shows the exact turned-off message
   const demoCaps = await cdp.evalJs(`fetch('/api/status').then((r) => r.json()).then((d) => d.capabilities)`);
   assert.deepEqual(
     demoCaps,
-    { plaidSetup: false, linkSessions: true, password: false, diagnostics: false, backups: false, mcpSetup: false },
+    { plaidSetup: false, linkSessions: true, password: false, diagnostics: false, backups: false, mcpSetup: false, realEstateSetup: false },
     'live demo must declare only its tiny linkSessions route group (architecture D12)'
   );
 

@@ -661,6 +661,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       diagnostics: false,
       backups: false,
       mcpSetup: false,
+      realEstateSetup: false,
     });
   } finally {
     linkSessions.retire();
@@ -1175,6 +1176,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           CANARIES.passwordSalt,
           CANARIES.accessToken,
           CANARIES.publicToken,
+          CANARIES.rentcastApiKey,
         ],
         routeCases: {
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
@@ -1230,6 +1232,18 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
             body: { localFilename: 'canary-missing.db', confirm: true },
             failBody: { localFilename: 'canary-missing.db', confirm: false },
           },
+          'GET /api/balance-history': {},
+          'GET /api/properties': {},
+          'POST /api/properties': { body: { address_line1: '100 Main St', city: 'Austin', state: 'TX', postal_code: '78704' }, failBody: {} },
+          'POST /api/properties/:id/update': { params: { id: '999999' }, body: {} },
+          'POST /api/properties/:id/valuations': { params: { id: '999999' }, body: {} },
+          'POST /api/properties/:id/valuations/:valId/delete': { params: { id: '999999', valId: '999999' }, body: {} },
+          'POST /api/properties/:id/refresh': { params: { id: '999999' }, body: {} },
+          'POST /api/properties/:id/delete': { params: { id: '999999' }, body: {} },
+          'GET /api/setup/rentcast': {},
+          'POST /api/setup/rentcast/key': { body: { apiKey: CANARIES.rentcastApiKey }, failBody: { apiKey: '' } },
+          'POST /api/setup/rentcast/settings': { body: { monthlyCap: 40, autoRefresh: true }, failBody: { monthlyCap: 99 } },
+          'POST /api/setup/rentcast/remove': { body: { confirm: true }, failBody: { confirm: false } },
           'GET /api/mcp/status': {},
           'POST /api/mcp/settings': {
             body: { enabled: false },
@@ -1252,7 +1266,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 64, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 76, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

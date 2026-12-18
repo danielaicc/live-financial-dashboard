@@ -301,7 +301,7 @@ test('main port /mcp: full OAuth 2.1 + PKCE, Host/Origin guards, static token mi
   // OAuth token calls /mcp tools cleanly.
   const oauthClient = await connectMcp(`${base}/mcp`, oauthTokens.access_token);
   const { tools } = await oauthClient.listTools();
-  assert.equal(tools.length, 12);
+  assert.equal(tools.length, 14);
   await oauthClient.close();
 
   // Mint a named static Bearer token.
@@ -352,7 +352,7 @@ test('main port /mcp: full OAuth 2.1 + PKCE, Host/Origin guards, static token mi
   assert.equal(revokedOauth.status, 401, 'password change must invalidate OAuth tokens immediately');
 
   const staticStillWorks = await connectMcp(`${base}/mcp`, minted.token);
-  assert.equal((await staticStillWorks.listTools()).tools.length, 12);
+  assert.equal((await staticStillWorks.listTools()).tools.length, 14);
   await staticStillWorks.close();
 
   // Revoking the static token takes effect immediately.
@@ -454,10 +454,10 @@ test('env locks: MCP_ENABLED and MCP_PUBLIC_URL return 409 MANAGED_BY_ENVIRONMEN
 
   // MCP_API_TOKEN works on BOTH main port /mcp and standalone port!
   const mainClient = await connectMcp(`${base}/mcp`, 'k'.repeat(40));
-  assert.equal((await mainClient.listTools()).tools.length, 12);
+  assert.equal((await mainClient.listTools()).tools.length, 14);
   await mainClient.close();
 
   const standaloneClient = await connectMcp(`http://localhost:${addrs.mcp.port}/mcp`, 'k'.repeat(40));
-  assert.equal((await standaloneClient.listTools()).tools.length, 12);
+  assert.equal((await standaloneClient.listTools()).tools.length, 14);
   await standaloneClient.close();
 });

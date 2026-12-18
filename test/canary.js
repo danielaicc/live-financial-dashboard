@@ -18,6 +18,7 @@ export const CANARIES = Object.freeze({
   linkToken: 'CANARY_LINK_TOKEN_2a3b4c5d',
   hostedLinkUrl: 'https://hosted.plaid.com/link/CANARY_HOSTED_LINK_URL_1z2x3c4v',
   itemId: 'CANARY_ITEM_ID_5t6y7u8i',
+  rentcastApiKey: 'CANARY_RENTCAST_API_KEY_4v9b2n7m',
 });
 
 function isNodeTestChildFrame(streamName, chunk) {

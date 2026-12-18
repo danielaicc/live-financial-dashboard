@@ -40,6 +40,7 @@ export function dashboardMarkdown(d) {
     `| Cash | ${money(s.cash_cents)} |`,
   ];
   if (s.investments_cents) lines.push(`| Investments | ${money(s.investments_cents)} |`);
+  if (s.real_estate_cents) lines.push(`| Real estate | ${money(s.real_estate_cents)} |`);
   if (s.other_assets_cents) lines.push(`| Other assets | ${money(s.other_assets_cents)} |`);
   lines.push(`| Credit cards owed | ${money(s.credit_cards_cents)} |`);
   if (s.loans_cents) lines.push(`| Loans owed | ${money(s.loans_cents)} |`);
