@@ -39,14 +39,23 @@ import {
   productionConnectionsUsed,
 } from './services/connections.js';
 import { createApp } from './app.js';
-import { createMcpHttpApp } from './mcp/http.js';
-import { purgeOlderMcpAuthRows } from './mcp/auth.js';
+import { createMcpHttpApp, createMcpRouter, isMcpPath } from './mcp/http.js';
+import {
+  clearStaticTokenUsage,
+  deleteStaticTokenUsage,
+  listAuthorizedApps,
+  listStaticTokenUsage,
+  purgeOlderMcpAuthRows,
+  revokeAllAccess,
+  revokeClient as revokeMcpOAuthClient,
+} from './mcp/auth.js';
 import { createLoginRateLimiter, createWebLogin, purgeOlderWebSessions } from './webAuth.js';
 import { createUpdateChecker, readPackageInfo } from './updates.js';
 import { clientFingerprint, createSettingsStore } from './settings/store.js';
 import { resolveConfig } from './settings/resolve.js';
 import { createPasswordVerifier, hashPassword, validatePassword } from './settings/password.js';
 import { createPasswordRoutes, createPasswordService } from './services/password.js';
+import { createMcpSetupRoutes, createMcpSetupService } from './services/mcpSetup.js';
 import {
   classifyDatabaseLocation,
   createDiagnosticsRoutes,
@@ -214,10 +223,12 @@ function configFingerprint(cfg) {
     mcp: {
       enabled: cfg.mcp.enabled,
       ownerPassphrase: cfg.mcp.ownerPassphrase ?? null,
+      passwordHash: cfg.mcp.passwordHash ?? null,
       apiToken: cfg.mcp.apiToken ?? null,
       publicUrl: cfg.mcp.publicUrl ?? null,
       port: cfg.mcp.port,
       host: cfg.mcp.host,
+      standaloneEnabled: Boolean(cfg.mcp.standaloneEnabled),
     },
   });
   return crypto.createHash('sha256').update(payload).digest('hex');
@@ -608,6 +619,7 @@ export function createRuntime({
             Boolean(cur.rentcast?.apiKey) ||
             Boolean(cur.password) ||
             Boolean(cur.web.publicUrl) ||
+            Boolean(cur.mcp?.enabled || cur.mcp?.publicUrl || cur.mcp?.tokens?.length) ||
             Boolean(cur.onboarding.completedAt);
           if (!hasOtherData) {
             fs.rmSync(store.path, { force: true });
@@ -666,6 +678,7 @@ export function createRuntime({
             Boolean(cur.plaid.secrets.sandbox) ||
             Boolean(cur.plaid.secrets.production) ||
             Boolean(cur.web.publicUrl) ||
+            Boolean(cur.mcp?.enabled || cur.mcp?.publicUrl || cur.mcp?.tokens?.length) ||
             Boolean(cur.onboarding.completedAt);
           if (!hasOtherData) {
             fs.rmSync(store.path, { force: true });
@@ -696,6 +709,73 @@ export function createRuntime({
     );
     settingsMutationQueue = run.catch(() => {});
     return run;
+  }
+
+  async function doMutateMcpAndReload(patch) {
+    const existedBefore = fs.existsSync(store.path);
+    const before = store.read();
+    const beforeEnabled = before.mcp.enabled;
+    const beforePublicUrl = before.mcp.publicUrl;
+
+    store.update((s) => {
+      if (patch.enabled !== undefined) s.mcp.enabled = patch.enabled;
+      if (patch.publicUrl !== undefined) s.mcp.publicUrl = patch.publicUrl;
+    });
+
+    try {
+      return await reload();
+    } catch (err) {
+      try {
+        if (!existedBefore) {
+          const cur = store.read();
+          const hasOtherData =
+            Object.keys(cur.counters.productionConnections).length > 0 ||
+            Boolean(cur.plaid.clientId) ||
+            Boolean(cur.plaid.secrets.sandbox) ||
+            Boolean(cur.plaid.secrets.production) ||
+            Boolean(cur.password) ||
+            Boolean(cur.web.publicUrl) ||
+            Boolean(cur.mcp?.tokens?.length) ||
+            Boolean(cur.onboarding.completedAt);
+          if (!hasOtherData) {
+            fs.rmSync(store.path, { force: true });
+          } else {
+            store.update((s) => {
+              s.mcp.enabled = beforeEnabled;
+              s.mcp.publicUrl = beforePublicUrl;
+            });
+          }
+        } else {
+          store.update((s) => {
+            s.mcp.enabled = beforeEnabled;
+            s.mcp.publicUrl = beforePublicUrl;
+          });
+        }
+      } catch (rbErr) {
+        error('[reload] mcp rollback failed:', rbErr instanceof Error ? rbErr.name : 'Error');
+        if (err && typeof err === 'object') {
+          err.rollbackFailed = true;
+        }
+      }
+      throw err;
+    }
+  }
+
+  function mutateMcpAndReload(patch) {
+    const run = settingsMutationQueue.then(
+      () => doMutateMcpAndReload(patch),
+      () => doMutateMcpAndReload(patch)
+    );
+    settingsMutationQueue = run.catch(() => {});
+    return run;
+  }
+
+  function readLiveStaticTokens() {
+    try {
+      return store.read().mcp.tokens ?? [];
+    } catch {
+      return [];
+    }
   }
 
   const LOOPBACK_REMOTE_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -755,6 +835,92 @@ export function createRuntime({
         return current.webLogin.issueSession(req, res, opts);
       }
       return null;
+    },
+  });
+
+  const mcpSetupService = createMcpSetupService({
+    now,
+    getSnapshot() {
+      const cfg = current ? current.config : resolveCurrentConfig();
+      const pub = store.publicView();
+      const activeDb = current && !current.closed ? current.db : null;
+      const clients = activeDb ? listAuthorizedApps(activeDb) : [];
+      const usageMap = activeDb ? listStaticTokenUsage(activeDb) : new Map();
+      const tokens = (pub.mcp?.tokens ?? []).map((t) => ({
+        id: t.id,
+        name: t.name,
+        createdAt: t.createdAt,
+        lastUsedAt: usageMap.get(t.id) ?? null,
+      }));
+      const envLocked = cfg.mcp.enabledManagedBy === 'environment' || cfg.mcp.publicUrlManagedBy === 'environment';
+      const lockedReason = envLocked
+        ? cfg.cloudHost
+          ? `Managed by environment variables in ${cfg.cloudHost}'s settings. Change them there and restart the app.`
+          : 'Managed by MCP_ENABLED / MCP_PUBLIC_URL in your .env file. Change them there and restart the app.'
+        : null;
+      return {
+        enabledManagedBy: cfg.mcp.enabledManagedBy,
+        publicUrlManagedBy: cfg.mcp.publicUrlManagedBy,
+        lockedReason,
+        enabled: Boolean(cfg.mcp.enabled),
+        configuredEnabled: Boolean(cfg.mcp.configuredEnabled),
+        hasPassword: Boolean(cfg.web.hasPassword),
+        publicUrl: cfg.mcp.publicUrl ?? null,
+        knownHttpsUrl: cfg.knownHttpsUrl ?? null,
+        mainPort: mainServer?.address()?.port ?? cfg.port,
+        localStdioPath: path.join(rootDir, 'src', 'mcp', 'stdio.js'),
+        standalonePort: cfg.mcp.standaloneEnabled ? (mcpServer?.address()?.port ?? cfg.mcp.port) : null,
+        envTokenSet: Boolean(cfg.mcp.apiToken),
+        clients,
+        tokens,
+      };
+    },
+    saveSettingsAndReload: mutateMcpAndReload,
+    addToken(record) {
+      store.update((s) => {
+        s.mcp.tokens.push(record);
+      });
+    },
+    revokeToken(tokenId) {
+      let removed = false;
+      store.update((s) => {
+        const before = s.mcp.tokens.length;
+        s.mcp.tokens = s.mcp.tokens.filter((t) => t.id !== tokenId);
+        removed = s.mcp.tokens.length < before;
+      });
+      if (removed && current && !current.closed) {
+        deleteStaticTokenUsage(current.db, tokenId);
+      }
+      return removed;
+    },
+    revokeClient(clientId) {
+      if (!current || current.closed) return { clients: 0, tokens: 0, codes: 0 };
+      return revokeMcpOAuthClient(current.db, clientId);
+    },
+    revokeAllClients({ includeTokens = false } = {}) {
+      const res = current && !current.closed ? revokeAllAccess(current.db) : { tokens: 0, clients: 0 };
+      let staticTokensRemoved = 0;
+      if (includeTokens) {
+        store.update((s) => {
+          staticTokensRemoved = s.mcp.tokens.length;
+          s.mcp.tokens = [];
+        });
+        if (current && !current.closed) {
+          clearStaticTokenUsage(current.db);
+        }
+      }
+      return { ...res, staticTokensRemoved };
+    },
+    isRemoteRequest(req) {
+      if (req?.isPublicListener) return true;
+      if (current?.webLogin) return current.webLogin.isRemote(req);
+      const remoteAddr = req?.socket?.remoteAddress;
+      if (remoteAddr && !LOOPBACK_REMOTE_ADDRS.has(remoteAddr)) return true;
+      return false;
+    },
+    isRecentSignIn(req) {
+      if (!current?.webLogin) return true;
+      return current.webLogin.checkRecentSignIn(req);
     },
   });
 
@@ -1422,6 +1588,49 @@ export function createRuntime({
         now,
       });
       const backupRoutes = createBackupRoutes({ backupsService });
+      const mcpSetupRoutes = createMcpSetupRoutes({ mcpSetupService });
+
+      const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+      const publicHostnames = new Set(
+        config.allowedHosts
+          .map((h) => h.trim().toLowerCase())
+          .filter((h) => h && h !== '*' && !LOCAL_HOSTS.has(h))
+      );
+
+      let mcpMainMiddleware;
+      if (config.mcp.enabled && config.web.hasPassword) {
+        const mcpMainRouter = createMcpRouter({
+          db,
+          environment: config.plaid.env,
+          publicUrl: config.mcp.publicUrl || config.knownHttpsUrl || undefined,
+          getBaseUrl: () => {
+            const addr = mainServer?.address?.();
+            return addr && typeof addr === 'object' && addr.port ? `http://localhost:${addr.port}` : null;
+          },
+          ownerPassphrase: config.mcp.ownerPassphrase,
+          verifyPassword,
+          passwordChangedAt: config.mcp.passwordChangedAt,
+          getPasswordChangedAt: getActivePasswordChangedAt,
+          rateLimiter,
+          now,
+          apiToken: config.mcp.apiToken,
+          getStaticTokens: readLiveStaticTokens,
+          publicHostnames,
+          port: config.port,
+        });
+        mcpMainMiddleware = mcpMainRouter.middleware;
+        gen.refreshMcpBaseUrl = () => mcpMainRouter.refresh();
+      } else {
+        const disabledMsg = !config.web.hasPassword
+          ? 'AI agent (MCP) access requires a dashboard password first.'
+          : 'AI agent (MCP) access is turned off.';
+        mcpMainMiddleware = (req, res, next) => {
+          if (!isMcpPath(req.path)) return next();
+          return res.status(403).json({ error: disabledMsg });
+        };
+      }
+
+      const preAuthRoutes = [(targetApp) => targetApp.use(mcpMainMiddleware)];
 
       const rentcastService = createRentCastService({
         provider: propertyProvider,
@@ -1493,6 +1702,7 @@ export function createRuntime({
         linkSessionRoutes,
         passwordRoutes,
         backupRoutes,
+        mcpSetupRoutes,
         rentcastRoutes,
       ];
       const extra = createRouteGroups
@@ -1520,6 +1730,7 @@ export function createRuntime({
         getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
         refreshProperty: (id) => rentcastService.refreshProperty(db, config.plaid.env, id),
         allowedHosts: config.allowedHosts,
+        preAuthRoutes,
         routes: [...builtInRoutes, ...(extra.routes || [])],
         capabilities: {
           plaidSetup: true,
@@ -1527,13 +1738,14 @@ export function createRuntime({
           linkSessions: true,
           password: true,
           backups: true,
+          mcpSetup: true,
           realEstateSetup: true,
           ...(extra.capabilities || {}),
         },
       });
       gen.app = app;
 
-      if (config.mcp.enabled) {
+      if (config.mcp.enabled && config.mcp.standaloneEnabled) {
         const mcp = createMcpApp({
           db,
           environment: config.plaid.env,
@@ -1543,6 +1755,8 @@ export function createRuntime({
           getPasswordChangedAt: getActivePasswordChangedAt,
           rateLimiter,
           now,
+          getStaticTokens: readLiveStaticTokens,
+          publicHostnames,
         });
         mcpApp = mcp.app;
         mcpUrl = mcp.mcpUrl;
@@ -1569,6 +1783,7 @@ export function createRuntime({
       const mainAddr = await listenServer(srv, config.port, config.host, 'Personal Finance Dashboard');
       mainServer = srv;
       started = true;
+      initialGen.refreshMcpBaseUrl?.();
 
       if (config.web.enabled) {
         const pubSrv = http.createServer((req, res) => dispatchWeb(req, res, { isPublicListener: true }));
@@ -1578,7 +1793,7 @@ export function createRuntime({
         activePublicPort = pubAddr?.port ?? config.web.port;
       }
 
-      if (config.mcp.enabled) {
+      if (config.mcp.enabled && config.mcp.standaloneEnabled) {
         const mSrv = http.createServer(dispatchMcp);
         await listenServer(mSrv, config.mcp.port, config.mcp.host, 'AI agent (MCP) server');
         mcpServer = mSrv;
@@ -1604,12 +1819,16 @@ export function createRuntime({
         log(`Web app from other devices (password required): ${config.web.publicUrl}`);
       }
       if (config.mcp.enabled) {
-        log(`AI agent (MCP) server: ${initialGen.mcpUrl?.href ?? `http://${config.mcp.host}:${config.mcp.port}/mcp`}`);
-        if (!config.mcp.publicUrl) {
-          log('  (this computer only; set MCP_PUBLIC_URL to use it from anywhere, see docs/MCP.md)');
+        const mainMcpUrl = `${config.mcp.publicUrl || config.knownHttpsUrl || `http://localhost:${mainAddr?.port ?? config.port}`}/mcp`;
+        log(`AI agent (MCP) endpoint: ${mainMcpUrl}`);
+        if (config.mcp.standaloneEnabled) {
+          log(`AI agent (MCP) standalone port: ${initialGen.mcpUrl?.href ?? `http://${config.mcp.host}:${config.mcp.port}/mcp`}`);
+        }
+        if (!config.mcp.publicUrl && !config.knownHttpsUrl) {
+          log('  (this computer only; set a public https URL in Banks & sync or MCP_PUBLIC_URL to use it from anywhere, see docs/MCP.md)');
         }
       } else {
-        log('AI agent (MCP) server is off. Run `npm run mcp:setup` to turn it on (see docs/MCP.md).');
+        log('AI agent (MCP) server is off. Turn it on in Banks & sync (see docs/MCP.md).');
       }
 
       if (Number.isInteger(config.web.passwordChangedAt)) {
@@ -1703,7 +1922,8 @@ export function createRuntime({
       // Open any new ports BEFORE staging/closing/replacing DB files on disk.
       // A taken port fails here with nothing swapped and nothing closed or written.
       const wantPublicKey = nextConfig.web.enabled ? `${nextConfig.host}:${nextConfig.web.port}` : null;
-      const wantMcpKey = nextConfig.mcp.enabled ? `${nextConfig.mcp.host}:${nextConfig.mcp.port}` : null;
+      const wantMcpKey =
+        nextConfig.mcp.enabled && nextConfig.mcp.standaloneEnabled ? `${nextConfig.mcp.host}:${nextConfig.mcp.port}` : null;
 
       if (wantPublicKey && wantPublicKey !== publicListenKey) {
         openedPublicServer = http.createServer((req, res) => dispatchWeb(req, res, { isPublicListener: true }));

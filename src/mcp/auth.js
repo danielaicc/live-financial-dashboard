@@ -39,6 +39,8 @@ export function secretsEqual(a, b) {
   return crypto.timingSafeEqual(sha256(a), sha256(b));
 }
 
+export const hashTokenHex = (s) => hashHex(s);
+
 export function ensureAuthTables(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
@@ -63,11 +65,34 @@ export function ensureAuthTables(db) {
       resource    TEXT,
       expires_at  INTEGER NOT NULL,
       created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS mcp_api_token_usage (
+      token_id     TEXT PRIMARY KEY,
+      last_used_at TEXT NOT NULL
     );`);
 }
 
 function hasTable(targetDb, name) {
   return Boolean(targetDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+}
+
+function isAllowedOrigin(originHeader, hostHeader, publicHostnames) {
+  let originUrl;
+  try {
+    originUrl = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+  const originHostname = originUrl.hostname.toLowerCase();
+  if (publicHostnames?.has?.(originHostname)) return true;
+  if (!hostHeader) return false;
+  try {
+    const expected = new URL(`${originUrl.protocol}//${hostHeader}`);
+    return originUrl.host.toLowerCase() === expected.host.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -104,12 +129,17 @@ export function createOAuthProvider({
   rateLimiter,
   now = () => Date.now(),
   apiToken,
+  staticTokens = [],
+  getStaticTokens,
+  publicHostnames,
   approvePath = '/authorize/approve',
 }) {
   if (!ownerPassphrase && !verifyPassword) throw new Error('APP_PASSWORD is required.');
   ensureAuthTables(db);
   const currentMinCreatedAt =
     typeof getPasswordChangedAt === 'function' ? () => getPasswordChangedAt() : () => passwordChangedAt;
+  const currentStaticTokens =
+    typeof getStaticTokens === 'function' ? () => getStaticTokens() : () => staticTokens;
   const currentNowSeconds = () => Math.floor(now() / 1000);
   const checkPassword = verifyPassword || ((candidate) => secretsEqual(candidate, ownerPassphrase));
   const pending = new Map();
@@ -261,6 +291,23 @@ export function createOAuthProvider({
       if (apiToken && secretsEqual(token, apiToken)) {
         return { token, clientId: 'api-token', scopes: [], expiresAt: currentNowSeconds() + 3600 };
       }
+      const namedTokens = currentStaticTokens() ?? [];
+      if (namedTokens.length > 0 && typeof token === 'string' && token.length > 0) {
+        const candidateHash = hashHex(token);
+        for (const t of namedTokens) {
+          if (t?.hash && secretsEqual(candidateHash, t.hash)) {
+            try {
+              const iso = new Date(now()).toISOString();
+              db.prepare(
+                'INSERT INTO mcp_api_token_usage (token_id, last_used_at) VALUES (?, ?) ON CONFLICT(token_id) DO UPDATE SET last_used_at = excluded.last_used_at'
+              ).run(t.id, iso);
+            } catch {
+              // Usage timestamp is informational only; never block read access on write failure.
+            }
+            return { token, clientId: `static:${t.id}`, scopes: [], expiresAt: currentNowSeconds() + 3600 };
+          }
+        }
+      }
       const row = db
         .prepare(
           `SELECT *, CAST(strftime('%s', created_at) AS INTEGER) AS created_at_epoch
@@ -294,6 +341,19 @@ export function createOAuthProvider({
   approveRouter.post(approvePath, express.urlencoded({ extended: false, limit: '10kb' }), async (req, res, next) => {
     try {
       noFraming(res);
+      const fetchSite = req.headers['sec-fetch-site'];
+      if (typeof fetchSite === 'string' && fetchSite.trim()) {
+        const site = fetchSite.trim().toLowerCase();
+        if (site !== 'same-origin' && site !== 'none') {
+          return res.status(403).type('html').send(messagePage('Cross-site request blocked.'));
+        }
+      }
+      const origin = req.headers.origin;
+      if (typeof origin === 'string' && origin.trim()) {
+        if (!isAllowedOrigin(origin.trim(), req.headers.host || '', publicHostnames)) {
+          return res.status(403).type('html').send(messagePage('Cross-site request blocked.'));
+        }
+      }
       const { request_id: id, passphrase, decision } = req.body ?? {};
       const p = typeof id === 'string' ? pending.get(id) : null;
       if (!p || p.expiresAt < now()) {
@@ -358,6 +418,16 @@ export function listAuthorizedApps(db) {
     .map((r) => ({ clientId: r.client_id, name: JSON.parse(r.info_json).client_name ?? '(unnamed app)', createdAt: r.created_at, liveTokens: r.live_tokens }));
 }
 
+export function revokeClient(db, clientId) {
+  ensureAuthTables(db);
+  return db.transaction(() => {
+    const tokens = db.prepare('DELETE FROM mcp_oauth_tokens WHERE client_id = ?').run(clientId).changes;
+    const codes = db.prepare('DELETE FROM mcp_oauth_codes WHERE client_id = ?').run(clientId).changes;
+    const clients = db.prepare('DELETE FROM mcp_oauth_clients WHERE client_id = ?').run(clientId).changes;
+    return { tokens, codes, clients };
+  })();
+}
+
 export function revokeAllAccess(db) {
   ensureAuthTables(db);
   return db.transaction(() => {
@@ -366,6 +436,25 @@ export function revokeAllAccess(db) {
     const clients = db.prepare('DELETE FROM mcp_oauth_clients').run().changes;
     return { tokens, clients };
   })();
+}
+
+export function listStaticTokenUsage(db) {
+  ensureAuthTables(db);
+  const map = new Map();
+  for (const row of db.prepare('SELECT token_id, last_used_at FROM mcp_api_token_usage').all()) {
+    map.set(row.token_id, row.last_used_at);
+  }
+  return map;
+}
+
+export function deleteStaticTokenUsage(db, tokenId) {
+  ensureAuthTables(db);
+  return db.prepare('DELETE FROM mcp_api_token_usage WHERE token_id = ?').run(tokenId).changes;
+}
+
+export function clearStaticTokenUsage(db) {
+  ensureAuthTables(db);
+  return db.prepare('DELETE FROM mcp_api_token_usage').run().changes;
 }
 
 function noFraming(res) {

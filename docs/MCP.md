@@ -21,92 +21,68 @@ data, or see your Plaid keys, bank tokens or password.
 
 ## How it is kept private
 
-- The MCP server is **off** until you turn it on, and runs on its own port
-  (3100), separate from the web app.
-- **Every AI app must sign in.** When you add the connector, a page from your
-  own server asks for your dashboard password (`APP_PASSWORD`). Each app gets
-  its own access that renews itself; only fingerprints (hashes) of it are
-  stored. Wrong passwords are rate-limited.
-- AI apps run in the cloud, so they can only reach your dashboard through a
-  public **https** address that you set up. Nothing is exposed until you do.
-- You can cut off every connected app at any time with
-  `npm run mcp:revoke -- --all`.
+- The MCP server is **off** until you turn it on in **Banks & sync → AI Agent (MCP)**
+  (or via `MCP_ENABLED=true` in `.env`).
+- **Served on the main app address (`/mcp`).** Single-port cloud hosts (Render,
+  Railway, Fly.io) and single-tunnel setups work out of the box without opening a
+  second port. The older standalone port (`3100`) still works when configured.
+- **A dashboard password is required.** Without a password set, `/mcp` and the
+  OAuth routes refuse every request (`403`). When you add a connector, a page
+  from your own server asks for your dashboard password. Each app gets its own
+  access that renews itself; only SHA-256 hashes are stored, and wrong passwords
+  are rate-limited.
+- **Optional named static Bearer tokens** can be minted and revoked right in the
+  dashboard (shown once, stored hashed only). Changing your dashboard password
+  immediately disconnects OAuth AI apps; static tokens stay active until you
+  revoke them explicitly.
+- You can disconnect individual apps or cut off every connected app and named
+  token at any time from **Banks & sync → AI Agent (MCP)** (or with
+  `npm run mcp:revoke -- --all` from a terminal).
 
 Remember that whatever an AI app reads from your dashboard is sent to that
 AI provider as part of your chat.
 
-## Setup
+## Setup (in the app — recommended)
 
-### 1. Turn it on
+1. Open **Banks & sync** in your dashboard.
+2. If you haven't set a dashboard password yet, create one in **Sign-in password**
+   (or set `APP_PASSWORD` in `.env` / your cloud host's environment variables).
+3. Under **AI Agent (MCP)**, click **Turn on AI access**.
+4. If you are running on Render, Railway, Fly.io, or behind a tunnel with
+   `WEB_PUBLIC_URL`, your ready-to-use **Connector URL** (`https://<your-address>/mcp`)
+   appears automatically. Otherwise, enter your public HTTPS address (or use the
+   **Local desktop (stdio)** tab for agents on the same computer).
+5. Pick your AI app tab and copy the pre-filled setup snippet:
+   - **Claude (web, desktop, mobile):** In **Settings → Connectors**, add a custom
+     connector named *Finances*, paste the Connector URL, and approve with your
+     dashboard password.
+   - **ChatGPT:** Add a custom MCP connector with the Connector URL and OAuth
+     sign-in (some plans require developer mode first).
+   - **Claude Code / CLI:** Copy and run:
+     ```sh
+     claude mcp add --transport http finances https://finance.example.com/mcp
+     ```
+   - **Local desktop agents (Claude Desktop, Cursor, Windsurf, Antigravity):**
+     Copy the pre-filled `mcpServers` JSON using your exact path to
+     `src/mcp/stdio.js` (no internet exposure or password needed).
+   - **Static Bearer token:** Mint a named read-only token directly in the tab
+     for scripts or clients that only accept `Authorization: Bearer <token>`.
+     Copy it immediately — it is shown once and stored hashed only.
 
-**Node.js:**
+## Alternative: environment variables & standalone port (3100)
 
-```sh
-npm run mcp:setup
-```
+If you prefer managing AI access in `.env` instead of the UI:
 
-**Docker:** add `MCP_ENABLED=true` to `.env`, then `docker compose up -d`.
-
-### 2. Give the MCP server a public https address
-
-Use any method from [HOSTING.md](HOSTING.md), pointed at port **3100**:
-
-- **Tailscale Funnel:** `tailscale funnel --bg 3100`. If the web dashboard
-  already uses your Tailscale address, put this one on another port:
-  `tailscale funnel --bg --https=8443 3100`, which gives
-  `https://my-computer.example.ts.net:8443`.
-- **Cloudflare Tunnel:** a second public hostname, for example
-  `finance-ai.example.com`, pointing to `http://localhost:3100`.
-- **Caddy on a server:** a second site block with
-  `reverse_proxy 127.0.0.1:3100`.
-
-Save the address and restart the app:
-
-```sh
-npm run mcp:setup -- https://finance-ai.example.com
-```
-
-(Docker: set `MCP_PUBLIC_URL=https://finance-ai.example.com` in `.env`, then
-`docker compose up -d`.)
-
-Check: opening the address in a browser should say *Personal Finance
-Dashboard MCP server*. Your **connector URL** is the address plus `/mcp`.
-
-### 3. Connect your AI apps
-
-**Claude (web, desktop and phone).** In **Settings → Connectors**, add a
-custom connector, name it *Finances* and paste your connector URL. When you
-connect, a page from your server asks to allow access: enter your dashboard
-password and click **Allow**. Try "Show my finance dashboard".
-
-**ChatGPT and other apps.** Add a custom MCP connector with your connector
-URL and OAuth sign-in (some plans need developer mode turned on first).
-Approve with your password the same way.
-
-**Claude Code** and other tools that support OAuth:
-
-```sh
-claude mcp add --transport http finances https://finance-ai.example.com/mcp
-```
-
-Tools that only accept a fixed header can use
-`Authorization: Bearer <MCP_API_TOKEN>`, where the token is the
-`MCP_API_TOKEN` line that `npm run mcp:setup` wrote to `.env`. Treat it like
-a password.
-
-**On the same computer** (a desktop AI app, no internet address needed). Add
-this to the app's MCP configuration, with the real path to your folder:
-
-```json
-{
-  "mcpServers": {
-    "finances": {
-      "command": "node",
-      "args": ["/path/to/live-financial-dashboard/src/mcp/stdio.js"]
-    }
-  }
-}
-```
+- Set `MCP_ENABLED=true` (requires `APP_PASSWORD` or an in-app password).
+- Optionally set `MCP_PUBLIC_URL=https://finance-ai.example.com` (otherwise the
+  dashboard uses `WEB_PUBLIC_URL` or your cloud host's HTTPS URL).
+- Optionally set `MCP_API_TOKEN` (32+ characters) for a fixed read-only header
+  token. Tokens set in `.env` are shown read-only in the UI and can only be
+  changed or removed in `.env`.
+- On local/VPS setups, `npm run mcp:setup` still writes `.env` for you, and the
+  standalone port `3100` (`MCP_PORT`) continues to work alongside `/mcp` on the
+  main port. Set `MCP_STANDALONE=false` (or `MCP_PORT=none`) to disable the
+  extra listener; cloud hosts disable it automatically unless `MCP_PORT` is set.
 
 ## The tools
 

@@ -1207,9 +1207,37 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: { confirm: true },
             failBody: { confirm: false },
           },
+          // Issue #26 / #76 AI Agent (MCP) setup routes (6)
+          'GET /api/mcp/status': { expectedStatus: 200 },
+          'POST /api/mcp/settings': {
+            expectedStatus: 200,
+            body: { enabled: false },
+            failBody: { publicUrl: 'http://insecure.example.com' },
+          },
+          'POST /api/mcp/tokens': {
+            expectedStatus: 201,
+            body: { name: 'Diagnostics Canary Token' },
+            failBody: { name: '' },
+          },
+          'POST /api/mcp/tokens/:id/revoke': {
+            expectedStatus: 404,
+            cannotSucceedReason: 'revoking a missing token id returns 404 (200 path swept in canary.test.js and mcp-main-port.test.js)',
+            params: { id: 'tok_missing_diag' },
+            body: {},
+          },
+          'POST /api/mcp/clients/:clientId/revoke': {
+            expectedStatus: 404,
+            cannotSucceedReason: 'revoking a missing client id returns 404 (200 path swept in canary.test.js and mcp-main-port.test.js)',
+            params: { clientId: 'client_missing_diag' },
+            body: {},
+          },
+          'POST /api/mcp/clients/revoke-all': {
+            expectedStatus: 200,
+            body: {},
+          },
         },
       });
-      assert.equal(routeCount, 70, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 76, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

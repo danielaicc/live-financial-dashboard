@@ -660,6 +660,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       password: false,
       diagnostics: false,
       backups: false,
+      mcpSetup: false,
       realEstateSetup: false,
     });
   } finally {
@@ -1243,9 +1244,29 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           'POST /api/setup/rentcast/key': { body: { apiKey: CANARIES.rentcastApiKey }, failBody: { apiKey: '' } },
           'POST /api/setup/rentcast/settings': { body: { monthlyCap: 40, autoRefresh: true }, failBody: { monthlyCap: 99 } },
           'POST /api/setup/rentcast/remove': { body: { confirm: true }, failBody: { confirm: false } },
+          'GET /api/mcp/status': {},
+          'POST /api/mcp/settings': {
+            body: { enabled: false },
+            failBody: { publicUrl: 'http://insecure.example.com' },
+          },
+          'POST /api/mcp/tokens': {
+            body: { name: 'Canary Swept Token' },
+            failBody: { name: '' },
+          },
+          'POST /api/mcp/tokens/:id/revoke': {
+            params: { id: 'tok_missing_canary' },
+            body: {},
+          },
+          'POST /api/mcp/clients/:clientId/revoke': {
+            params: { clientId: 'client_missing_canary' },
+            body: {},
+          },
+          'POST /api/mcp/clients/revoke-all': {
+            body: {},
+          },
         },
       });
-      assert.equal(routeCount, 70, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 76, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

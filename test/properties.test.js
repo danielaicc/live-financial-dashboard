@@ -259,7 +259,7 @@ test('RentCast monthly call cap returns 429 before calling provider and never ec
     assert.equal(fakeProvider.calls.length, 1, 'provider must not be called past monthly cap');
   } finally {
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
