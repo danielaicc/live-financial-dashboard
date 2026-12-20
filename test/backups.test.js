@@ -1543,4 +1543,107 @@ test('portable backup (pfd-backup-json-v2): Node download, inspect, restore, val
   const crossRestore = restorePortableSnapshot(runtime.current.db, crossEnvSnap, { preserveLiveConnections: true });
   assert.equal(crossRestore.preservedConnectionsCount, 0);
   assert.equal(crossRestore.connectionsCount, 1);
+
+  // Portable format defaults to pbkdf2-sha256 (600,000 iterations) for WebCrypto & Cloudflare Free-plan compat
+  assert.equal(envCheck.header.kdf, 'pbkdf2-sha256');
+  assert.equal(envCheck.header.iterations, 600_000);
+
+  // Out-of-range PBKDF2 iterations -> 400 CORRUPT_BACKUP
+  for (const badIter of [5000, 9_999_999]) {
+    const badPbkdf2Header = Buffer.from(
+      JSON.stringify({
+        format: PORTABLE_FORMAT,
+        cipher: 'aes-256-gcm',
+        kdf: 'pbkdf2-sha256',
+        iterations: badIter,
+        salt: Buffer.alloc(16, 4).toString('base64url'),
+        iv: Buffer.alloc(12, 5).toString('base64url'),
+        compression: 'gzip',
+      }),
+      'utf8'
+    );
+    const badLen = Buffer.alloc(4);
+    badLen.writeUInt32BE(badPbkdf2Header.length, 0);
+    const badBuf = Buffer.concat([BACKUP_MAGIC, badLen, badPbkdf2Header, Buffer.alloc(32, 6)]);
+    const badRes = await reqJson(base, '/api/backups/inspect', {
+      method: 'POST',
+      body: { dataBase64: badBuf.toString('base64'), passphrase: pass },
+    });
+    assert.equal(badRes.status, 400);
+    assert.equal(badRes.json.code, 'CORRUPT_BACKUP');
+  }
+
+  // Byte-for-byte WebCrypto <-> Node interop (Node -> WebCrypto decrypt, WebCrypto -> Node decrypt & restore)
+  const { decodePortablePayload, encodePortablePayload } = await import('../src/services/backupPortable.js');
+  const hLen = portableBuf.readUInt32BE(BACKUP_MAGIC.length);
+  const hStart = BACKUP_MAGIC.length + 4;
+  const tStart = hStart + hLen;
+  const dStart = tStart + 16;
+  const hdr = JSON.parse(portableBuf.subarray(hStart, tStart).toString('utf8'));
+  const aad = portableBuf.subarray(0, tStart);
+  const tag = portableBuf.subarray(tStart, dStart);
+  const ct = portableBuf.subarray(dStart);
+  const wcCombined = new Uint8Array(ct.length + tag.length);
+  wcCombined.set(ct, 0);
+  wcCombined.set(tag, ct.length);
+  const baseKey = await globalThis.crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  const aesKey = await globalThis.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: Buffer.from(hdr.salt, 'base64url'), iterations: hdr.iterations, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt']
+  );
+  const wcGzip = new Uint8Array(
+    await globalThis.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: Buffer.from(hdr.iv, 'base64url'), additionalData: aad, tagLength: 128 },
+      aesKey,
+      wcCombined
+    )
+  );
+  const wcDecodedSnap = await decodePortablePayload(wcGzip);
+  assert.equal(wcDecodedSnap.tables.transactions.length, 1);
+
+  // WebCrypto encrypt -> Node decrypt & restore
+  const freshGzip = await encodePortablePayload(wcDecodedSnap);
+  const wcSalt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const wcIv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const wcEncKey = await globalThis.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: wcSalt, iterations: 600_000, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt']
+  );
+  const wcHdrObj = {
+    format: PORTABLE_FORMAT,
+    cipher: 'aes-256-gcm',
+    kdf: 'pbkdf2-sha256',
+    iterations: 600_000,
+    salt: Buffer.from(wcSalt).toString('base64url'),
+    iv: Buffer.from(wcIv).toString('base64url'),
+    compression: 'gzip',
+    appVersion: '1.1.0',
+    mode: 'real',
+  };
+  const wcHdrBytes = Buffer.from(JSON.stringify(wcHdrObj), 'utf8');
+  const wcLenBuf = Buffer.alloc(4);
+  wcLenBuf.writeUInt32BE(wcHdrBytes.length, 0);
+  const wcAad = Buffer.concat([BACKUP_MAGIC, wcLenBuf, wcHdrBytes]);
+  const wcEncrypted = new Uint8Array(
+    await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv: wcIv, additionalData: wcAad, tagLength: 128 }, wcEncKey, freshGzip)
+  );
+  const wcTag = Buffer.from(wcEncrypted.subarray(wcEncrypted.byteLength - 16));
+  const wcCt = Buffer.from(wcEncrypted.subarray(0, wcEncrypted.byteLength - 16));
+  const wcEnvelope = Buffer.concat([wcAad, wcTag, wcCt]);
+  const nodeFromWc = await decryptBackupEnvelope(wcEnvelope, pass);
+  assert.equal(nodeFromWc.kind, 'portable');
+  assert.equal(nodeFromWc.snapshot.tables.transactions.length, 1);
+
+  const wcRestoreRes = await reqJson(base, '/api/backups/restore', {
+    method: 'POST',
+    body: { dataBase64: wcEnvelope.toString('base64'), passphrase: pass, confirm: true },
+  });
+  assert.equal(wcRestoreRes.status, 200);
+  assert.equal(runtime.current.db.prepare('SELECT COUNT(*) FROM transactions').pluck().get(), 1);
 });

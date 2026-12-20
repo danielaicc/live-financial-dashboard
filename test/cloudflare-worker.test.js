@@ -1470,3 +1470,191 @@ test('Cloudflare diagnostics endpoints report Workers metadata and leak zero sec
   }
 });
 
+test('Cloudflare Free-plan clientEncrypt download -> WebCrypto encrypt/decrypt -> portableGzipBase64 inspect & restore round-trip', { timeout: 30_000 }, async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  t.after(() => cleanup());
+
+  let nowMs = Date.parse('2026-12-20T18:00:00Z');
+  const storage = createFakeDoStorage();
+  const ctrl = createDashboardController(
+    { storage },
+    { ASSETS: createFakeAssets(), APP_PASSWORD: PASSWORD },
+    { migrations: loadMigrations(), fetchImpl: async () => new Response('{}'), now: () => nowMs }
+  );
+  ctrl.store.update((s) => {
+    s.plaid.clientId = '64freeplanclient01234567';
+    s.plaid.secrets.production = 'cf-free-secret-KEEP';
+    s.plaid.verifiedAt.production = '2026-12-19T00:00:00.000Z';
+    s.plaid.plan = 'trial';
+    s.plaid.liveSince = '2026-12-19T00:00:00.000Z';
+  });
+  const cId = Number(
+    ctrl.db
+      .prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, sync_cursor)
+         VALUES ('plaid', 'production', 'item_fp_1', 'access-prod-FP-1', 'Free Plan Bank', 'cursor-fp-1')`
+      )
+      .run().lastInsertRowid
+  );
+  const aId = Number(
+    ctrl.db
+      .prepare(
+        `INSERT INTO accounts (connection_id, provider_account_id, name, type, subtype, kind)
+         VALUES (?, 'acct_fp_1', 'Checking', 'depository', 'checking', 'asset')`
+      )
+      .run(cId).lastInsertRowid
+  );
+  ctrl.db
+    .prepare(
+      `INSERT INTO transactions (account_id, source, provider_transaction_id, date, amount_cents, description)
+       VALUES (?, 'plaid', 'tx_fp_1', '2026-12-18', -1999, 'Cloud Snack')`
+    )
+    .run(aId);
+
+  const loginRes = await ctrl.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie = extractCookie(loginRes);
+
+  // 1. clientEncrypt download returns gzipped portable payload with X-Backup-Client-Encrypt: true (zero server KDF)
+  const dlRes = await ctrl.fetch(
+    makeReq('/api/backups/download', {
+      method: 'POST',
+      cookie,
+      body: { clientEncrypt: true },
+    })
+  );
+  assert.equal(dlRes.status, 200);
+  assert.equal(dlRes.headers.get('cache-control'), 'no-store');
+  assert.equal(dlRes.headers.get('x-backup-client-encrypt'), 'true');
+  assert.equal(dlRes.headers.get('x-backup-encrypted'), 'false');
+  assert.equal(dlRes.headers.get('x-backup-mode'), 'real');
+  assert.equal(dlRes.headers.get('x-backup-app-version'), '1.1.0');
+  const rawGzip = new Uint8Array(await dlRes.arrayBuffer());
+
+  // 2. Encrypt & decrypt locally with WebCrypto PBKDF2-SHA256 (600,000 iterations) + AES-256-GCM
+  const pass = 'webcrypto-freeplan-pass-2026';
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const baseKey = await globalThis.crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  const aesKey = await globalThis.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: 600_000, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+  const hdrObj = {
+    format: 'pfd-backup-json-v2',
+    cipher: 'aes-256-gcm',
+    kdf: 'pbkdf2-sha256',
+    iterations: 600_000,
+    salt: Buffer.from(salt).toString('base64url'),
+    iv: Buffer.from(iv).toString('base64url'),
+    compression: 'gzip',
+    appVersion: dlRes.headers.get('x-backup-app-version'),
+    createdAt: dlRes.headers.get('x-backup-created-at'),
+    mode: dlRes.headers.get('x-backup-mode'),
+  };
+  const hdrBytes = Buffer.from(JSON.stringify(hdrObj), 'utf8');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(hdrBytes.length, 0);
+  const aad = Buffer.concat([BACKUP_MAGIC, lenBuf, hdrBytes]);
+  const encCombined = new Uint8Array(
+    await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, aesKey, rawGzip)
+  );
+  const envelope = Buffer.concat([
+    aad,
+    Buffer.from(encCombined.subarray(encCombined.byteLength - 16)),
+    Buffer.from(encCombined.subarray(0, encCombined.byteLength - 16)),
+  ]);
+
+  // Verify Node decryptBackupEnvelope accepts the WebCrypto envelope too
+  const nodeCheck = await decryptBackupEnvelope(envelope, pass);
+  assert.equal(nodeCheck.kind, 'portable');
+  assert.equal(nodeCheck.header.kdf, 'pbkdf2-sha256');
+  assert.equal(nodeCheck.header.iterations, 600_000);
+
+  // Decrypt locally -> send portableGzipBase64 (never sending passphrase to Cloudflare)
+  const ct = envelope.subarray(aad.length + 16);
+  const tag = envelope.subarray(aad.length, aad.length + 16);
+  const decInput = new Uint8Array(ct.length + tag.length);
+  decInput.set(ct, 0);
+  decInput.set(tag, ct.length);
+  const decGzip = new Uint8Array(
+    await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, aesKey, decInput)
+  );
+  const portableGzipBase64 = Buffer.from(decGzip).toString('base64');
+
+  // 3. Inspect via portableGzipBase64
+  const inspRes = await ctrl.fetch(
+    makeReq('/api/backups/inspect', {
+      method: 'POST',
+      cookie,
+      body: { portableGzipBase64, encrypted: true },
+    })
+  );
+  assert.equal(inspRes.status, 200);
+  assert.equal((await inspRes.json()).preview.transactionsCount, 1);
+
+  // 4. Delete tx, test D9 step-up, LINK_IN_PROGRESS, NEWER_VERSION, and MODE_MISMATCH on portableGzipBase64
+  ctrl.db.prepare('DELETE FROM transactions').run();
+  const futureGzip = Buffer.from(
+    await (async () => {
+      const { encodePortablePayload } = await import('../src/services/backupPortable.js');
+      return encodePortablePayload({ ...nodeCheck.snapshot, appVersion: '99.0.0' });
+    })()
+  ).toString('base64');
+  const newerRes = await ctrl.fetch(
+    makeReq('/api/backups/inspect', { method: 'POST', cookie, body: { portableGzipBase64: futureGzip, encrypted: true } })
+  );
+  assert.equal(newerRes.status, 409);
+  assert.equal((await newerRes.json()).code, 'NEWER_VERSION');
+
+  const sbxGzip = Buffer.from(
+    await (async () => {
+      const { encodePortablePayload } = await import('../src/services/backupPortable.js');
+      return encodePortablePayload({ ...nodeCheck.snapshot, mode: 'sandbox' });
+    })()
+  ).toString('base64');
+  const mmRes = await ctrl.fetch(
+    makeReq('/api/backups/restore', { method: 'POST', cookie, body: { portableGzipBase64: sbxGzip, encrypted: true, confirm: true } })
+  );
+  assert.equal(mmRes.status, 409);
+  assert.equal((await mmRes.json()).code, 'MODE_MISMATCH');
+
+  nowMs += 16 * 60 * 1000;
+  assert.equal(
+    (await ctrl.fetch(makeReq('/api/backups/download', { method: 'POST', cookie, body: { clientEncrypt: true } }))).status,
+    403
+  );
+  assert.equal(
+    (await ctrl.fetch(makeReq('/api/backups/restore', { method: 'POST', cookie, body: { portableGzipBase64, encrypted: true, confirm: true } }))).status,
+    403
+  );
+
+  const freshCookie = extractCookie(
+    await ctrl.fetch(makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } }))
+  );
+  ctrl.db
+    .prepare("INSERT INTO link_sessions (id, environment, kind, status, expires_at) VALUES ('ls_fp_1', 'production', 'new', 'pending', ?)")
+    .run(new Date(nowMs + 10 * 60 * 1000).toISOString());
+  const linkBlocked = await ctrl.fetch(
+    makeReq('/api/backups/restore', { method: 'POST', cookie: freshCookie, body: { portableGzipBase64, encrypted: true, confirm: true } })
+  );
+  assert.equal(linkBlocked.status, 409);
+  assert.equal((await linkBlocked.json()).code, 'LINK_IN_PROGRESS');
+  ctrl.db.prepare("DELETE FROM link_sessions WHERE id = 'ls_fp_1'").run();
+
+  // 5. Restore succeeds, preserving session & _cf_settings
+  const restRes = await ctrl.fetch(
+    makeReq('/api/backups/restore', { method: 'POST', cookie: freshCookie, body: { portableGzipBase64, encrypted: true, confirm: true } })
+  );
+  assert.equal(restRes.status, 200);
+  assert.equal((await restRes.json()).restored.transactionsCount, 1);
+  assert.equal(ctrl.db.prepare('SELECT COUNT(*) FROM transactions').pluck().get(), 1);
+  assert.equal((await ctrl.fetch(makeReq('/api/overview', { cookie: freshCookie }))).status, 200);
+  assert.equal(ctrl.store.read().plaid.secrets.production, 'cf-free-secret-KEEP');
+});
+
+

@@ -15,7 +15,9 @@ import {
   BackupError,
   MAX_BACKUP_BYTES,
   MIN_BACKUP_PASSPHRASE_LENGTH,
+  decodePortablePayload,
   decryptBackupEnvelope,
+  encodePortablePayload,
   encryptPortableSnapshot,
   exportPortableSnapshot,
   inspectPortableSnapshot,
@@ -39,6 +41,21 @@ function readLiveConnections(db) {
     .all();
 }
 
+function decodeBase64Checked(clean, emptyCode = 'NO_BACKUP_PROVIDED') {
+  if (typeof clean !== 'string' || !clean.trim()) {
+    throw new BackupError(emptyCode, 400, 'Choose a backup file to inspect or restore.');
+  }
+  const trimmed = clean.trim();
+  if (trimmed.length > Math.ceil((MAX_BACKUP_BYTES * 4) / 3) + 16) {
+    throw new BackupError('BACKUP_TOO_LARGE', 413, 'Backup file is too large to restore here.');
+  }
+  const buf = Buffer.from(trimmed, 'base64');
+  if (buf.byteLength > MAX_BACKUP_BYTES) {
+    throw new BackupError('BACKUP_TOO_LARGE', 413, 'Backup file is too large to restore here.');
+  }
+  return buf;
+}
+
 function decodeBase64Source(body = {}) {
   if (typeof body?.localFilename === 'string' && body.localFilename.trim()) {
     throw new BackupError(
@@ -48,13 +65,35 @@ function decodeBase64Source(body = {}) {
     );
   }
   if (typeof body?.dataBase64 === 'string' && body.dataBase64.trim()) {
-    const clean = body.dataBase64.trim();
-    if (clean.length > Math.ceil((MAX_BACKUP_BYTES * 4) / 3) + 16) {
-      throw new BackupError('BACKUP_TOO_LARGE', 413, 'Backup file is too large to restore here.');
-    }
-    return Buffer.from(clean, 'base64');
+    return decodeBase64Checked(body.dataBase64);
   }
   throw new BackupError('NO_BACKUP_PROVIDED', 400, 'Choose a backup file to inspect or restore.');
+}
+
+async function resolveIncomingPortable(body = {}) {
+  if (typeof body?.portableGzipBase64 === 'string' && body.portableGzipBase64.trim()) {
+    const gzipBuf = decodeBase64Checked(body.portableGzipBase64);
+    const snapshot = await decodePortablePayload(gzipBuf);
+    return {
+      snapshot,
+      encrypted: body?.encrypted !== false,
+      header: {
+        appVersion: snapshot.appVersion || null,
+        createdAt: snapshot.createdAt || null,
+        mode: snapshot.mode === 'real' || snapshot.mode === 'sandbox' ? snapshot.mode : null,
+      },
+    };
+  }
+  const rawBuf = decodeBase64Source(body);
+  const dec = await decryptBackupEnvelope(rawBuf, body?.passphrase);
+  if (dec.kind !== 'portable') {
+    throw new BackupError('PORTABLE_FORMAT_REQUIRED', 400, SQLITE_FORMAT_ERROR);
+  }
+  return {
+    snapshot: dec.snapshot,
+    encrypted: dec.encrypted,
+    header: dec.header,
+  };
 }
 
 export function createCfBackupsService({
@@ -101,6 +140,33 @@ export function createCfBackupsService({
         'Portable backups must be encrypted with a passphrase of at least 12 characters.'
       );
     }
+
+    const mode = getMode();
+    const version = getCurrentVersion();
+    const createdAt = new Date(now()).toISOString();
+    const dateStamp = createdAt.slice(0, 10);
+    const namePrefix = mode === 'sandbox' ? 'finance-practice-backup' : 'finance-backup';
+
+    // Free-plan fast path: return gzipped portable payload for browser-side WebCrypto PBKDF2-SHA256 + AES-GCM.
+    if (body?.clientEncrypt === true) {
+      const snapshot = exportPortableSnapshot(db, {
+        appVersion: version,
+        mode,
+        createdAt,
+      });
+      const bytes = await encodePortablePayload(snapshot);
+      return {
+        bytes,
+        filename: `${namePrefix}-${dateStamp}.pfdbak`,
+        clientEncrypt: true,
+        encrypted: false,
+        format: 'portable',
+        appVersion: version,
+        createdAt,
+        mode,
+      };
+    }
+
     const cleanPass = typeof body?.passphrase === 'string' ? body.passphrase.trim() : '';
     if (cleanPass.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
       throw new BackupError(
@@ -109,12 +175,6 @@ export function createCfBackupsService({
         `Choose a passphrase of at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters.`
       );
     }
-
-    const mode = getMode();
-    const version = getCurrentVersion();
-    const createdAt = new Date(now()).toISOString();
-    const dateStamp = createdAt.slice(0, 10);
-    const namePrefix = mode === 'sandbox' ? 'finance-practice-backup' : 'finance-backup';
 
     const snapshot = exportPortableSnapshot(db, {
       appVersion: version,
@@ -135,18 +195,14 @@ export function createCfBackupsService({
   }
 
   async function inspect(req, body = {}) {
-    const rawBuf = decodeBase64Source(body);
-    const dec = await decryptBackupEnvelope(rawBuf, body?.passphrase);
-    if (dec.kind !== 'portable') {
-      throw new BackupError('PORTABLE_FORMAT_REQUIRED', 400, SQLITE_FORMAT_ERROR);
-    }
-    const preview = inspectPortableSnapshot(dec.snapshot, {
+    const { snapshot, encrypted, header } = await resolveIncomingPortable(body);
+    const preview = inspectPortableSnapshot(snapshot, {
       currentVersion: getCurrentVersion(),
       currentMode: getMode(),
       knownMigrations,
       liveConnections: readLiveConnections(db),
-      encrypted: dec.encrypted,
-      header: dec.header,
+      encrypted,
+      header,
     });
     return { ok: true, preview };
   }
@@ -158,20 +214,16 @@ export function createCfBackupsService({
     }
     assertLinkIdle();
 
-    const rawBuf = decodeBase64Source(body);
-    const dec = await decryptBackupEnvelope(rawBuf, body?.passphrase);
-    if (dec.kind !== 'portable') {
-      throw new BackupError('PORTABLE_FORMAT_REQUIRED', 400, SQLITE_FORMAT_ERROR);
-    }
+    const { snapshot, encrypted, header } = await resolveIncomingPortable(body);
 
     const currentMode = getMode();
-    const preview = inspectPortableSnapshot(dec.snapshot, {
+    const preview = inspectPortableSnapshot(snapshot, {
       currentVersion: getCurrentVersion(),
       currentMode,
       knownMigrations,
       liveConnections: readLiveConnections(db),
-      encrypted: dec.encrypted,
-      header: dec.header,
+      encrypted,
+      header,
     });
 
     if (preview.modeMismatch && body?.confirmModeMismatch !== true) {
@@ -184,10 +236,10 @@ export function createCfBackupsService({
       );
     }
 
-    // Re-check link guard right before mutating storage (after async scrypt decrypt).
+    // Re-check link guard right before mutating storage (after async decrypt/decompress).
     assertLinkIdle();
 
-    const result = restorePortableSnapshot(db, dec.snapshot, {
+    const result = restorePortableSnapshot(db, snapshot, {
       nowMs: now(),
       preserveLiveConnections: true,
     });

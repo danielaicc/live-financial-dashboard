@@ -190,7 +190,7 @@ The same portable `.pfdbak` format works in reverse: download an encrypted backu
 ## Notes & limitations vs. local/Docker install
 
 - **Password changes** happen in Cloudflare Worker Settings (`APP_PASSWORD`), not inside the dashboard UI (`capabilities.password: false`).
-- **Encrypted portable backups & restore** (`pfd-backup-json-v2`) are supported directly in the UI (`capabilities.backups: true`), alongside Cloudflare Durable Objects' automatic SQLite durability. Local raw `.db` / `pfd-backup-v1` SQLite files are rejected on upload with a reminder to export the portable format instead.
+- **Encrypted portable backups & restore** (`pfd-backup-json-v2`) are supported directly in the UI (`capabilities.backups: true`), alongside Cloudflare Durable Objects' automatic SQLite durability. Downloads and restores in the browser encrypt/decrypt locally using WebCrypto (`PBKDF2-SHA256` 600,000 iterations + `AES-256-GCM`), so your backup passphrase never leaves your browser and stays well inside the Cloudflare Workers Free CPU budget. Local raw `.db` / `pfd-backup-v1` SQLite files are rejected on upload with a reminder to export the portable format instead.
 - **Diagnostics & support bundle** (`capabilities.diagnostics: true`) report Cloudflare Workers runtime details and aggregate connection/sync counts while excluding secrets, tokens, bank/account names, amounts, and paths.
 - **No Node-only filesystem or `better-sqlite3` dependencies** run on Workers. All services reuse `src/services/*` through `cloudflare/sqlite-do-adapter.js`, `cloudflare/express-adapter.js`, and `cloudflare/plaid-fetch.js`.
 - **Single-user design:** one Durable Object instance (`idFromName('default')`) holds your database, settings, and rate limiter.

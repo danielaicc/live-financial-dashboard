@@ -4195,6 +4195,138 @@ function arrayBufferToBase64(buf) {
   return btoa(binary);
 }
 
+function bytesToBase64Url(bytes) {
+  return arrayBufferToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(b64u) {
+  const padded = String(b64u).replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((String(b64u).length + 3) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+const PFDBKP_MAGIC_BYTES = new Uint8Array([0x50, 0x46, 0x44, 0x42, 0x4b, 0x50, 0x30, 0x31]); // 'PFDBKP01'
+const PFDBKP_TAG_BYTES = 16;
+const PFDBKP_PBKDF2_ITERATIONS = 600_000;
+
+function parsePfdbkpHeader(bytes) {
+  if (!bytes || bytes.byteLength < 12 + PFDBKP_TAG_BYTES) return null;
+  for (let i = 0; i < PFDBKP_MAGIC_BYTES.length; i += 1) {
+    if (bytes[i] !== PFDBKP_MAGIC_BYTES[i]) return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerLen = view.getUint32(PFDBKP_MAGIC_BYTES.length, false);
+  const headerStart = PFDBKP_MAGIC_BYTES.length + 4;
+  const tagStart = headerStart + headerLen;
+  const dataStart = tagStart + PFDBKP_TAG_BYTES;
+  if (headerLen === 0 || headerLen > 65536 || bytes.byteLength <= dataStart) return null;
+  try {
+    const header = JSON.parse(new TextDecoder().decode(bytes.subarray(headerStart, tagStart)));
+    return { header, tagStart, dataStart };
+  } catch {
+    return null;
+  }
+}
+
+async function encryptPortableBackupInBrowser(gzipBytes, passphrase, { appVersion = null, createdAt = null, mode = null } = {}) {
+  const cleanPass = String(passphrase || '').trim();
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(cleanPass), 'PBKDF2', false, ['deriveKey']);
+  const aesKey = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: PFDBKP_PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt']
+  );
+  const header = {
+    format: 'pfd-backup-json-v2',
+    cipher: 'aes-256-gcm',
+    kdf: 'pbkdf2-sha256',
+    iterations: PFDBKP_PBKDF2_ITERATIONS,
+    salt: bytesToBase64Url(salt),
+    iv: bytesToBase64Url(iv),
+    appVersion: appVersion || null,
+    createdAt: createdAt || new Date().toISOString(),
+    compression: 'gzip',
+    ...(mode === 'real' || mode === 'sandbox' ? { mode } : {}),
+  };
+  const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+  const aad = new Uint8Array(PFDBKP_MAGIC_BYTES.length + 4 + headerBytes.length);
+  aad.set(PFDBKP_MAGIC_BYTES, 0);
+  new DataView(aad.buffer).setUint32(PFDBKP_MAGIC_BYTES.length, headerBytes.length, false);
+  aad.set(headerBytes, PFDBKP_MAGIC_BYTES.length + 4);
+  const encrypted = new Uint8Array(
+    await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, aesKey, gzipBytes)
+  );
+  // WebCrypto returns ciphertext || tag; PFDBKP01 stores aad || tag || ciphertext.
+  const ctLen = encrypted.byteLength - PFDBKP_TAG_BYTES;
+  const out = new Uint8Array(aad.byteLength + encrypted.byteLength);
+  out.set(aad, 0);
+  out.set(encrypted.subarray(ctLen), aad.byteLength);
+  out.set(encrypted.subarray(0, ctLen), aad.byteLength + PFDBKP_TAG_BYTES);
+  return out;
+}
+
+async function decryptPortableBackupInBrowser(rawBytes, passphrase) {
+  const parsed = parsePfdbkpHeader(rawBytes);
+  if (!parsed || parsed.header?.format !== 'pfd-backup-json-v2' || parsed.header?.kdf !== 'pbkdf2-sha256') {
+    return null;
+  }
+  const { header, tagStart, dataStart } = parsed;
+  const iter = Number(header.iterations);
+  if (
+    header.cipher !== 'aes-256-gcm' ||
+    header.compression !== 'gzip' ||
+    !Number.isInteger(iter) ||
+    iter < 100_000 ||
+    iter > 2_000_000 ||
+    typeof header.salt !== 'string' ||
+    typeof header.iv !== 'string'
+  ) {
+    throw new Error('This encrypted backup file is damaged.');
+  }
+  const cleanPass = String(passphrase || '').trim();
+  if (!cleanPass) {
+    throw new Error('This backup is encrypted. Enter its passphrase to open it.');
+  }
+  let salt;
+  let iv;
+  try {
+    salt = base64UrlToBytes(header.salt);
+    iv = base64UrlToBytes(header.iv);
+  } catch {
+    throw new Error('This encrypted backup file is damaged.');
+  }
+  if (salt.byteLength !== 16 || iv.byteLength !== 12) {
+    throw new Error('This encrypted backup file is damaged.');
+  }
+  const aad = rawBytes.subarray(0, tagStart);
+  const tag = rawBytes.subarray(tagStart, dataStart);
+  const ct = rawBytes.subarray(dataStart);
+  const combined = new Uint8Array(ct.byteLength + tag.byteLength);
+  combined.set(ct, 0);
+  combined.set(tag, ct.byteLength);
+  try {
+    const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(cleanPass), 'PBKDF2', false, ['deriveKey']);
+    const aesKey = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+    return new Uint8Array(
+      await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, aesKey, combined)
+    );
+  } catch {
+    throw new Error('Wrong passphrase, or the backup file is damaged.');
+  }
+}
+
 async function fetchBinaryWithStepUp(path, body, { actionPhrase = 'to download this backup' } = {}) {
   const attempt = async () => {
     const res = await fetch(path, {
@@ -4224,7 +4356,7 @@ async function fetchBinaryWithStepUp(path, body, { actionPhrase = 'to download t
     const blob = await res.blob();
     const disp = res.headers.get('content-disposition') || '';
     const match = disp.match(/filename="([^"]+)"/);
-    return { blob, filename: match ? match[1] : 'finance-backup.pfdbak' };
+    return { blob, filename: match ? match[1] : 'finance-backup.pfdbak', headers: res.headers };
   };
 
   try {
@@ -4425,7 +4557,8 @@ function renderBackupsSection(data) {
         return;
       }
       const buf = await f.arrayBuffer();
-      backupsUi.selectedFile = { name: f.name, dataBase64: arrayBufferToBase64(buf) };
+      const rawBytes = new Uint8Array(buf);
+      backupsUi.selectedFile = { name: f.name, bytes: rawBytes, dataBase64: arrayBufferToBase64(rawBytes) };
       backupsUi.preview = null;
       backupsUi.pendingSource = null;
       backupsUi.modeMismatchAck = false;
@@ -4645,9 +4778,30 @@ async function submitEncryptedDownload(data) {
   backupsUi.busy = true;
   renderBackupsSection(data);
   try {
-    const payload = { passphrase, ...(wantPortable && !data.portableOnly ? { format: 'portable' } : {}) };
-    const { blob, filename } = await fetchBinaryWithStepUp('/api/backups/download', payload);
-    triggerBlobDownload(blob, filename);
+    const useClientCrypto = Boolean(data.portableOnly && globalThis.crypto?.subtle);
+    let dlBlob;
+    let filename;
+    if (useClientCrypto) {
+      const res = await fetchBinaryWithStepUp('/api/backups/download', { clientEncrypt: true });
+      filename = res.filename;
+      if (res.headers?.get('x-backup-client-encrypt') === 'true') {
+        const rawGzip = new Uint8Array(await res.blob.arrayBuffer());
+        const encryptedBytes = await encryptPortableBackupInBrowser(rawGzip, passphrase, {
+          appVersion: res.headers.get('x-backup-app-version') || null,
+          createdAt: res.headers.get('x-backup-created-at') || null,
+          mode: res.headers.get('x-backup-mode') || null,
+        });
+        dlBlob = new Blob([encryptedBytes], { type: 'application/octet-stream' });
+      } else {
+        dlBlob = res.blob;
+      }
+    } else {
+      const payload = { passphrase, ...(wantPortable && !data.portableOnly ? { format: 'portable' } : {}) };
+      const res = await fetchBinaryWithStepUp('/api/backups/download', payload);
+      dlBlob = res.blob;
+      filename = res.filename;
+    }
+    triggerBlobDownload(dlBlob, filename);
     backupsUi.busy = false;
     backupsUi.notice = `Encrypted backup downloaded (${filename}). Keep your passphrase in your password manager.`;
     backupsUi.focusTargetId = 'bkp-notice';
@@ -4703,14 +4857,25 @@ async function submitBackupInspect(data) {
   }
   if (passEl) passEl.value = '';
 
-  const source = {
-    filename: backupsUi.selectedFile.name,
-    dataBase64: backupsUi.selectedFile.dataBase64,
-    passphrase,
-  };
+  const selected = backupsUi.selectedFile;
   backupsUi.busy = true;
   renderBackupsSection(data);
   try {
+    let source = {
+      filename: selected.name,
+      dataBase64: selected.dataBase64,
+      passphrase,
+    };
+    if (data.portableOnly && globalThis.crypto?.subtle && selected.bytes) {
+      const decryptedGzip = await decryptPortableBackupInBrowser(selected.bytes, passphrase);
+      if (decryptedGzip) {
+        source = {
+          filename: selected.name,
+          portableGzipBase64: arrayBufferToBase64(decryptedGzip),
+          encrypted: true,
+        };
+      }
+    }
     const res = await api('/api/backups/inspect', source);
     backupsUi.busy = false;
     backupsUi.preview = res.preview;

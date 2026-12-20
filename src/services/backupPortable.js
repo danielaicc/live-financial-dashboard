@@ -39,6 +39,9 @@ export const SQLITE_FORMAT = 'pfd-backup-v1';
 export const MIN_BACKUP_PASSPHRASE_LENGTH = 12;
 export const MAX_BACKUP_BYTES = 35 * 1024 * 1024; // 35 MiB raw (~47 MiB base64 inside 50 MiB JSON limit)
 export const MAX_PORTABLE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MiB streaming decompression cap
+export const DEFAULT_PBKDF2_ITERATIONS = 600_000;
+export const MIN_PBKDF2_ITERATIONS = 100_000;
+export const MAX_PBKDF2_ITERATIONS = 2_000_000;
 
 const MAX_HEADER_BYTES = 64 * 1024;
 const SCRYPT_N = 32768;
@@ -310,6 +313,15 @@ function scryptAsync(passphrase, salt, keylen, options) {
   });
 }
 
+function pbkdf2Async(passphrase, salt, iterations, keylen) {
+  return new Promise((resolve, reject) => {
+    crypto.pbkdf2(passphrase, salt, iterations, keylen, 'sha256', (err, key) => {
+      if (err) reject(err);
+      else resolve(key);
+    });
+  });
+}
+
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
@@ -339,7 +351,7 @@ function toUint8View(buf) {
     : new Uint8Array(buf);
 }
 
-async function gzipCompress(bytes) {
+export async function gzipBytes(bytes) {
   const cs = new CompressionStream('gzip');
   const writer = cs.writable.getWriter();
   const reader = cs.readable.getReader();
@@ -362,7 +374,7 @@ async function gzipCompress(bytes) {
   return Buffer.concat(chunks, total);
 }
 
-async function gzipDecompressWithLimit(bytes, maxBytes = MAX_PORTABLE_UNCOMPRESSED_BYTES) {
+export async function gunzipBytesWithCap(bytes, maxBytes = MAX_PORTABLE_UNCOMPRESSED_BYTES) {
   const ds = new DecompressionStream('gzip');
   const writer = ds.writable.getWriter();
   const reader = ds.readable.getReader();
@@ -404,7 +416,7 @@ async function gzipDecompressWithLimit(bytes, maxBytes = MAX_PORTABLE_UNCOMPRESS
   return Buffer.concat(chunks, total);
 }
 
-function validatePortableSnapshot(snapshot) {
+export function validatePortableSnapshot(snapshot) {
   if (!isPlainObject(snapshot) || snapshot.format !== PORTABLE_FORMAT || !isPlainObject(snapshot.tables)) {
     throw new BackupError('INVALID_BACKUP', 400, 'This file is not a valid portable dashboard backup.');
   }
@@ -441,15 +453,49 @@ function validatePortableSnapshot(snapshot) {
   return snapshot;
 }
 
+export async function encodePortablePayload(snapshot) {
+  validatePortableSnapshot(snapshot);
+  const rawJson = Buffer.from(JSON.stringify(snapshot), 'utf8');
+  if (rawJson.length > MAX_PORTABLE_UNCOMPRESSED_BYTES) {
+    throw new BackupError('BACKUP_TOO_LARGE', 413, 'Backup data is too large to export here.');
+  }
+  const compressed = await gzipBytes(rawJson);
+  if (compressed.length > MAX_BACKUP_BYTES) {
+    throw new BackupError('BACKUP_TOO_LARGE', 413, 'Backup file is too large to download here.');
+  }
+  return compressed;
+}
+
+export async function decodePortablePayload(gzipBuf) {
+  const jsonBytes = await gunzipBytesWithCap(gzipBuf, MAX_PORTABLE_UNCOMPRESSED_BYTES);
+  let snapshot;
+  try {
+    snapshot = JSON.parse(jsonBytes.toString('utf8'));
+  } catch {
+    throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
+  }
+  return validatePortableSnapshot(snapshot);
+}
+
 /**
- * Encrypts a binary payload into the `PFDBKP01` envelope using scrypt
- * (`N=32768, r=8, p=1, maxmem=64 MiB`) + AES-256-GCM with the magic, length,
- * and header JSON authenticated as AAD.
+ * Encrypts a binary payload into the `PFDBKP01` envelope using either
+ * `pbkdf2-sha256` (600,000 iterations, default for `pfd-backup-json-v2` and
+ * WebCrypto-compatible) or `scrypt` (`N=32768, r=8, p=1, maxmem=64 MiB`,
+ * default for `pfd-backup-v1` SQLite backups) + AES-256-GCM with the magic,
+ * length, and header JSON authenticated as AAD.
  */
 export async function encryptEnvelope(
   payloadBytes,
   passphrase,
-  { format = SQLITE_FORMAT, compression = null, appVersion = null, createdAt, mode = null } = {}
+  {
+    format = SQLITE_FORMAT,
+    kdf,
+    iterations,
+    compression = null,
+    appVersion = null,
+    createdAt,
+    mode = null,
+  } = {}
 ) {
   const cleanPass = typeof passphrase === 'string' ? passphrase.trim() : '';
   if (cleanPass.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
@@ -459,22 +505,35 @@ export async function encryptEnvelope(
       `Choose a passphrase of at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters.`
     );
   }
+  const effectiveKdf = kdf || (format === PORTABLE_FORMAT ? 'pbkdf2-sha256' : 'scrypt');
   const salt = crypto.randomBytes(SALT_BYTES);
   const iv = crypto.randomBytes(IV_BYTES);
-  const key = await scryptAsync(cleanPass, salt, KEY_BYTES, {
-    N: SCRYPT_N,
-    r: SCRYPT_R,
-    p: SCRYPT_P,
-    maxmem: SCRYPT_MAXMEM,
-  });
+
+  let key;
+  let kdfHeader;
+  if (effectiveKdf === 'pbkdf2-sha256') {
+    const iter = Number(iterations ?? DEFAULT_PBKDF2_ITERATIONS);
+    if (!Number.isInteger(iter) || iter < MIN_PBKDF2_ITERATIONS || iter > MAX_PBKDF2_ITERATIONS) {
+      throw new BackupError('CORRUPT_BACKUP', 400, 'Invalid encryption iteration count.');
+    }
+    key = await pbkdf2Async(cleanPass, salt, iter, KEY_BYTES);
+    kdfHeader = { kdf: 'pbkdf2-sha256', iterations: iter };
+  } else if (effectiveKdf === 'scrypt') {
+    key = await scryptAsync(cleanPass, salt, KEY_BYTES, {
+      N: SCRYPT_N,
+      r: SCRYPT_R,
+      p: SCRYPT_P,
+      maxmem: SCRYPT_MAXMEM,
+    });
+    kdfHeader = { kdf: 'scrypt', N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P };
+  } else {
+    throw new BackupError('CORRUPT_BACKUP', 400, 'Unsupported backup key derivation algorithm.');
+  }
 
   const header = {
     format,
     cipher: 'aes-256-gcm',
-    kdf: 'scrypt',
-    N: SCRYPT_N,
-    r: SCRYPT_R,
-    p: SCRYPT_P,
+    ...kdfHeader,
     salt: salt.toString('base64url'),
     iv: iv.toString('base64url'),
     appVersion: appVersion || null,
@@ -527,12 +586,13 @@ export function exportPortableSnapshot(db, { appVersion = null, mode = null, cre
 }
 
 /**
- * Gzip-compresses and encrypts a `pfd-backup-json-v2` snapshot into `PFDBKP01`.
+ * Gzip-compresses and encrypts a `pfd-backup-json-v2` snapshot into `PFDBKP01`
+ * (defaults to WebCrypto-compatible `pbkdf2-sha256` with 600,000 iterations).
  */
 export async function encryptPortableSnapshot(
   snapshot,
   passphrase,
-  { appVersion = null, createdAt = null, mode = null } = {}
+  { appVersion = null, createdAt = null, mode = null, kdf = 'pbkdf2-sha256', iterations } = {}
 ) {
   const cleanPass = typeof passphrase === 'string' ? passphrase.trim() : '';
   if (cleanPass.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
@@ -542,17 +602,14 @@ export async function encryptPortableSnapshot(
       `Choose a passphrase of at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters.`
     );
   }
-  validatePortableSnapshot(snapshot);
-  const rawJson = Buffer.from(JSON.stringify(snapshot), 'utf8');
-  if (rawJson.length > MAX_PORTABLE_UNCOMPRESSED_BYTES) {
-    throw new BackupError('BACKUP_TOO_LARGE', 413, 'Backup data is too large to export here.');
-  }
-  const compressed = await gzipCompress(rawJson);
+  const compressed = await encodePortablePayload(snapshot);
   const effectiveMode = mode === 'real' || mode === 'sandbox' ? mode : snapshot.mode;
   const effectiveCreatedAt = createdAt || snapshot.createdAt || new Date().toISOString();
   const effectiveVersion = appVersion ?? snapshot.appVersion ?? null;
   const envelope = await encryptEnvelope(compressed, cleanPass, {
     format: PORTABLE_FORMAT,
+    kdf,
+    iterations,
     compression: 'gzip',
     appVersion: effectiveVersion,
     createdAt: effectiveCreatedAt,
@@ -566,7 +623,8 @@ export async function encryptPortableSnapshot(
 
 /**
  * Decrypts a `PFDBKP01` envelope (`pfd-backup-v1` SQLite or `pfd-backup-json-v2`
- * portable JSON) or recognizes a raw unencrypted SQLite `.db` buffer.
+ * portable JSON, supporting both `pbkdf2-sha256` and `scrypt`) or recognizes a
+ * raw unencrypted SQLite `.db` buffer.
  */
 export async function decryptBackupEnvelope(rawBuf, passphrase = '') {
   if (!rawBuf || typeof rawBuf.byteLength !== 'number') {
@@ -599,24 +657,35 @@ export async function decryptBackupEnvelope(rawBuf, passphrase = '') {
       !header ||
       (header.format !== SQLITE_FORMAT && header.format !== PORTABLE_FORMAT) ||
       header.cipher !== 'aes-256-gcm' ||
-      header.kdf !== 'scrypt' ||
+      (header.kdf !== 'scrypt' && header.kdf !== 'pbkdf2-sha256') ||
       typeof header.salt !== 'string' ||
       typeof header.iv !== 'string'
     ) {
       throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
     }
 
-    const N = Number(header.N);
-    const r = Number(header.r);
-    const p = Number(header.p);
-    if (!Number.isInteger(N) || N < 1024 || N > 65536 || (N & (N - 1)) !== 0) {
-      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
-    }
-    if (!Number.isInteger(r) || r < 1 || r > 32 || !Number.isInteger(p) || p < 1 || p > 8) {
-      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
-    }
-    if (128 * N * r > SCRYPT_MAXMEM || 128 * N * r * p > SCRYPT_MAXMEM) {
-      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
+    let N = 0;
+    let r = 0;
+    let p = 0;
+    let iterations = 0;
+    if (header.kdf === 'scrypt') {
+      N = Number(header.N);
+      r = Number(header.r);
+      p = Number(header.p);
+      if (!Number.isInteger(N) || N < 1024 || N > 65536 || (N & (N - 1)) !== 0) {
+        throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
+      }
+      if (!Number.isInteger(r) || r < 1 || r > 32 || !Number.isInteger(p) || p < 1 || p > 8) {
+        throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
+      }
+      if (128 * N * r > SCRYPT_MAXMEM || 128 * N * r * p > SCRYPT_MAXMEM) {
+        throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
+      }
+    } else {
+      iterations = Number(header.iterations);
+      if (!Number.isInteger(iterations) || iterations < MIN_PBKDF2_ITERATIONS || iterations > MAX_PBKDF2_ITERATIONS) {
+        throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
+      }
     }
 
     const saltBuf = Buffer.from(header.salt, 'base64url');
@@ -636,12 +705,15 @@ export async function decryptBackupEnvelope(rawBuf, passphrase = '') {
 
     let key;
     try {
-      key = await scryptAsync(cleanPass, saltBuf, KEY_BYTES, {
-        N,
-        r,
-        p,
-        maxmem: SCRYPT_MAXMEM,
-      });
+      key =
+        header.kdf === 'pbkdf2-sha256'
+          ? await pbkdf2Async(cleanPass, saltBuf, iterations, KEY_BYTES)
+          : await scryptAsync(cleanPass, saltBuf, KEY_BYTES, {
+              N,
+              r,
+              p,
+              maxmem: SCRYPT_MAXMEM,
+            });
     } catch {
       throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
     }
@@ -672,7 +744,7 @@ export async function decryptBackupEnvelope(rawBuf, passphrase = '') {
     // PORTABLE_FORMAT (`pfd-backup-json-v2`)
     let jsonBytes = plaintext;
     if (header.compression === 'gzip') {
-      jsonBytes = await gzipDecompressWithLimit(plaintext, MAX_PORTABLE_UNCOMPRESSED_BYTES);
+      jsonBytes = await gunzipBytesWithCap(plaintext, MAX_PORTABLE_UNCOMPRESSED_BYTES);
     } else if (header.compression !== undefined && header.compression !== null && header.compression !== 'none') {
       throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
     } else if (jsonBytes.length > MAX_PORTABLE_UNCOMPRESSED_BYTES) {
@@ -985,7 +1057,15 @@ export function createBackupRoutes({ backupsService }) {
         const result = await backupsService.download(req, req.body ?? {});
         res.setHeader('Content-Type', 'application/octet-stream');
         res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
-        res.setHeader('X-Backup-Encrypted', result.encrypted ? 'true' : 'false');
+        if (result.clientEncrypt) {
+          res.setHeader('X-Backup-Client-Encrypt', 'true');
+          res.setHeader('X-Backup-Encrypted', 'false');
+          if (result.appVersion) res.setHeader('X-Backup-App-Version', String(result.appVersion));
+          if (result.createdAt) res.setHeader('X-Backup-Created-At', String(result.createdAt));
+          if (result.mode) res.setHeader('X-Backup-Mode', String(result.mode));
+        } else {
+          res.setHeader('X-Backup-Encrypted', result.encrypted ? 'true' : 'false');
+        }
         res.status(200).send(result.bytes);
       } catch (err) {
         sendError(res, err, next);

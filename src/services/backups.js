@@ -214,9 +214,9 @@ export function inspectSqliteBackupFile(
     }
 
     const backupConns = db.prepare('SELECT provider, environment, provider_item_id FROM connections').all();
-    const backupKeys = new Set(backupConns.map((c) => `${c.provider}\0${c.environment}\0${c.provider_item_id}`));
+    const backupKeys = new Set(backupConns.map((c) => `${c.provider}\0${c.provider_item_id}`));
     const preserved = liveConnections.filter(
-      (c) => !backupKeys.has(`${c.provider}\0${c.environment}\0${c.provider_item_id}`)
+      (c) => !backupKeys.has(`${c.provider}\0${c.provider_item_id}`)
     );
 
     let backupMode = header?.mode === 'real' || header?.mode === 'sandbox' ? header.mode : null;
@@ -350,10 +350,10 @@ export function prepareRestoredStagingDb({
       ? liveDb.prepare('SELECT * FROM connections ORDER BY id ASC').all()
       : [];
     const backupConns = stagingDb
-      .prepare('SELECT provider, environment, provider_item_id FROM connections')
+      .prepare('SELECT provider, provider_item_id FROM connections')
       .all();
     const backupKeys = new Set(
-      backupConns.map((c) => `${c.provider}\0${c.environment}\0${c.provider_item_id}`)
+      backupConns.map((c) => `${c.provider}\0${c.provider_item_id}`)
     );
 
     const insertConn = stagingDb.prepare(
@@ -367,7 +367,7 @@ export function prepareRestoredStagingDb({
     let preservedConnectionsCount = 0;
     stagingDb.transaction(() => {
       for (const c of liveConns) {
-        const key = `${c.provider}\0${c.environment}\0${c.provider_item_id}`;
+        const key = `${c.provider}\0${c.provider_item_id}`;
         if (backupKeys.has(key)) continue;
         insertConn.run(
           c.provider,
