@@ -18,3 +18,5 @@ logs/
 *.ofx
 *.qbo
 demo/dist/
+cloudflare/dist/
+

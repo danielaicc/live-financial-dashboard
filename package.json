@@ -26,6 +26,7 @@
     "service:status": "node src/cli/service.js status",
     "service:restart": "node src/cli/service.js restart",
     "demo:build": "node demo/build.mjs",
+    "cf:build": "node cloudflare/build.mjs",
     "screenshots": "node demo/screenshots.mjs",
     "demo": "node src/cli/demo.js",
     "update": "bash update.sh"

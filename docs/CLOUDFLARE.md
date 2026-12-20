@@ -1,0 +1,170 @@
+# Run on Cloudflare Workers (Free Plan, 1-Click)
+
+Deploy your own private copy of Personal Finance Dashboard to Cloudflare Workers with a permanent HTTPS address (`https://personal-finance-dashboard.<your-name>.workers.dev`). There is no Docker, no server to patch, and no laptop that has to stay awake.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/danielaicc/live-financial-dashboard)
+
+---
+
+## What you get on the Cloudflare Free Plan
+
+- **\$0/month** on Cloudflare's Workers Free plan.
+- **Persistent SQLite database** inside a single Durable Object (`FinanceDashboardDO`), using Cloudflare's built-in SQLite storage:
+  - Up to **5 GB** SQLite storage (personal finance databases are usually a few MB)
+  - **5 million** row reads/day and **100,000** row writes/day
+  - **100,000** HTTP requests/day
+- **Automatic background bank sync** every 6 hours via Cloudflare Cron Trigger (`0 */6 * * *`).
+- **Phone-ready Plaid Hosted Link** (works cleanly on mobile browsers without popup blockers).
+- **Optional RentCast BYOK** home valuation lookups (paste your own free RentCast API key in Settings; capped at 45–49 calls/month).
+- **Built-in AI connector (`/mcp`)** for Claude, ChatGPT, Claude Code, and Cursor with both OAuth 2.1 and named Bearer tokens.
+- **Private by default**: every HTML page, script, and API request passes through the Worker before any static file is served (`run_worker_first: true`).
+
+> **Important:** The Worker refuses all sign-ins, API requests, and MCP connections until you set an `APP_PASSWORD` secret of at least 12 characters. Nobody on the internet can claim or read an unconfigured deployment.
+
+---
+
+## Step 1: Click Deploy to Cloudflare
+
+1. Click the **Deploy to Cloudflare** button above.
+2. Sign in to a free Cloudflare account (or create one at [dash.cloudflare.com](https://dash.cloudflare.com/sign-up)).
+3. Cloudflare forks this repository into your GitHub account, runs `npm run cf:build`, and deploys the Worker using `wrangler.jsonc`.
+4. Wait about 1–2 minutes for the first deploy to finish.
+
+If you open your new `*.workers.dev` URL right away, you will see a setup page reminding you to set `APP_PASSWORD`. That is expected.
+
+---
+
+## Step 2: Set your dashboard password (`APP_PASSWORD`)
+
+1. Open the [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages**.
+2. Click your **`personal-finance-dashboard`** Worker.
+3. Go to **Settings** → **Variables and Secrets**.
+4. Click **Add**:
+   - **Type:** `Secret` (encrypted — never shown again after saving)
+   - **Variable name:** `APP_PASSWORD`
+   - **Value:** a strong password you will remember, **at least 12 characters long**
+5. Click **Save and deploy**.
+6. Reload your `*.workers.dev` URL and sign in.
+
+Your session cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`, stored only as a SHA-256 hash inside SQLite. Sensitive changes (overwriting Plaid keys, saving/removing a RentCast key, changing AI access settings) ask you to re-enter your password if your sign-in is older than 15 minutes.
+
+---
+
+## Step 3: Connect your banks (Plaid Hosted Link)
+
+1. Sign in to your dashboard and open **Banks & sync**.
+2. Follow the in-app **Plaid setup wizard**:
+   - Enter your Plaid `client_id` and **Sandbox** secret first to run the automatic self-test.
+   - Enter your **Production** secret once Plaid approves your Trial or Paid account.
+   - Credentials are saved write-only inside your Durable Object's `_cf_settings` table and are never returned to the browser.
+3. On Cloudflare Workers, **Hosted Link** is enabled by default so you can finish bank sign-in on your phone or in a separate tab.
+   - After connecting a bank, Plaid redirects back to `https://<your-worker>.workers.dev/link-done.html`.
+   - From then on, the Cron Trigger syncs all linked accounts every 6 hours automatically.
+
+> **Prefer bank files instead of Plaid?** Skip Plaid completely and import CSV, QFX, OFX, or QBO files under **Banks & sync → Import file**.
+
+### Optional: set Plaid keys as Worker Secrets
+
+If you prefer managing Plaid keys in Cloudflare instead of the in-app wizard, add these Secrets under **Settings → Variables and Secrets**:
+
+| Name | Example | Notes |
+| --- | --- | --- |
+| `PLAID_CLIENT_ID` | `64abc...` | Locks the in-app wizard to read-only (`environment`-managed) |
+| `PLAID_SECRET` | `89def...` | Your Sandbox or Production secret |
+| `PLAID_ENV` | `production` | `production` (default) or `sandbox` |
+| `PLAID_REDIRECT_URI` | `https://<worker>.workers.dev/link-done.html` | Optional OAuth redirect URI |
+| `PLAID_LINK_MODE` | `hosted` | `hosted` (default), `auto`, or `embedded` |
+
+---
+
+## Step 4: Optional home values (RentCast BYOK)
+
+1. Create a free account at [app.rentcast.io/app/api](https://app.rentcast.io/app/api) (50 free calls/month).
+2. In your dashboard, open **Settings → Real estate** (or **Net Worth → Properties**).
+3. Paste your RentCast API key and keep the monthly cap at **45** (never exceeds RentCast's free tier).
+4. The key is stored write-only inside `_cf_settings` and never sent back to the browser.
+
+Alternatively, set `RENTCAST_API_KEY` as a Cloudflare Worker Secret.
+
+---
+
+## Step 5: Connect Claude, ChatGPT, or Claude Code (`/mcp`)
+
+Your Worker includes a read-only MCP endpoint at:
+
+```text
+https://<your-worker>.workers.dev/mcp
+```
+
+### Turn it on
+
+1. In your dashboard, open **Settings → AI apps (MCP)**.
+2. Switch **AI agent access** to **On** (or set the Worker variable `MCP_ENABLED=true`).
+
+### Option A: Claude / ChatGPT (OAuth 2.1)
+
+1. In Claude or ChatGPT, add a custom remote MCP connector pointing to `https://<your-worker>.workers.dev/mcp`.
+2. When the approval page opens, enter your `APP_PASSWORD` and click **Allow**.
+3. Your AI app gets its own rotating OAuth 2.1 access token (PKCE S256). You can revoke it anytime in **Settings → AI apps**.
+
+### Option B: Claude Code / Cursor / scripts (Bearer token)
+
+1. In **Settings → AI apps**, create a **named token** (e.g. `Claude Code laptop`).
+2. Copy the `pfd_mcp_...` token immediately — it is shown once and only its SHA-256 hash is stored.
+3. Configure your MCP client with header:
+   ```text
+   Authorization: Bearer pfd_mcp_...
+   ```
+   (Or set a fixed `MCP_API_TOKEN` Secret in Cloudflare Worker Settings.)
+
+All 15 MCP tools are strictly **read-only**.
+
+---
+
+## Step 6: Optional extra lock — Cloudflare Access (Zero Trust)
+
+If you want an email one-time code, Google SSO, or passkey prompt *in front of* the dashboard password:
+
+1. Open [one.dash.cloudflare.com](https://one.dash.cloudflare.com/) (Zero Trust Free plan covers up to 50 users).
+2. Go to **Access → Applications → Add an application → Self-hosted**.
+3. Enter your `*.workers.dev` domain (or custom domain).
+4. Add an **Allow** policy restricted to your own email address.
+5. Note: if you enable Access on the whole domain, add a **Bypass** application for `/mcp`, `/.well-known/*`, `/register`, `/token`, `/authorize`, `/authorize/approve`, and `/link-done.html` so Claude/ChatGPT OAuth and Plaid Hosted Link redirects can still reach your Worker.
+
+---
+
+## Updating to a newer version
+
+Because the **Deploy to Cloudflare** button creates a fork in your GitHub account:
+
+1. Open your fork on GitHub.
+2. Click **Sync fork → Update branch**.
+3. Cloudflare automatically rebuilds (`npm run cf:build`) and redeploys your Worker while keeping all your data inside `FinanceDashboardDO` intact.
+
+New database migrations in `src/db/migrations/` run automatically on the first request after deploy.
+
+---
+
+## Optional Worker variables reference
+
+| Variable | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `APP_PASSWORD` | Secret | *(required)* | Dashboard & MCP OAuth password (min 12 chars) |
+| `ALLOWED_HOSTS` | Variable | *(auto)* | Extra comma-separated hostnames (e.g. custom domain) |
+| `PUBLIC_URL` | Variable | *(auto)* | Override public HTTPS origin for Hosted Link & MCP |
+| `PLAID_CLIENT_ID` | Secret | — | Optional env-managed Plaid client ID |
+| `PLAID_SECRET` | Secret | — | Optional env-managed Plaid secret |
+| `PLAID_ENV` | Variable | `production` | `production` or `sandbox` |
+| `RENTCAST_API_KEY` | Secret | — | Optional env-managed RentCast API key |
+| `MCP_ENABLED` | Variable | *(in-app)* | Force `true` or `false` for `/mcp` |
+| `MCP_PUBLIC_URL` | Variable | *(auto)* | Override HTTPS origin advertised in OAuth metadata |
+| `MCP_API_TOKEN` | Secret | — | Optional fixed Bearer token for `/mcp` |
+
+---
+
+## Notes & limitations vs. local/Docker install
+
+- **Password changes** happen in Cloudflare Worker Settings (`APP_PASSWORD`), not inside the dashboard UI (`capabilities.password: false`).
+- **In-app `.db` backup download/restore** is disabled (`capabilities.backups: false`); Cloudflare Durable Objects manage SQLite durability automatically.
+- **No Node-only filesystem or `better-sqlite3` dependencies** run on Workers. All services reuse `src/services/*` through `cloudflare/sqlite-do-adapter.js`, `cloudflare/express-adapter.js`, and `cloudflare/plaid-fetch.js`.
+- **Single-user design:** one Durable Object instance (`idFromName('default')`) holds your database, settings, and rate limiter.
