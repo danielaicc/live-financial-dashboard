@@ -345,7 +345,7 @@
    * `events`: [{ date, label, detail }]
    */
   function lines(container, { points = [], series = [], events = [], height = 240, format = compact, ariaLabel = 'Line chart', onSelectDate } = {}) {
-    hideTip();
+    if (!document.activeElement?.closest?.('svg') || container.contains(document.activeElement)) hideTip();
     if (!points.length || !series.length) {
       container.replaceChildren(Object.assign(document.createElement('p'), { className: 'chart-empty', textContent: 'No balance history recorded yet.' }));
       return;

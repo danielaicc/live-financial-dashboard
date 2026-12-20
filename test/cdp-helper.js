@@ -169,14 +169,16 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
     killChrome();
     if (!exited) {
       let t;
-      await Promise.race([
-        exitPromise,
-        new Promise((resolve) => {
-          t = setTimeout(resolve, 300);
-          t.unref?.();
-        }),
-      ]);
-      clearTimeout(t);
+      try {
+        await Promise.race([
+          exitPromise,
+          new Promise((resolve) => {
+            t = setTimeout(resolve, 300);
+          }),
+        ]);
+      } finally {
+        clearTimeout(t);
+      }
     }
     removeProfile();
   };
@@ -436,18 +438,18 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
   };
 
   const close = async () => {
+    let closeTimer;
     try {
-      let t;
       await Promise.race([
         send('Browser.close'),
         new Promise((r) => {
-          t = setTimeout(r, 500);
-          t.unref?.();
+          closeTimer = setTimeout(r, 500);
         }),
       ]);
-      clearTimeout(t);
     } catch {
       // Ignore.
+    } finally {
+      clearTimeout(closeTimer);
     }
     rejectAllPending(new Error('Chrome DevTools client closed'));
     try {
@@ -457,26 +459,30 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
     }
     if (!exited) {
       let t;
-      await Promise.race([
-        exitPromise,
-        new Promise((r) => {
-          t = setTimeout(r, 500);
-          t.unref?.();
-        }),
-      ]);
-      clearTimeout(t);
+      try {
+        await Promise.race([
+          exitPromise,
+          new Promise((r) => {
+            t = setTimeout(r, 500);
+          }),
+        ]);
+      } finally {
+        clearTimeout(t);
+      }
     }
     if (!exited) {
       killChrome();
       let t;
-      await Promise.race([
-        exitPromise,
-        new Promise((r) => {
-          t = setTimeout(r, 1000);
-          t.unref?.();
-        }),
-      ]);
-      clearTimeout(t);
+      try {
+        await Promise.race([
+          exitPromise,
+          new Promise((r) => {
+            t = setTimeout(r, 1000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(t);
+      }
     } else if (useProcessGroup && proc.pid) {
       try {
         process.kill(-proc.pid, 'SIGKILL');
