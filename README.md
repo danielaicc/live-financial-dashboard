@@ -54,42 +54,86 @@ All pictures use made-up sample data.
 ## Choose how to run it
 
 Pick whichever option matches how you want to use the dashboard. You do not
-need to install anything to try the demo, and you do not need an account on
-this site to download the app.
+need Docker or a terminal for the demo, Cloudflare Workers, or the desktop app.
 
 | Option | Where the data lives | What it costs | Computer must stay on? | Works on a phone? |
 | --- | --- | --- | --- | --- |
 | **[1. Try the live demo](#1-try-the-live-demo)** | In your browser tab only (made-up data, erased on reload) | Free | No | Yes, open the demo link on your phone |
-| **[2. Easiest real setup (a cloud host)](#2-easiest-real-setup-a-cloud-host)** | On that cloud host's servers (protected by your password and https — an encrypted web address) | A few dollars a month for a saved disk (free plans do not keep your database) | No — always on | Yes, from any phone or computer |
-| **[3. Keep data on your own computer](#3-keep-data-on-your-own-computer)** | In one file on your own computer, never sent anywhere | Free (optional Plaid keys are also free up to 10 bank logins) | Yes, while you view it or sync automatically | On this computer by default; optional phone access via a free private network ([docs/HOSTING.md](docs/HOSTING.md)) |
+| **[Option 1: 1-Click Free Cloud (Cloudflare Workers)](#option-1-1-click-free-cloud-cloudflare-workers)** | In your own Cloudflare Durable Object SQLite database (protected by your password and HTTPS) | **$0/month** on Cloudflare Workers Free tier | No — always on | Yes — steady HTTPS URL, phone & AI/MCP ready |
+| **[Option 2: 1-Click Local Desktop App](#option-2-1-click-local-desktop-app)** | On your own computer, outside cloud-synced folders | **$0/month forever** | Yes, while syncing automatically | No (`127.0.0.1` only) |
+| **[Other cloud hosts (Render, Railway, Fly.io)](#other-cloud-hosts)** | On that cloud host's saved disk (protected by your password and HTTPS) | A few dollars a month | No — always on | Yes, from any phone or computer |
+| **[Manual local setup (Node.js ZIP)](#manual-local-setup-nodejs-zip)** | In `data/` on your own computer | Free | Yes, while you view it or sync automatically | Optional via private network ([docs/HOSTING.md](docs/HOSTING.md)) |
 
 Already comfortable with a **terminal** (the text command window on your
 computer)? Jump to **[Developer setup](#developer-setup)** at the bottom.
 
-## 2. Easiest real setup (a cloud host)
+## Option 1: 1-Click Free Cloud (Cloudflare Workers)
 
-If you do not want to install anything on your computer or leave a computer
-turned on, a cloud host can run the dashboard for you with an https address
-that works from any phone or laptop and a password on every page.
+The easiest always-on setup: deploy your own private dashboard with a steady
+HTTPS URL, zero Docker, and **$0/month** on Cloudflare's Workers Free plan.
 
-- **Where the data lives:** on that cloud host's servers. Pick this only if you
-  are comfortable with your financial data being stored there (protected by
-  your password and https).
-- **What it costs:** a few dollars a month for the host's smallest paid plan
-  plus a saved disk (free cloud plans do not keep files across restarts).
-- **Computer must stay on?** No — the cloud host keeps it running for you.
-- **Works on a phone?** Yes, straight away from any browser.
+- **Where the data lives:** inside a private SQLite database in your own
+  Cloudflare account (`FinanceDashboardDO`). Every page, script, and API route
+  is gated by your `APP_PASSWORD` (at least 12 characters; fails closed until
+  set), with optional Cloudflare Access in front.
+- **What it costs:** **$0/month** on Cloudflare Workers Free (5 GB total SQLite
+  storage, 1 GB per Durable Object, 100k requests/day).
+- **Computer must stay on?** No — automatic bank sync runs every 6 hours via
+  Cloudflare Cron Trigger.
+- **Works on a phone & AI apps?** Yes — steady HTTPS address, phone-ready Plaid
+  Hosted Link, and built-in read-only `/mcp` for Claude and ChatGPT.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/danielaicc/live-financial-dashboard)
+
+See **[docs/CLOUDFLARE.md](docs/CLOUDFLARE.md)** for the full step-by-step
+setup (setting `APP_PASSWORD`, connecting Plaid Hosted Link, optional RentCast
+home values, optional Cloudflare Access, and `/mcp` AI connector setup).
+
+## Option 2: 1-Click Local Desktop App
+
+Run the dashboard as a normal app on your computer — **zero Docker, zero
+Node.js, zero Git, and zero terminal**.
+
+- **Where the data lives:** 100% locally on your computer inside your OS app
+  data folder (`~/Library/Application Support/Personal Finance Dashboard/data`,
+  `%APPDATA%\Personal Finance Dashboard\data`, or
+  `~/.config/Personal Finance Dashboard/data`), never inside Desktop, Documents,
+  Downloads, OneDrive, or iCloud Drive.
+- **What it costs:** **$0/month forever**.
+- **Computer must stay on?** Only while you want scheduled Plaid syncs to run
+  in the background (closing the window keeps the tray icon running).
+- **Works on a phone?** No — it listens strictly on `127.0.0.1` on this
+  computer. To move data between the desktop app and Cloudflare later, use
+  encrypted backups (**Banks & sync → Backups**).
+
+Download the installer for your computer from
+[**GitHub Releases**](https://github.com/danielaicc/live-financial-dashboard/releases)
+(no GitHub account required):
+
+- **macOS (Apple Silicon & Intel):** `.dmg` (or `.zip`)
+- **Windows (10/11, 64-bit):** `.exe` (per-user install, no Administrator prompt)
+- **Linux (64-bit):** `.AppImage` or `.deb`
+
+See **[docs/DESKTOP.md](docs/DESKTOP.md)** for first-launch instructions
+(including unsigned macOS/Windows prompts), tray controls, data folder paths,
+and troubleshooting.
+
+## Other cloud hosts
+
+Prefer a traditional container host instead of Cloudflare Workers? Render,
+Railway, Fly.io, and any Docker VPS work too — typically a few dollars a month
+for the smallest paid plan plus a saved disk (free container plans do not keep
+files across restarts).
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/danielaicc/live-financial-dashboard)
 
-That button sets everything up on Render in one click. Railway, Fly.io and
-any server that runs **containers** (isolated boxes that package the app and
-everything it needs) work too. See [docs/CLOUD.md](docs/CLOUD.md) for
-step-by-step instructions, current pricing notes, and why hosts like Vercel
-cannot run it.
+See [docs/CLOUD.md](docs/CLOUD.md) for Render, Railway, Fly.io, and a full
+comparison of cloud hosts (including why static-only hosts like Vercel and
+Netlify cannot run the database).
 
-## 3. Keep data on your own computer
+## Manual local setup (Node.js ZIP)
 
+Prefer running directly from source without the desktop app installer?
 Everything stays on your own computer in one private database file.
 
 - **Where the data lives:** on your computer, inside the app's `data/` folder.
@@ -269,8 +313,10 @@ the data folder. Do not expose the app to the internet unless I ask for it.
 | --- | --- |
 | [docs/IMPORT.md](docs/IMPORT.md) | Bank files: where to download them, which banks are recognized, how duplicates are avoided |
 | [docs/PLAID.md](docs/PLAID.md) | Setting up Plaid in Banks & sync, Practice mode, going live on Trial or paid plans, connection limits, banks that log in on their own site |
+| [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md) | 1-click free-tier Cloudflare Workers deployment (SQLite Durable Object, Cron sync, Plaid Hosted Link, RentCast BYOK, `/mcp`, optional Cloudflare Access) |
+| [docs/DESKTOP.md](docs/DESKTOP.md) | 1-click local desktop app installers (`.dmg` / `.exe` / `.AppImage`), first-launch steps, tray actions, data folder locations, and packaging notes |
 | [docs/HOSTING.md](docs/HOSTING.md) | Every way to run it: your computer, Docker, a home server, a cloud server, and opening it from your phone with Tailscale, Cloudflare Tunnel or a reverse proxy |
-| [docs/CLOUD.md](docs/CLOUD.md) | Running it on a cloud host instead: one-click Render, Railway, Fly.io, and what any host needs |
+| [docs/CLOUD.md](docs/CLOUD.md) | Cloud host comparison and setup: Cloudflare Workers ($0/month), Render, Railway, Fly.io, and what any host needs |
 | [docs/UPDATING.md](docs/UPDATING.md) | Getting new versions: the update notice, `./update.sh`, updating from a ZIP ("Without git" — keep your `data/` folder!), automatic backups, going back |
 | [docs/DASHBOARD.md](docs/DASHBOARD.md) | What each page shows and how the numbers are worked out |
 | [docs/MCP.md](docs/MCP.md) | Connecting Claude, ChatGPT and other AI apps |

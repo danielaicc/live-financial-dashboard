@@ -23,11 +23,12 @@ jobs:
         include:
           - { os: ubuntu-latest, node: 22, name: "test (22)" }
           - { os: ubuntu-latest, node: 24, name: "test (24)" }
+          - { os: ubuntu-latest, node: 26, name: "test (26)" }
           - { os: macos-latest, node: 22, name: "test (macos, 22)" }
           - { os: windows-latest, node: 22, name: "test (windows, 22)" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -35,6 +36,8 @@ jobs:
       - run: npm test
       - if: matrix.name == 'test (22)'
         run: npm run demo:build
+      - if: matrix.name == 'test (22)'
+        run: npm run cf:build
 
   bare-install:
     name: install on a bare computer
@@ -42,7 +45,7 @@ jobs:
     timeout-minutes: 10
     container: node:22-bookworm-slim
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: npm ci
       - run: node -e "import('./src/db/index.js').then(({ openDatabase }) => { const db = openDatabase(':memory:'); db.close(); })"
       - run: npm test

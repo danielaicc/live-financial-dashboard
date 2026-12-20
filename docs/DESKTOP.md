@@ -36,8 +36,8 @@ Until code signing is configured on releases, macOS Gatekeeper warns the first t
 
 ### Linux: first-time launch
 
-- **AppImage:** Right-click the `.AppImage` file → **Properties** → **Permissions** → enable **Allow executing file as program** (or run `chmod +x Personal-Finance-Dashboard-*.AppImage`), then double-click to launch.
-- **Debian/Ubuntu (`.deb`):** Double-click the `.deb` file to open it in your software installer, or run `sudo apt install ./Personal-Finance-Dashboard-*.deb`.
+- **AppImage:** Right-click the `.AppImage` file → **Properties** → **Permissions** → enable **Allow executing file as program** (or run `chmod +x "Personal Finance Dashboard-*.AppImage"`), then double-click to launch.
+- **Debian/Ubuntu (`.deb`):** Double-click the `.deb` file to open it in your software installer, or run `sudo apt install "./Personal Finance Dashboard-*.deb"`.
 
 ---
 
@@ -123,7 +123,8 @@ cd desktop
 npm install        # installs Electron, electron-builder, @electron/rebuild locally
 npm run icons      # regenerates desktop/assets/*.png and icon.svg via pure Node zlib
 npm run stage      # stages ../src, ../public, manifests, and prod node_modules into app-bundle/
-npm start          # runs the Electron shell locally against ../src/runtime.js
+npm run rebuild    # rebuilds better-sqlite3 inside app-bundle/ for Electron's ABI
+npm start          # runs the Electron shell locally against the staged app-bundle/
 npm run dist:mac   # builds macOS .dmg + .zip (arm64 + x64)
 npm run dist:win   # builds Windows per-user NSIS .exe
 npm run dist:linux # builds Linux .AppImage + .deb
