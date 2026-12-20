@@ -1,0 +1,130 @@
+# Desktop App (Mac, Windows & Linux)
+
+The desktop app runs Personal Finance Dashboard directly on your computer as a regular application. You do not need Docker, Node.js, Git, or a terminal.
+
+- **Where your data lives:** Strictly on your computer, inside your operating system's standard app data folder (outside Desktop, Documents, Downloads, OneDrive, and iCloud Drive).
+- **What it costs:** \$0/month forever.
+- **Computer stays on?** Only while you want automatic Plaid bank syncs to run in the background. You can close the window and leave the tray icon running, or quit completely at any time.
+- **Phone access:** No — the desktop app listens only on `127.0.0.1` (this computer). To use a phone from anywhere, see `docs/CLOUD.md`.
+
+---
+
+## Download and install
+
+Download the installer for your computer from the [GitHub Releases](https://github.com/danielaicc/live-financial-dashboard/releases) page (no GitHub account required):
+
+- **Mac (Apple Silicon M1–M4 or Intel):** `.dmg` (or `.zip`)
+- **Windows (10/11, 64-bit):** `.exe` (installs per-user — no Administrator / UAC prompt required)
+- **Linux (64-bit):** `.AppImage` (portable) or `.deb` (Debian/Ubuntu)
+
+### macOS: first-time launch (unsigned build)
+
+Until code signing is configured on releases, macOS Gatekeeper warns the first time you open an app downloaded from the internet.
+
+1. Open the downloaded `.dmg` and drag **Personal Finance Dashboard** into **Applications**.
+2. Try to open **Personal Finance Dashboard** from **Applications** once. macOS will display a warning saying it cannot verify the developer. Click **Done** (or **OK**).
+3. Open **System Settings** → **Privacy & Security**, scroll down to the **Security** section, and click **Open Anyway** next to *Personal Finance Dashboard*.
+4. Confirm by clicking **Open**. After that first launch, macOS opens the app normally every time.
+
+*(On older macOS versions, you can also Control-click the app in **Applications**, choose **Open**, and click **Open** in the dialog.)*
+
+### Windows: first-time launch (unsigned build)
+
+1. Double-click the downloaded `.exe` installer. It installs directly into your user account with desktop and Start Menu shortcuts — no Administrator password needed.
+2. If Windows Defender SmartScreen shows **"Windows protected your PC"**, click **More info**, then click **Run anyway**.
+3. The dashboard opens automatically in its own window and adds an icon to your system tray (near the clock).
+
+### Linux: first-time launch
+
+- **AppImage:** Right-click the `.AppImage` file → **Properties** → **Permissions** → enable **Allow executing file as program** (or run `chmod +x Personal-Finance-Dashboard-*.AppImage`), then double-click to launch.
+- **Debian/Ubuntu (`.deb`):** Double-click the `.deb` file to open it in your software installer, or run `sudo apt install ./Personal-Finance-Dashboard-*.deb`.
+
+---
+
+## Using the desktop app
+
+- **Closing the window keeps background sync running:** Clicking the window close button hides the dashboard to your menu bar (macOS) or system tray (Windows/Linux) so scheduled bank syncs keep running. Click the tray icon to bring the window back.
+- **Menu & tray actions:**
+  - **Show Dashboard** — brings the app window to the front.
+  - **Open in Default Browser** — opens the local dashboard URL in Chrome, Safari, Firefox, or Edge.
+  - **Sync Banks Now** — triggers an immediate sync across linked Plaid connections.
+  - **Open Data Folder** — opens the folder holding your SQLite database, settings, and backups.
+  - **Start at Login** — checkbox (macOS and Windows) to start the app automatically when you sign in.
+  - **Check for Updates** — checks GitHub Releases for a newer version without sending any personal or financial data.
+  - **Quit Personal Finance Dashboard** — stops the local server cleanly, flushes SQLite, and exits.
+- **External links:** Clicking external links (Plaid Hosted Link, Zillow/Redfin, AnnualCreditReport.com, or GitHub Releases) opens them safely in your default web browser rather than inside the app window.
+
+---
+
+## Where your private data lives
+
+By default, the desktop app stores everything in a `data/` folder inside your OS standard app data location — **never** inside Desktop, Documents, Downloads, OneDrive, or iCloud Drive:
+
+| OS | Default data folder |
+| --- | --- |
+| **macOS** | `~/Library/Application Support/Personal Finance Dashboard/data` |
+| **Windows** | `%APPDATA%\Personal Finance Dashboard\data` |
+| **Linux** | `~/.config/Personal Finance Dashboard/data` |
+
+You can open this folder directly from the menu bar or tray via **Open Data Folder**.
+
+- **Updating:** Install a newer release over the existing app. Your `data/` folder is stored separately and stays untouched.
+- **Uninstalling:** Removing the app leaves your `data/` folder intact so you never lose financial history by accident. To permanently delete your data, delete that folder manually after quitting the app.
+- **Advanced override:** Setting the `PFD_DATA_DIR` environment variable overrides the default data folder path. Keep any custom folder outside cloud-synced folders (OneDrive, iCloud Drive, Dropbox, Google Drive) to prevent database corruption or unintended uploads.
+
+---
+
+## Moving between Desktop and Cloudflare (or another computer)
+
+You can move your entire history — accounts, transactions, properties, manual entries, credit scores, and settings — between the desktop app and a hosted copy (or a new laptop) using encrypted backups:
+
+1. In the app you are moving from, open **Banks & sync** → **Backups** and export an **encrypted backup** (`.pfdbak` or encrypted file with your chosen passphrase).
+2. Install the desktop app (or deploy your cloud copy).
+3. Open **Banks & sync** → **Backups** → **Restore backup**, select the encrypted file, and enter your passphrase.
+
+---
+
+## Troubleshooting
+
+- **App won't start / startup error dialog:** Use **Open Data Folder** in the error dialog to inspect your data directory, confirm the folder is writable, and check **View Desktop Guide** for updates. Your database is never deleted on a startup error.
+- **Port 3000 is already in use:** The desktop app automatically picks a free local port on `127.0.0.1` when port `3000` is occupied, so you can run it alongside other local tools without changing settings.
+- **Already running:** Launching the app a second time focuses the existing window instead of starting a second server or locking your SQLite database.
+
+---
+
+## Maintainer notes (Issue #6 spike SP-1)
+
+### Decision: Go (desktop packaging in isolated `desktop/` workspace)
+
+- **Why isolated `desktop/`:** Keeping Electron and `electron-builder` strictly inside `desktop/package.json` keeps root `package.json`, `npm ci`, Docker images, cloud builds, and the `bare-install` CI job 100% free of Electron download bloat.
+- **How the server is bundled:** `desktop/scripts/stage.mjs` copies `src/`, `public/`, `package.json`, `package-lock.json`, and `.npmrc` into `desktop/app-bundle/` and runs `npm ci --omit=dev --ignore-scripts`. During `electron-builder` packaging, `desktop/scripts/before-pack.mjs` invokes `@electron/rebuild` per target architecture (`arm64`, `x64`) so `better-sqlite3`'s native binary matches Electron's ABI cleanly. The bundle ships in `extraResources` (outside `app.asar`) so native bindings, SQLite files, SQL migrations, and Express static assets load straight from disk.
+- **Security posture:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, `allowRunningInsecureContent: false`, minimal frozen `window.desktopApp` bridge (version passed via `additionalArguments`), strict origin equality checks on `will-navigate` and `will-redirect`, `http:`/`https:` external-only allow-list on `setWindowOpenHandler`, single-instance lock, and loopback-only binding (`127.0.0.1`) with `.env` loading disabled by default.
+- **Approximate installer size:** ~95–120 MB compressed per platform (Electron Chromium + Node runtime + app bundle + `better-sqlite3`).
+
+### Code signing & notarization costs
+
+The `.github/workflows/desktop.yml` workflow builds installers cleanly **unsigned** when no secrets are set, and automatically signs/notarizes once repository secrets are added:
+
+- **macOS (Apple Developer Program):** **\$99/year.** Required for Developer ID Application signing + notarization (removes the Gatekeeper "Open Anyway" step). Configure GitHub secrets: `CSC_LINK` (base64 `.p12`), `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`. `desktop/assets/entitlements.mac.plist` already grants `allow-jit`, `allow-unsigned-executable-memory`, and `disable-library-validation` required for Electron + `better-sqlite3` under Hardened Runtime.
+- **Windows (Code Signing):**
+  - *Azure Trusted Signing (Recommended for individuals/small orgs where eligible):* **~\$10/month** (replaces SmartScreen warnings over time and integrates cleanly with GitHub Actions).
+  - *Traditional OV/EV Certificate:* **~\$150–\$500/year** (configure `CSC_LINK` + `CSC_KEY_PASSWORD`). Note that since 2023 CA/Browser Forum rules require cloud HSM or hardware tokens for most certificates.
+- **Linux:** No commercial signing fee required. `.AppImage` and `.deb` install directly without OS warnings.
+
+### Auto-update strategy
+
+- Today, **Check for Updates** performs a read-only public request to `api.github.com/repos/danielaicc/live-financial-dashboard/releases/latest` (matching `src/updates.js`) and sends users to GitHub Releases. That works cleanly for unsigned builds with zero extra risk.
+- Once macOS and Windows signing certificates are active, `electron-updater` can be enabled using the existing `publish: { provider: github }` configuration in `desktop/electron-builder.yml` (note: Squirrel.Mac requires signed `.zip` artifacts and Windows requires signed NSIS installers, which the workflow already builds).
+
+### Local maintainer commands
+
+```bash
+cd desktop
+npm install        # installs Electron, electron-builder, @electron/rebuild locally
+npm run icons      # regenerates desktop/assets/*.png and icon.svg via pure Node zlib
+npm run stage      # stages ../src, ../public, manifests, and prod node_modules into app-bundle/
+npm start          # runs the Electron shell locally against ../src/runtime.js
+npm run dist:mac   # builds macOS .dmg + .zip (arm64 + x64)
+npm run dist:win   # builds Windows per-user NSIS .exe
+npm run dist:linux # builds Linux .AppImage + .deb
+```

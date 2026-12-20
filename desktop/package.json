@@ -1,0 +1,26 @@
+{
+  "name": "personal-finance-dashboard-desktop",
+  "productName": "Personal Finance Dashboard",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Desktop installer shell for Personal Finance Dashboard (100% local, zero terminal required).",
+  "author": "Personal Finance Dashboard Contributors",
+  "license": "MIT",
+  "type": "module",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "icons": "node scripts/generate-icons.mjs",
+    "stage": "node scripts/stage.mjs",
+    "rebuild": "node scripts/rebuild.mjs",
+    "pack": "npm run stage && electron-builder --dir",
+    "dist:mac": "npm run stage && electron-builder --mac --publish never",
+    "dist:win": "npm run stage && electron-builder --win --publish never",
+    "dist:linux": "npm run stage && electron-builder --linux --publish never"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "4.2.1",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  }
+}
