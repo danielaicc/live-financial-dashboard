@@ -1,0 +1,98 @@
+appId: com.danielaicc.personal-finance-dashboard
+productName: Personal Finance Dashboard
+copyright: MIT License — Personal Finance Dashboard Contributors
+
+directories:
+  output: dist
+  buildResources: assets
+
+# Rebuild native modules inside app-bundle per target arch via beforePack
+# so better-sqlite3 matches Electron's ABI cleanly without root deps.
+npmRebuild: false
+beforePack: ./scripts/before-pack.mjs
+asar: true
+
+files:
+  - main.js
+  - preload.js
+  - lib/**/*
+  - assets/**/*
+  - package.json
+  - "!app-bundle/**"
+  - "!scripts/**"
+  - "!dist/**"
+
+# Ship the staged Node server & prod node_modules outside app.asar so
+# better-sqlite3's native binary, SQL migrations, and Express static assets
+# load directly from the real filesystem on every OS.
+extraResources:
+  - from: app-bundle
+    to: app-bundle
+    filter:
+      - "**/*"
+      - "!**/*.map"
+      - "!**/*.ts"
+      - "!**/test/**"
+      - "!**/tests/**"
+      - "!**/docs/**"
+
+mac:
+  category: public.app-category.finance
+  icon: assets/icon.png
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: assets/entitlements.mac.plist
+  entitlementsInherit: assets/entitlements.mac.plist
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+
+dmg:
+  title: Personal Finance Dashboard
+  contents:
+    - x: 140
+      y: 220
+    - x: 400
+      y: 220
+      type: link
+      path: /Applications
+
+win:
+  icon: assets/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: true
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Personal Finance Dashboard
+
+linux:
+  icon: assets/icon.png
+  category: Finance
+  maintainer: Personal Finance Dashboard Contributors
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+
+artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
+publish:
+  provider: github
+  owner: danielaicc
+  repo: live-financial-dashboard

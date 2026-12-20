@@ -1,0 +1,99 @@
+name: Desktop Installers
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      upload_to_release:
+        description: "Upload built installers to an existing GitHub Release"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Target release tag (required when upload_to_release is true)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (.dmg + .zip)
+            os: macos-latest
+            script: dist:mac
+            artifact: desktop-macos
+            files: "desktop/dist/*.dmg desktop/dist/*.zip"
+          - name: Windows (.exe)
+            os: windows-latest
+            script: dist:win
+            artifact: desktop-windows
+            files: "desktop/dist/*.exe"
+          - name: Linux (.AppImage + .deb)
+            os: ubuntu-latest
+            script: dist:linux
+            artifact: desktop-linux
+            files: "desktop/dist/*.AppImage desktop/dist/*.deb"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install desktop packaging dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Stage app bundle and build installer
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "${CSC_LINK:-}" ]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+            echo "No signing certificate configured; building unsigned installer."
+          fi
+          npm run ${{ matrix.script }}
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+            desktop/dist/*.exe
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+          if-no-files-found: error
+
+      - name: Attach installers to GitHub Release
+        if: >-
+          github.event_name == 'release' ||
+          (github.event_name == 'workflow_dispatch' && inputs.upload_to_release == true && inputs.release_tag != '')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          shopt -s nullglob
+          assets=(${{ matrix.files }})
+          if [ ${#assets[@]} -eq 0 ]; then
+            echo "No matching release assets found for ${{ matrix.files }}" >&2
+            exit 1
+          fi
+          gh release upload "$TARGET_TAG" "${assets[@]}" --clobber
