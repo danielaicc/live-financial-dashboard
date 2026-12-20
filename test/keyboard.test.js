@@ -399,7 +399,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
 
     // --- 7. Trend chart: 1 roving tab stop, high-contrast focus stroke in both themes, ArrowLeft, Escape, blur ---
     await cdp.send('Page.navigate', { url: `${base}/#/overview` });
-    await cdp.waitFor(`document.querySelectorAll('#ov-trend .col').length >= 2`);
+    await cdp.waitFor(`document.querySelectorAll('#ov-trend .col').length >= 2 && document.querySelector('#ov-networth .line-svg, #ov-networth .chart-empty') !== null`);
 
     // Reach trend chart by keyboard focus and inspect focus-visible stroke in both light and dark themes.
     await cdp.evalJs(`document.querySelector('#ov-trend').previousElementSibling?.focus?.();`);
