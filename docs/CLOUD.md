@@ -11,28 +11,45 @@ data to stay in your house, use [HOSTING.md](HOSTING.md) instead.
 
 ## What any host needs
 
-The app is one small always-running program that saves to one file. So a
-host must offer three things, and that decides which ones fit:
+The app keeps all your data in one SQLite database and runs scheduled bank
+syncs. A cloud host needs persistent SQLite storage plus encrypted secret
+settings ("environment variables"), which decides which hosts fit:
 
 | Needed | Why |
 | --- | --- |
-| Runs a `Dockerfile` (a "container") all the time | It is a normal server, and it syncs your banks on a schedule |
-| A saved disk at `/app/data` | Your database lives there; without one, everything is lost at each restart |
-| Secret settings ("environment variables") | Your password and optional Plaid keys |
+| Persistent SQLite storage (a Durable Object on Cloudflare Workers, **or** a saved disk at `/app/data` on a container host) | Your database lives there; without persistent storage, everything is lost on restart |
+| Always-available runtime or Cron Trigger | Serves the dashboard and syncs your banks on a schedule |
+| Secret settings ("environment variables" / Secrets) | Your `APP_PASSWORD` and optional Plaid / RentCast keys |
 
 | Host | Fits? | Setup | Rough cost |
 | --- | --- | --- | --- |
+| **[Cloudflare Workers (SQLite Durable Object)](CLOUDFLARE.md)** | **Yes** | **1-click button** | **$0/month** on the Workers Free tier |
 | [Render](#render-one-click) | Yes | One click | Its smallest paid plan plus a small disk fee |
 | [Railway](#railway) | Yes | A few clicks | Paid by usage; its entry plan usually covers an app this small |
 | [Fly.io](#flyio) | Yes | Three commands | Paid by usage; among the cheapest for one small always-on app |
 | Any server with Docker (VPS) | Yes | [HOSTING.md, part E](HOSTING.md#e-a-cloud-server-vps) | The server's price |
-| Vercel, Netlify, Cloudflare Pages, GitHub Pages | **No** | | They run short-lived functions or plain files and have no saved disk, so the database cannot live there |
+| Vercel, Netlify, Cloudflare Pages (static), GitHub Pages | **No** | | Static-only hosts or short-lived functions without persistent SQLite storage |
 
-Prices change, and free plans generally do not include a saved disk. Check
-the host's pricing page before you start. Expect a few dollars a month.
+Prices change. Container hosts (Render, Railway, Fly.io) generally require a
+small paid plan for a saved disk, while **Cloudflare Workers** runs free on its
+SQLite Durable Object tier.
 
 Every option below turns the password on automatically, because the app is
 reachable from the internet.
+
+## Cloudflare Workers (1-click, $0/month)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/danielaicc/live-financial-dashboard)
+
+Runs on Cloudflare's Workers Free plan with zero Docker, a steady
+`https://<your-worker>.workers.dev` URL, persistent SQLite storage in a single
+Durable Object (`FinanceDashboardDO`), automatic 6-hour Cron bank sync,
+phone-ready Plaid Hosted Link, optional Cloudflare Access, and read-only `/mcp`
+for Claude/ChatGPT.
+
+See **[docs/CLOUDFLARE.md](CLOUDFLARE.md)** for step-by-step setup (including
+setting `APP_PASSWORD` — the Worker fails closed with `503` until a password of
+12+ characters is configured).
 
 ## Render (one click)
 

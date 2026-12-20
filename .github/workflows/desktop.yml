@@ -43,11 +43,11 @@ jobs:
             files: "desktop/dist/*.AppImage desktop/dist/*.deb"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Install desktop packaging dependencies
         working-directory: desktop
@@ -70,7 +70,7 @@ jobs:
           npm run ${{ matrix.script }}
 
       - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: |
