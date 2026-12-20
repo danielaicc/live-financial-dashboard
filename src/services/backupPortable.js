@@ -569,13 +569,16 @@ export async function encryptPortableSnapshot(
  * portable JSON) or recognizes a raw unencrypted SQLite `.db` buffer.
  */
 export async function decryptBackupEnvelope(rawBuf, passphrase = '') {
-  const buf = Buffer.isBuffer(rawBuf) ? rawBuf : Buffer.from(rawBuf);
-  if (!Buffer.isBuffer(buf) || buf.length < 16) {
+  if (!rawBuf || typeof rawBuf.byteLength !== 'number') {
     throw new BackupError('INVALID_BACKUP', 400, 'This file is not a valid dashboard backup.');
   }
-  if (buf.length > MAX_BACKUP_BYTES) {
+  if (rawBuf.byteLength < 16) {
+    throw new BackupError('INVALID_BACKUP', 400, 'This file is not a valid dashboard backup.');
+  }
+  if (rawBuf.byteLength > MAX_BACKUP_BYTES) {
     throw new BackupError('BACKUP_TOO_LARGE', 413, 'Backup file is too large to restore here.');
   }
+  const buf = Buffer.isBuffer(rawBuf) ? rawBuf : Buffer.from(rawBuf);
 
   if (buf.subarray(0, BACKUP_MAGIC.length).equals(BACKUP_MAGIC)) {
     const headerLen = buf.readUInt32BE(BACKUP_MAGIC.length);
@@ -612,6 +615,9 @@ export async function decryptBackupEnvelope(rawBuf, passphrase = '') {
     if (!Number.isInteger(r) || r < 1 || r > 32 || !Number.isInteger(p) || p < 1 || p > 8) {
       throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
     }
+    if (128 * N * r > SCRYPT_MAXMEM || 128 * N * r * p > SCRYPT_MAXMEM) {
+      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
+    }
 
     const saltBuf = Buffer.from(header.salt, 'base64url');
     const ivBuf = Buffer.from(header.iv, 'base64url');
@@ -628,12 +634,17 @@ export async function decryptBackupEnvelope(rawBuf, passphrase = '') {
       );
     }
 
-    const key = await scryptAsync(cleanPass, saltBuf, KEY_BYTES, {
-      N,
-      r,
-      p,
-      maxmem: SCRYPT_MAXMEM,
-    });
+    let key;
+    try {
+      key = await scryptAsync(cleanPass, saltBuf, KEY_BYTES, {
+        N,
+        r,
+        p,
+        maxmem: SCRYPT_MAXMEM,
+      });
+    } catch {
+      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
+    }
     const aad = buf.subarray(0, tagStart);
     const tagBuf = buf.subarray(tagStart, dataStart);
     const ciphertext = buf.subarray(dataStart);
@@ -740,10 +751,10 @@ export function inspectPortableSnapshot(
   }
 
   const backupKeys = new Set(
-    connectionsRows.map((c) => `${c.provider}\0${c.environment}\0${c.provider_item_id}`)
+    connectionsRows.map((c) => `${c.provider}\0${c.provider_item_id}`)
   );
   const preserved = liveConnections.filter(
-    (c) => !backupKeys.has(`${c.provider}\0${c.environment}\0${c.provider_item_id}`)
+    (c) => !backupKeys.has(`${c.provider}\0${c.provider_item_id}`)
   );
 
   let backupMode =
@@ -865,10 +876,10 @@ export function restorePortableSnapshot(
     if (preserveLiveConnections && liveConns.length > 0 && liveTableCols.has('connections')) {
       const connLiveCols = liveTableCols.get('connections');
       const existingConns = db
-        .prepare('SELECT provider, environment, provider_item_id FROM connections')
+        .prepare('SELECT provider, provider_item_id FROM connections')
         .all();
       const backupKeys = new Set(
-        existingConns.map((c) => `${c.provider}\0${c.environment}\0${c.provider_item_id}`)
+        existingConns.map((c) => `${c.provider}\0${c.provider_item_id}`)
       );
 
       const candidateCols = [
@@ -896,7 +907,7 @@ export function restorePortableSnapshot(
       const fallbackCreated = new Date(nowMs).toISOString().replace('T', ' ').slice(0, 19);
 
       for (const c of liveConns) {
-        const key = `${c.provider}\0${c.environment}\0${c.provider_item_id}`;
+        const key = `${c.provider}\0${c.provider_item_id}`;
         if (backupKeys.has(key)) continue;
         const values = candidateCols.map((col) => {
           if (col === 'sync_cursor' || col === 'last_synced_at' || col === 'last_error_code' || col === 'last_error_message') {

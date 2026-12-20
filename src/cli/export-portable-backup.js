@@ -27,26 +27,37 @@ function readPackageVersion() {
 
 function parseArgs(argv) {
   const opts = { db: null, out: null, mode: null, passphraseFile: null, help: false };
+  const requireValue = (flag, idx) => {
+    const val = argv[idx];
+    if (val === undefined || val === '' || val.startsWith('-')) {
+      throw new Error(`Missing value for ${flag}.`);
+    }
+    return val;
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       opts.help = true;
     } else if (arg === '--db') {
-      opts.db = argv[++i] ?? null;
+      opts.db = requireValue('--db', ++i);
     } else if (arg.startsWith('--db=')) {
       opts.db = arg.slice('--db='.length);
+      if (!opts.db) throw new Error('Missing value for --db.');
     } else if (arg === '--out') {
-      opts.out = argv[++i] ?? null;
+      opts.out = requireValue('--out', ++i);
     } else if (arg.startsWith('--out=')) {
       opts.out = arg.slice('--out='.length);
+      if (!opts.out) throw new Error('Missing value for --out.');
     } else if (arg === '--mode') {
-      opts.mode = argv[++i] ?? null;
+      opts.mode = requireValue('--mode', ++i);
     } else if (arg.startsWith('--mode=')) {
       opts.mode = arg.slice('--mode='.length);
+      if (!opts.mode) throw new Error('Missing value for --mode.');
     } else if (arg === '--passphrase-file') {
-      opts.passphraseFile = argv[++i] ?? null;
+      opts.passphraseFile = requireValue('--passphrase-file', ++i);
     } else if (arg.startsWith('--passphrase-file=')) {
       opts.passphraseFile = arg.slice('--passphrase-file='.length);
+      if (!opts.passphraseFile) throw new Error('Missing value for --passphrase-file.');
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -182,10 +193,22 @@ async function main() {
     createdAt,
   });
 
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, bytes, { mode: 0o600 });
-  if (process.platform !== 'win32') {
-    fs.chmodSync(outPath, 0o600);
+  const outDir = path.dirname(outPath);
+  fs.mkdirSync(outDir, { recursive: true });
+  const tmpPath = path.join(outDir, `.${path.basename(outPath)}.${process.pid}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, bytes, { mode: 0o600 });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(tmpPath, 0o600);
+    }
+    fs.renameSync(tmpPath, outPath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // Ignore cleanup errors.
+    }
+    throw err;
   }
 
   const tables = snapshot.tables;

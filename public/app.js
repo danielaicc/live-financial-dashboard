@@ -4326,7 +4326,7 @@ function renderBackupsSection(data) {
         h('input', {
           id: 'bkp-dl-portable',
           type: 'checkbox',
-          checked: backupsUi.portable ? '' : null,
+          checked: Boolean(backupsUi.portable),
           disabled: backupsUi.busy ? '' : null,
           onchange: (e) => {
             backupsUi.portable = Boolean(e.target.checked);

@@ -1484,4 +1484,63 @@ test('portable backup (pfd-backup-json-v2): Node download, inspect, restore, val
     body: { dataBase64: sbxBuf.toString('base64'), passphrase: pass, confirm: true, confirmModeMismatch: true },
   });
   assert.equal(mmOk.status, 200);
+
+  // Crafted scrypt header exceeding SCRYPT_MAXMEM (N=65536, r=32, p=8) -> 400 CORRUPT_BACKUP (never 500)
+  const craftedHeader = Buffer.from(
+    JSON.stringify({
+      format: PORTABLE_FORMAT,
+      cipher: 'aes-256-gcm',
+      kdf: 'scrypt',
+      N: 65536,
+      r: 32,
+      p: 8,
+      salt: Buffer.alloc(16, 1).toString('base64url'),
+      iv: Buffer.alloc(12, 2).toString('base64url'),
+      compression: 'gzip',
+    }),
+    'utf8'
+  );
+  const craftedLen = Buffer.alloc(4);
+  craftedLen.writeUInt32BE(craftedHeader.length, 0);
+  const craftedBuf = Buffer.concat([BACKUP_MAGIC, craftedLen, craftedHeader, Buffer.alloc(32, 3)]);
+  const craftedRes = await reqJson(base, '/api/backups/inspect', {
+    method: 'POST',
+    body: { dataBase64: craftedBuf.toString('base64'), passphrase: pass },
+  });
+  assert.equal(craftedRes.status, 400);
+  assert.equal(craftedRes.json.code, 'CORRUPT_BACKUP');
+
+  // Cross-environment same (provider, provider_item_id) must not falsely count as preserved or throw UNIQUE error
+  const { restorePortableSnapshot } = await import('../src/services/backupPortable.js');
+  const crossEnvSnap = {
+    format: PORTABLE_FORMAT,
+    appVersion: '1.1.0',
+    mode: 'sandbox',
+    createdAt: '2026-12-20T00:00:00.000Z',
+    migrations: [],
+    tables: {
+      connections: [
+        {
+          id: 1,
+          provider: 'plaid',
+          environment: 'sandbox',
+          provider_item_id: 'item_port_1',
+          access_token: 'access-sandbox-same-item',
+          institution_name: 'Same Item Sandbox',
+          status: 'active',
+        },
+      ],
+      accounts: [],
+      transactions: [],
+    },
+  };
+  const crossPreview = inspectPortableSnapshot(crossEnvSnap, {
+    currentVersion: '1.1.0',
+    currentMode: 'real',
+    liveConnections: [{ provider: 'plaid', environment: 'production', provider_item_id: 'item_port_1', institution_name: 'Same Item Prod' }],
+  });
+  assert.equal(crossPreview.preservedConnectionsCount, 0);
+  const crossRestore = restorePortableSnapshot(runtime.current.db, crossEnvSnap, { preserveLiveConnections: true });
+  assert.equal(crossRestore.preservedConnectionsCount, 0);
+  assert.equal(crossRestore.connectionsCount, 1);
 });
