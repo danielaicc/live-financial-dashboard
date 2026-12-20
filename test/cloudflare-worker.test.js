@@ -51,6 +51,9 @@ function createFakeDoStorage() {
   const sql = {
     exec(query, ...bindings) {
       const trimmed = query.trim();
+      if (/^(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(trimmed)) {
+        throw new Error(`Transaction control statement not allowed in DO sql.exec: ${trimmed}`);
+      }
       const hasMultiple =
         trimmed.includes(';') &&
         trimmed
@@ -507,7 +510,11 @@ test('cloudflare worker controller: auth gating, APP_PASSWORD enforcement, APIs,
       assert.equal(bad.status, 401);
     }
     const limited = await ctrl.fetch(
-      makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { 'cf-connecting-ip': '1.2.3.4' } })
+      makeReq('/login', {
+        method: 'POST',
+        body: { password: PASSWORD },
+        headers: { 'cf-connecting-ip': '1.2.3.4', 'x-forwarded-for': '9.9.9.9' },
+      })
     );
     assert.equal(limited.status, 429);
 

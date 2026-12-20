@@ -244,15 +244,8 @@ export function createDoDatabase(storage) {
 
     transaction(fn) {
       return (...args) => {
-        if (depth === 0 && hasTransactionSync) {
-          return storage.transactionSync(() => {
-            depth += 1;
-            try {
-              return fn(...args);
-            } finally {
-              depth -= 1;
-            }
-          });
+        if (hasTransactionSync) {
+          return storage.transactionSync(() => fn(...args));
         }
         const sp = `cf_sp_${depth}`;
         if (depth === 0) {

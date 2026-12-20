@@ -10,7 +10,7 @@ Deploy your own private copy of Personal Finance Dashboard to Cloudflare Workers
 
 - **\$0/month** on Cloudflare's Workers Free plan.
 - **Persistent SQLite database** inside a single Durable Object (`FinanceDashboardDO`), using Cloudflare's built-in SQLite storage:
-  - Up to **5 GB** SQLite storage (personal finance databases are usually a few MB)
+  - Up to **5 GB** total SQLite storage (**1 GB** per Durable Object; personal finance databases are usually a few MB)
   - **5 million** row reads/day and **100,000** row writes/day
   - **100,000** HTTP requests/day
 - **Automatic background bank sync** every 6 hours via Cloudflare Cron Trigger (`0 */6 * * *`).

@@ -329,6 +329,9 @@ function createRouter() {
       if (!headersObj.host && url.host) {
         headersObj.host = url.host;
       }
+      if (headersObj['cf-connecting-ip']) {
+        headersObj['x-forwarded-for'] = headersObj['cf-connecting-ip'];
+      }
       const clientIp =
         headersObj['cf-connecting-ip'] ||
         (headersObj['x-forwarded-for'] ? headersObj['x-forwarded-for'].split(',')[0].trim() : '') ||
