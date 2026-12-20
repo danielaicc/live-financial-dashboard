@@ -18,8 +18,8 @@ logs/
 *.ofx
 *.qbo
 demo/dist/
+cloudflare/dist/
 # Desktop app (Path C) packaging outputs and isolated dependencies
 desktop/dist/
 desktop/node_modules/
 desktop/app-bundle/
-
