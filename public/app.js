@@ -4169,6 +4169,7 @@ const backupsUi = {
   busy: false,
   error: null,
   notice: null,
+  portable: false,
   unencAck: false,
   unencOpen: false,
   preview: null,
@@ -4192,6 +4193,138 @@ function arrayBufferToBase64(buf) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
+}
+
+function bytesToBase64Url(bytes) {
+  return arrayBufferToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(b64u) {
+  const padded = String(b64u).replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((String(b64u).length + 3) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+const PFDBKP_MAGIC_BYTES = new Uint8Array([0x50, 0x46, 0x44, 0x42, 0x4b, 0x50, 0x30, 0x31]); // 'PFDBKP01'
+const PFDBKP_TAG_BYTES = 16;
+const PFDBKP_PBKDF2_ITERATIONS = 600_000;
+
+function parsePfdbkpHeader(bytes) {
+  if (!bytes || bytes.byteLength < 12 + PFDBKP_TAG_BYTES) return null;
+  for (let i = 0; i < PFDBKP_MAGIC_BYTES.length; i += 1) {
+    if (bytes[i] !== PFDBKP_MAGIC_BYTES[i]) return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerLen = view.getUint32(PFDBKP_MAGIC_BYTES.length, false);
+  const headerStart = PFDBKP_MAGIC_BYTES.length + 4;
+  const tagStart = headerStart + headerLen;
+  const dataStart = tagStart + PFDBKP_TAG_BYTES;
+  if (headerLen === 0 || headerLen > 65536 || bytes.byteLength <= dataStart) return null;
+  try {
+    const header = JSON.parse(new TextDecoder().decode(bytes.subarray(headerStart, tagStart)));
+    return { header, tagStart, dataStart };
+  } catch {
+    return null;
+  }
+}
+
+async function encryptPortableBackupInBrowser(gzipBytes, passphrase, { appVersion = null, createdAt = null, mode = null } = {}) {
+  const cleanPass = String(passphrase || '').trim();
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(cleanPass), 'PBKDF2', false, ['deriveKey']);
+  const aesKey = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: PFDBKP_PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt']
+  );
+  const header = {
+    format: 'pfd-backup-json-v2',
+    cipher: 'aes-256-gcm',
+    kdf: 'pbkdf2-sha256',
+    iterations: PFDBKP_PBKDF2_ITERATIONS,
+    salt: bytesToBase64Url(salt),
+    iv: bytesToBase64Url(iv),
+    appVersion: appVersion || null,
+    createdAt: createdAt || new Date().toISOString(),
+    compression: 'gzip',
+    ...(mode === 'real' || mode === 'sandbox' ? { mode } : {}),
+  };
+  const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+  const aad = new Uint8Array(PFDBKP_MAGIC_BYTES.length + 4 + headerBytes.length);
+  aad.set(PFDBKP_MAGIC_BYTES, 0);
+  new DataView(aad.buffer).setUint32(PFDBKP_MAGIC_BYTES.length, headerBytes.length, false);
+  aad.set(headerBytes, PFDBKP_MAGIC_BYTES.length + 4);
+  const encrypted = new Uint8Array(
+    await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, aesKey, gzipBytes)
+  );
+  // WebCrypto returns ciphertext || tag; PFDBKP01 stores aad || tag || ciphertext.
+  const ctLen = encrypted.byteLength - PFDBKP_TAG_BYTES;
+  const out = new Uint8Array(aad.byteLength + encrypted.byteLength);
+  out.set(aad, 0);
+  out.set(encrypted.subarray(ctLen), aad.byteLength);
+  out.set(encrypted.subarray(0, ctLen), aad.byteLength + PFDBKP_TAG_BYTES);
+  return out;
+}
+
+async function decryptPortableBackupInBrowser(rawBytes, passphrase) {
+  const parsed = parsePfdbkpHeader(rawBytes);
+  if (!parsed || parsed.header?.format !== 'pfd-backup-json-v2' || parsed.header?.kdf !== 'pbkdf2-sha256') {
+    return null;
+  }
+  const { header, tagStart, dataStart } = parsed;
+  const iter = Number(header.iterations);
+  if (
+    header.cipher !== 'aes-256-gcm' ||
+    header.compression !== 'gzip' ||
+    !Number.isInteger(iter) ||
+    iter < 100_000 ||
+    iter > 2_000_000 ||
+    typeof header.salt !== 'string' ||
+    typeof header.iv !== 'string'
+  ) {
+    throw new Error('This encrypted backup file is damaged.');
+  }
+  const cleanPass = String(passphrase || '').trim();
+  if (!cleanPass) {
+    throw new Error('This backup is encrypted. Enter its passphrase to open it.');
+  }
+  let salt;
+  let iv;
+  try {
+    salt = base64UrlToBytes(header.salt);
+    iv = base64UrlToBytes(header.iv);
+  } catch {
+    throw new Error('This encrypted backup file is damaged.');
+  }
+  if (salt.byteLength !== 16 || iv.byteLength !== 12) {
+    throw new Error('This encrypted backup file is damaged.');
+  }
+  const aad = rawBytes.subarray(0, tagStart);
+  const tag = rawBytes.subarray(tagStart, dataStart);
+  const ct = rawBytes.subarray(dataStart);
+  const combined = new Uint8Array(ct.byteLength + tag.byteLength);
+  combined.set(ct, 0);
+  combined.set(tag, ct.byteLength);
+  try {
+    const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(cleanPass), 'PBKDF2', false, ['deriveKey']);
+    const aesKey = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+    return new Uint8Array(
+      await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, aesKey, combined)
+    );
+  } catch {
+    throw new Error('Wrong passphrase, or the backup file is damaged.');
+  }
 }
 
 async function fetchBinaryWithStepUp(path, body, { actionPhrase = 'to download this backup' } = {}) {
@@ -4223,7 +4356,7 @@ async function fetchBinaryWithStepUp(path, body, { actionPhrase = 'to download t
     const blob = await res.blob();
     const disp = res.headers.get('content-disposition') || '';
     const match = disp.match(/filename="([^"]+)"/);
-    return { blob, filename: match ? match[1] : 'finance-backup.pfdbak' };
+    return { blob, filename: match ? match[1] : 'finance-backup.pfdbak', headers: res.headers };
   };
 
   try {
@@ -4307,7 +4440,35 @@ function renderBackupsSection(data) {
         required: '',
         disabled: backupsUi.busy ? '' : null,
       })
-    ),
+    )
+  );
+  if (data.portableOnly) {
+    dlForm.append(
+      h('p', {
+        class: 'muted',
+        style: 'margin:0',
+        text: 'Downloads a cross-platform portable encrypted backup (.pfdbak) that can be restored on Cloudflare Workers or any local install.',
+      })
+    );
+  } else if (data.supportsPortable) {
+    dlForm.append(
+      h(
+        'label',
+        { class: 'wizard-checkbox' },
+        h('input', {
+          id: 'bkp-dl-portable',
+          type: 'checkbox',
+          checked: Boolean(backupsUi.portable),
+          disabled: backupsUi.busy ? '' : null,
+          onchange: (e) => {
+            backupsUi.portable = Boolean(e.target.checked);
+          },
+        }),
+        h('span', { text: 'Portable format (for Cloudflare Workers & moving between devices)' })
+      )
+    );
+  }
+  dlForm.append(
     h(
       'div',
       { class: 'wizard-actions' },
@@ -4326,44 +4487,46 @@ function renderBackupsSection(data) {
   });
   dlBlock.append(dlForm);
 
-  // Unencrypted download behind explicit disclosure + warning checkbox
-  const unencDetails = h('details', { id: 'bkp-unenc-details', class: 'bkp-details', open: backupsUi.unencOpen ? '' : null });
-  unencDetails.addEventListener('toggle', () => {
-    backupsUi.unencOpen = unencDetails.open;
-  });
-  const unencBtn = h('button', {
-    id: 'bkp-unenc-btn',
-    type: 'button',
-    class: 'ghost',
-    disabled: backupsUi.busy || !backupsUi.unencAck || !data.canBackup ? '' : null,
-    text: 'Download unencrypted backup',
-    onclick: () => submitUnencryptedDownload(data),
-  });
-  const unencCheck = h('input', {
-    id: 'bkp-unenc-ack',
-    type: 'checkbox',
-    checked: backupsUi.unencAck,
-    disabled: backupsUi.busy ? '' : null,
-    onchange: (e) => {
-      backupsUi.unencAck = Boolean(e.target.checked);
-      unencBtn.disabled = backupsUi.busy || !backupsUi.unencAck || !data.canBackup;
-    },
-  });
-  unencDetails.append(
-    h('summary', { text: 'Need an unencrypted SQLite file instead?' }),
-    h('p', {
-      class: 'note warn',
-      text: 'Warning: an unencrypted backup holds your bank access tokens in plain text. Anyone who reads the file can access your linked banks. Only store it somewhere private, never in a synced cloud folder.',
-    }),
-    h(
-      'label',
-      { class: 'wizard-checkbox' },
-      unencCheck,
-      h('span', { text: 'I understand this file holds bank access tokens without encryption.' })
-    ),
-    h('div', { class: 'wizard-actions' }, unencBtn)
-  );
-  dlBlock.append(unencDetails);
+  // Unencrypted download behind explicit disclosure + warning checkbox (local Node only)
+  if (!data.portableOnly) {
+    const unencDetails = h('details', { id: 'bkp-unenc-details', class: 'bkp-details', open: backupsUi.unencOpen ? '' : null });
+    unencDetails.addEventListener('toggle', () => {
+      backupsUi.unencOpen = unencDetails.open;
+    });
+    const unencBtn = h('button', {
+      id: 'bkp-unenc-btn',
+      type: 'button',
+      class: 'ghost',
+      disabled: backupsUi.busy || !backupsUi.unencAck || !data.canBackup ? '' : null,
+      text: 'Download unencrypted backup',
+      onclick: () => submitUnencryptedDownload(data),
+    });
+    const unencCheck = h('input', {
+      id: 'bkp-unenc-ack',
+      type: 'checkbox',
+      checked: backupsUi.unencAck,
+      disabled: backupsUi.busy ? '' : null,
+      onchange: (e) => {
+        backupsUi.unencAck = Boolean(e.target.checked);
+        unencBtn.disabled = backupsUi.busy || !backupsUi.unencAck || !data.canBackup;
+      },
+    });
+    unencDetails.append(
+      h('summary', { text: 'Need an unencrypted SQLite file instead?' }),
+      h('p', {
+        class: 'note warn',
+        text: 'Warning: an unencrypted backup holds your bank access tokens in plain text. Anyone who reads the file can access your linked banks. Only store it somewhere private, never in a synced cloud folder.',
+      }),
+      h(
+        'label',
+        { class: 'wizard-checkbox' },
+        unencCheck,
+        h('span', { text: 'I understand this file holds bank access tokens without encryption.' })
+      ),
+      h('div', { class: 'wizard-actions' }, unencBtn)
+    );
+    dlBlock.append(unencDetails);
+  }
   wrap.append(dlBlock);
 
   // 2. Restore from a backup file
@@ -4376,7 +4539,7 @@ function renderBackupsSection(data) {
   const fileInput = h('input', {
     id: 'bkp-file',
     type: 'file',
-    accept: '.pfdbak,.db,application/octet-stream',
+    accept: data.portableOnly ? '.pfdbak,application/octet-stream' : '.pfdbak,.db,application/octet-stream',
     disabled: backupsUi.busy ? '' : null,
     onchange: async (e) => {
       const f = e.target.files?.[0];
@@ -4394,14 +4557,20 @@ function renderBackupsSection(data) {
         return;
       }
       const buf = await f.arrayBuffer();
-      backupsUi.selectedFile = { name: f.name, dataBase64: arrayBufferToBase64(buf) };
+      const rawBytes = new Uint8Array(buf);
+      backupsUi.selectedFile = { name: f.name, bytes: rawBytes, dataBase64: arrayBufferToBase64(rawBytes) };
       backupsUi.preview = null;
       backupsUi.pendingSource = null;
       backupsUi.modeMismatchAck = false;
     },
   });
   restoreForm.append(
-    h('label', { class: 'field' }, h('span', { text: 'Backup file (.pfdbak or .db)' }), fileInput),
+    h(
+      'label',
+      { class: 'field' },
+      h('span', { text: data.portableOnly ? 'Portable encrypted backup (.pfdbak)' : 'Backup file (.pfdbak or .db)' }),
+      fileInput
+    ),
     h(
       'label',
       { class: 'field' },
@@ -4481,7 +4650,12 @@ function renderBackupsSection(data) {
         ? h('p', { text: `Banks linked since this backup (${p.preservedConnectionsCount}: ${p.preservedConnectionNames.join(', ')}) will be kept and re-synced automatically.` })
         : null,
       mismatchBlock,
-      h('p', { class: 'muted', text: 'An automatic backup of your current database will be saved first. Your current sign-in session stays signed in.' }),
+      h('p', {
+        class: 'muted',
+        text: data.portableOnly
+          ? 'Your current sign-in session and settings stay intact.'
+          : 'An automatic backup of your current database will be saved first. Your current sign-in session stays signed in.',
+      }),
       h(
         'div',
         { class: 'wizard-actions' },
@@ -4506,45 +4680,54 @@ function renderBackupsSection(data) {
   }
   wrap.append(restoreBlock);
 
-  // 3. Automatic & manual local copies in data/backups/
-  const localBlock = h('div', { class: 'bkp-block' },
-    h('h3', { text: 'Saved local copies (data/backups/)' }),
-    h('p', { class: 'muted', text: 'Automatic copies taken before updates or restores, and manual copies saved on this computer.' })
-  );
-  const listEl = h('ul', { id: 'bkp-local-list', class: 'connections' });
-  if (!data.backups || !data.backups.length) {
-    listEl.append(h('li', { class: 'muted', text: 'No local backup copies yet.' }));
+  // 3. Automatic & manual local copies in data/backups/ (or Cloudflare durability note)
+  if (data.portableOnly) {
+    wrap.append(
+      h('div', { class: 'bkp-block' },
+        h('h3', { text: 'Server-side durability' }),
+        h('p', { class: 'muted', text: 'Cloudflare Durable Objects manage server-side SQLite durability automatically. Download an encrypted portable backup above whenever you want an offline copy or want to move to another device.' })
+      )
+    );
   } else {
-    for (const item of data.backups) {
-      const when = item.createdAt ? new Date(item.createdAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
-      listEl.append(
-        h(
-          'li',
-          {},
+    const localBlock = h('div', { class: 'bkp-block' },
+      h('h3', { text: 'Saved local copies (data/backups/)' }),
+      h('p', { class: 'muted', text: 'Automatic copies taken before updates or restores, and manual copies saved on this computer.' })
+    );
+    const listEl = h('ul', { id: 'bkp-local-list', class: 'connections' });
+    if (!data.backups || !data.backups.length) {
+      listEl.append(h('li', { class: 'muted', text: 'No local backup copies yet.' }));
+    } else {
+      for (const item of data.backups) {
+        const when = item.createdAt ? new Date(item.createdAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+        listEl.append(
           h(
-            'div',
+            'li',
             {},
-            h('strong', { text: item.filename }),
-            h('div', { class: 'muted', style: 'font-size:13px', text: `${item.kind === 'manual' ? 'Manual' : 'Automatic'} · ${formatBytes(item.sizeBytes)}${when ? ` · ${when}` : ''}` })
-          ),
-          h(
-            'div',
-            { class: 'conn-right' },
-            h('button', {
-              type: 'button',
-              class: 'small',
-              'data-local-backup': item.filename,
-              disabled: backupsUi.busy ? '' : null,
-              text: 'Preview & restore',
-              onclick: () => inspectLocalBackup(item.filename, data),
-            })
+            h(
+              'div',
+              {},
+              h('strong', { text: item.filename }),
+              h('div', { class: 'muted', style: 'font-size:13px', text: `${item.kind === 'manual' ? 'Manual' : 'Automatic'} · ${formatBytes(item.sizeBytes)}${when ? ` · ${when}` : ''}` })
+            ),
+            h(
+              'div',
+              { class: 'conn-right' },
+              h('button', {
+                type: 'button',
+                class: 'small',
+                'data-local-backup': item.filename,
+                disabled: backupsUi.busy ? '' : null,
+                text: 'Preview & restore',
+                onclick: () => inspectLocalBackup(item.filename, data),
+              })
+            )
           )
-        )
-      );
+        );
+      }
     }
+    localBlock.append(listEl);
+    wrap.append(localBlock);
   }
-  localBlock.append(listEl);
-  wrap.append(localBlock);
 
   host.replaceChildren(wrap);
 
@@ -4570,8 +4753,10 @@ async function submitEncryptedDownload(data) {
   if (backupsUi.busy) return;
   const passEl = $('bkp-dl-pass');
   const confirmEl = $('bkp-dl-confirm');
+  const portableEl = $('bkp-dl-portable');
   const passphrase = passEl ? passEl.value : '';
   const confirmPass = confirmEl ? confirmEl.value : '';
+  const wantPortable = Boolean(data.portableOnly || portableEl?.checked || backupsUi.portable);
   backupsUi.error = null;
   backupsUi.notice = null;
 
@@ -4593,8 +4778,30 @@ async function submitEncryptedDownload(data) {
   backupsUi.busy = true;
   renderBackupsSection(data);
   try {
-    const { blob, filename } = await fetchBinaryWithStepUp('/api/backups/download', { passphrase });
-    triggerBlobDownload(blob, filename);
+    const useClientCrypto = Boolean(data.portableOnly && globalThis.crypto?.subtle);
+    let dlBlob;
+    let filename;
+    if (useClientCrypto) {
+      const res = await fetchBinaryWithStepUp('/api/backups/download', { clientEncrypt: true });
+      filename = res.filename;
+      if (res.headers?.get('x-backup-client-encrypt') === 'true') {
+        const rawGzip = new Uint8Array(await res.blob.arrayBuffer());
+        const encryptedBytes = await encryptPortableBackupInBrowser(rawGzip, passphrase, {
+          appVersion: res.headers.get('x-backup-app-version') || null,
+          createdAt: res.headers.get('x-backup-created-at') || null,
+          mode: res.headers.get('x-backup-mode') || null,
+        });
+        dlBlob = new Blob([encryptedBytes], { type: 'application/octet-stream' });
+      } else {
+        dlBlob = res.blob;
+      }
+    } else {
+      const payload = { passphrase, ...(wantPortable && !data.portableOnly ? { format: 'portable' } : {}) };
+      const res = await fetchBinaryWithStepUp('/api/backups/download', payload);
+      dlBlob = res.blob;
+      filename = res.filename;
+    }
+    triggerBlobDownload(dlBlob, filename);
     backupsUi.busy = false;
     backupsUi.notice = `Encrypted backup downloaded (${filename}). Keep your passphrase in your password manager.`;
     backupsUi.focusTargetId = 'bkp-notice';
@@ -4650,14 +4857,25 @@ async function submitBackupInspect(data) {
   }
   if (passEl) passEl.value = '';
 
-  const source = {
-    filename: backupsUi.selectedFile.name,
-    dataBase64: backupsUi.selectedFile.dataBase64,
-    passphrase,
-  };
+  const selected = backupsUi.selectedFile;
   backupsUi.busy = true;
   renderBackupsSection(data);
   try {
+    let source = {
+      filename: selected.name,
+      dataBase64: selected.dataBase64,
+      passphrase,
+    };
+    if (data.portableOnly && globalThis.crypto?.subtle && selected.bytes) {
+      const decryptedGzip = await decryptPortableBackupInBrowser(selected.bytes, passphrase);
+      if (decryptedGzip) {
+        source = {
+          filename: selected.name,
+          portableGzipBase64: arrayBufferToBase64(decryptedGzip),
+          encrypted: true,
+        };
+      }
+    }
     const res = await api('/api/backups/inspect', source);
     backupsUi.busy = false;
     backupsUi.preview = res.preview;

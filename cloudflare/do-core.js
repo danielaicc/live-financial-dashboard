@@ -11,6 +11,9 @@ import { syncAll } from '../src/services/sync.js';
 import { createRentCastClient } from '../src/properties/rentcast.js';
 import { createRentCastSetupRoutes, createRentCastService } from '../src/properties/setup.js';
 import { createMcpSetupRoutes, createMcpSetupService } from '../src/services/mcpSetup.js';
+import { createBackupRoutes } from '../src/services/backupPortable.js';
+import { createCfBackupsService } from './backups.js';
+import { createDiagnosticsRoutes, createDiagnosticsService } from '../src/diagnostics/core.js';
 import { createDoDatabase, applyDoMigrations } from './sqlite-do-adapter.js';
 import {
   clearStaticTokenUsage,
@@ -518,7 +521,7 @@ export function createDashboardController(
           body: {
             ok: false,
             code: 'BACKUPS_MANAGED_BY_CLOUDFLARE',
-            error: 'Cloudflare Durable Objects manage SQLite backups automatically.',
+            error: 'Use Settings → Backups & restore to download a portable encrypted backup.',
           },
         };
       },
@@ -689,6 +692,99 @@ export function createDashboardController(
       now,
     });
 
+    const knownMigrationSet = new Set(migrations.map((m) => m.name));
+    const backupsService = createCfBackupsService({
+      db,
+      getMode: () => resolvePlaidConfig(store.read()).mode,
+      getCurrentVersion: () => APP_VERSION,
+      knownMigrations: knownMigrationSet,
+      getLinkGuardConfig: () => {
+        const c = resolvePlaidConfig(store.read());
+        return {
+          mode: c.mode,
+          databasePath: 'cloudflare-do',
+          plaid: {
+            enabled: c.enabled,
+            env: c.plaidEnv,
+            clientId: c.clientId,
+          },
+        };
+      },
+      afterRestore: async (restored) => {
+        const rows = Array.isArray(restored?.prodCountsByClient) ? restored.prodCountsByClient : [];
+        if (rows.length > 0) {
+          store.update((s) => {
+            for (const row of rows) {
+              if (!row?.plaid_client) continue;
+              const prev = s.counters.productionConnections[row.plaid_client] ?? 0;
+              const cnt = Number(row.cnt) || 0;
+              if (cnt > prev) s.counters.productionConnections[row.plaid_client] = cnt;
+            }
+          });
+        }
+        const c = resolvePlaidConfig(store.read());
+        if (c.enabled && c.fingerprint) {
+          backfillConnectionPlaidClient(db, c.plaidEnv, c.fingerprint);
+          raiseProductionCounter(c.fingerprint, productionConnectionsUsed(db, c.fingerprint));
+        }
+        activeState = buildState(activeHostname);
+      },
+      isRemoteRequest: isRemoteReq,
+      isRecentSignIn: isRecentReq,
+      now,
+    });
+
+    const diagnosticsService = createDiagnosticsService(() => {
+      const s = store.read();
+      const c = resolvePlaidConfig(s);
+      const keysSummary = c.envManaged
+        ? {
+            clientIdSaved: Boolean(c.clientId),
+            sandboxSaved: Boolean(c.enabled && c.plaidEnv === 'sandbox'),
+            sandboxVerified: false,
+            productionSaved: Boolean(c.enabled && c.plaidEnv === 'production'),
+            productionVerified: false,
+            realBanksActive: Boolean(c.enabled && c.plaidEnv === 'production'),
+          }
+        : {
+            clientIdSaved: Boolean(s.plaid.clientId),
+            sandboxSaved: Boolean(s.plaid.secrets.sandbox),
+            sandboxVerified: Boolean(s.plaid.verifiedAt.sandbox),
+            productionSaved: Boolean(s.plaid.secrets.production),
+            productionVerified: Boolean(s.plaid.verifiedAt.production),
+            realBanksActive: Boolean(
+              s.plaid.liveSince && s.plaid.secrets.production && s.plaid.verifiedAt.production
+            ),
+          };
+      return {
+        version: APP_VERSION,
+        nodeVersion: typeof process !== 'undefined' && process.version ? process.version : 'unknown',
+        platform: 'cloudflare',
+        cloudHost: 'Cloudflare Workers',
+        inDocker: false,
+        database: { locationKind: 'cloudflare_do', customPath: false },
+        mode: c.mode,
+        environment: c.plaidEnv,
+        plaidEnabled: c.enabled,
+        linkMode: c.linkMode,
+        plan: c.plan,
+        sources: {
+          plaid: c.envManaged ? 'environment' : 'app',
+          password: 'environment',
+          publicUrl: env.PUBLIC_URL || env.MCP_PUBLIC_URL ? 'environment' : 'app',
+          redirectUri: c.redirectUriManagedBy,
+          linkMode: c.linkModeManagedBy,
+        },
+        keys: keysSummary,
+        passwordSet: true,
+        remoteAccessConfigured: true,
+        redirectUriConfigured: Boolean(c.redirectUri),
+        mcpEnabled: mcpIsEnabled(),
+        db,
+        now,
+      };
+    });
+
     const envHosts = parseAllowedHostsEnv(env.ALLOWED_HOSTS);
     const allowedHosts = [...new Set([...(reqHostname ? [reqHostname] : []), ...envHosts])];
 
@@ -713,13 +809,15 @@ export function createDashboardController(
         }),
         createRentCastSetupRoutes({ rentcastService }),
         createMcpSetupRoutes({ mcpSetupService }),
+        createBackupRoutes({ backupsService }),
+        createDiagnosticsRoutes({ diagnosticsService }),
       ],
       capabilities: {
         plaidSetup: true,
         linkSessions: true,
         password: false,
-        diagnostics: false,
-        backups: false,
+        diagnostics: true,
+        backups: true,
         mcpSetup: true,
         realEstateSetup: true,
       },

@@ -18,41 +18,31 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { migrate } from '../db/index.js';
 import { compareVersions } from '../updates.js';
+import {
+  BACKUP_MAGIC,
+  SQLITE_MAGIC,
+  MIN_BACKUP_PASSPHRASE_LENGTH,
+  MAX_BACKUP_BYTES,
+  BackupError,
+  encryptEnvelope,
+  encryptPortableSnapshot,
+  exportPortableSnapshot,
+  decryptBackupEnvelope,
+  inspectPortableSnapshot,
+  restorePortableSnapshot,
+  createBackupRoutes,
+} from './backupPortable.js';
+
+export {
+  BACKUP_MAGIC,
+  SQLITE_MAGIC,
+  MIN_BACKUP_PASSPHRASE_LENGTH,
+  MAX_BACKUP_BYTES,
+  BackupError,
+  createBackupRoutes,
+};
 
 const MIGRATIONS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../db/migrations');
-
-export const BACKUP_MAGIC = Buffer.from('PFDBKP01', 'ascii');
-export const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
-export const MIN_BACKUP_PASSPHRASE_LENGTH = 12;
-export const MAX_BACKUP_BYTES = 35 * 1024 * 1024; // 35 MiB raw (~47 MiB base64 inside 50 MiB JSON limit)
-const MAX_HEADER_BYTES = 64 * 1024;
-
-const SCRYPT_N = 32768;
-const SCRYPT_R = 8;
-const SCRYPT_P = 1;
-const SCRYPT_MAXMEM = 67_108_864; // 64 MiB (D8/D11)
-const SALT_BYTES = 16;
-const IV_BYTES = 12;
-const KEY_BYTES = 32;
-const TAG_BYTES = 16;
-
-export class BackupError extends Error {
-  constructor(code, statusCode, message) {
-    super(message);
-    this.name = 'BackupError';
-    this.code = code;
-    this.statusCode = statusCode;
-  }
-}
-
-function scryptAsync(passphrase, salt, keylen, options) {
-  return new Promise((resolve, reject) => {
-    crypto.scrypt(passphrase, salt, keylen, options, (err, key) => {
-      if (err) reject(err);
-      else resolve(key);
-    });
-  });
-}
 
 function knownMigrationNames() {
   return new Set(
@@ -124,141 +114,34 @@ function removeFileQuiet(filePath) {
  * and header JSON authenticated as AAD.
  */
 export async function encryptBackupBuffer(sqliteBytes, passphrase, { appVersion = null, createdAt, mode = null } = {}) {
-  const cleanPass = typeof passphrase === 'string' ? passphrase.trim() : '';
-  if (cleanPass.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
-    throw new BackupError(
-      'INVALID_PASSPHRASE',
-      400,
-      `Choose a passphrase of at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters.`
-    );
-  }
-  const salt = crypto.randomBytes(SALT_BYTES);
-  const iv = crypto.randomBytes(IV_BYTES);
-  const key = await scryptAsync(cleanPass, salt, KEY_BYTES, {
-    N: SCRYPT_N,
-    r: SCRYPT_R,
-    p: SCRYPT_P,
-    maxmem: SCRYPT_MAXMEM,
-  });
-
-  const header = {
+  return encryptEnvelope(sqliteBytes, passphrase, {
     format: 'pfd-backup-v1',
-    cipher: 'aes-256-gcm',
-    kdf: 'scrypt',
-    N: SCRYPT_N,
-    r: SCRYPT_R,
-    p: SCRYPT_P,
-    salt: salt.toString('base64url'),
-    iv: iv.toString('base64url'),
-    appVersion: appVersion || null,
-    createdAt: createdAt || new Date().toISOString(),
-    ...(mode === 'real' || mode === 'sandbox' ? { mode } : {}),
-  };
-  const headerBytes = Buffer.from(JSON.stringify(header), 'utf8');
-  const lenBuf = Buffer.alloc(4);
-  lenBuf.writeUInt32BE(headerBytes.length, 0);
-  const aad = Buffer.concat([BACKUP_MAGIC, lenBuf, headerBytes]);
-
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(aad);
-  const ciphertext = Buffer.concat([cipher.update(sqliteBytes), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return Buffer.concat([aad, tag, ciphertext]);
+    appVersion,
+    createdAt,
+    mode,
+  });
 }
 
 /**
- * Decrypts a `PFDBKP01` backup buffer or recognizes a raw SQLite `.db` buffer.
+ * Decrypts a `PFDBKP01` backup buffer (`pfd-backup-v1` SQLite or
+ * `pfd-backup-json-v2` portable JSON) or recognizes a raw SQLite `.db` buffer.
  * Throws `BackupError` with a plain-English message on bad format or wrong passphrase.
  */
 export async function decryptBackupBuffer(rawBuf, passphrase = '') {
-  if (!Buffer.isBuffer(rawBuf) || rawBuf.length < 16) {
-    throw new BackupError('INVALID_BACKUP', 400, 'This file is not a valid dashboard backup.');
+  const result = await decryptBackupEnvelope(rawBuf, passphrase);
+  if (result.kind === 'portable') {
+    return {
+      encrypted: result.encrypted,
+      kind: 'portable',
+      snapshot: result.snapshot,
+      header: result.header,
+    };
   }
-  if (rawBuf.length > MAX_BACKUP_BYTES) {
-    throw new BackupError('BACKUP_TOO_LARGE', 413, 'Backup file is too large to restore here.');
-  }
-
-  if (rawBuf.subarray(0, BACKUP_MAGIC.length).equals(BACKUP_MAGIC)) {
-    const headerLen = rawBuf.readUInt32BE(BACKUP_MAGIC.length);
-    const headerStart = BACKUP_MAGIC.length + 4;
-    const tagStart = headerStart + headerLen;
-    const dataStart = tagStart + TAG_BYTES;
-    if (headerLen === 0 || headerLen > MAX_HEADER_BYTES || rawBuf.length <= dataStart) {
-      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
-    }
-
-    let header;
-    try {
-      header = JSON.parse(rawBuf.subarray(headerStart, tagStart).toString('utf8'));
-    } catch {
-      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
-    }
-    if (
-      !header ||
-      header.format !== 'pfd-backup-v1' ||
-      header.cipher !== 'aes-256-gcm' ||
-      header.kdf !== 'scrypt' ||
-      typeof header.salt !== 'string' ||
-      typeof header.iv !== 'string'
-    ) {
-      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
-    }
-
-    const N = Number(header.N);
-    const r = Number(header.r);
-    const p = Number(header.p);
-    if (!Number.isInteger(N) || N < 1024 || N > 65536 || (N & (N - 1)) !== 0) {
-      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
-    }
-    if (!Number.isInteger(r) || r < 1 || r > 32 || !Number.isInteger(p) || p < 1 || p > 8) {
-      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
-    }
-
-    const saltBuf = Buffer.from(header.salt, 'base64url');
-    const ivBuf = Buffer.from(header.iv, 'base64url');
-    if (saltBuf.length !== SALT_BYTES || ivBuf.length !== IV_BYTES) {
-      throw new BackupError('CORRUPT_BACKUP', 400, 'This encrypted backup file is damaged.');
-    }
-
-    const cleanPass = typeof passphrase === 'string' ? passphrase.trim() : '';
-    if (!cleanPass) {
-      throw new BackupError(
-        'PASSPHRASE_REQUIRED',
-        400,
-        'This backup is encrypted. Enter its passphrase to open it.'
-      );
-    }
-
-    const key = await scryptAsync(cleanPass, saltBuf, KEY_BYTES, {
-      N,
-      r,
-      p,
-      maxmem: SCRYPT_MAXMEM,
-    });
-    const aad = rawBuf.subarray(0, tagStart);
-    const tagBuf = rawBuf.subarray(tagStart, dataStart);
-    const ciphertext = rawBuf.subarray(dataStart);
-
-    try {
-      const decipher = crypto.createDecipheriv('aes-256-gcm', key, ivBuf);
-      decipher.setAAD(aad);
-      decipher.setAuthTag(tagBuf);
-      const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-      if (plaintext.length < SQLITE_MAGIC.length || !plaintext.subarray(0, SQLITE_MAGIC.length).equals(SQLITE_MAGIC)) {
-        throw new BackupError('CORRUPT_BACKUP', 400, 'This backup file is damaged and cannot be restored.');
-      }
-      return { encrypted: true, sqliteBytes: plaintext, header };
-    } catch (err) {
-      if (err instanceof BackupError) throw err;
-      throw new BackupError('WRONG_PASSPHRASE', 400, 'Wrong passphrase, or the backup file is damaged.');
-    }
-  }
-
-  if (rawBuf.subarray(0, SQLITE_MAGIC.length).equals(SQLITE_MAGIC)) {
-    return { encrypted: false, sqliteBytes: rawBuf, header: null };
-  }
-
-  throw new BackupError('INVALID_BACKUP', 400, 'This file is not a valid dashboard backup.');
+  return {
+    encrypted: result.encrypted,
+    sqliteBytes: result.sqliteBytes,
+    header: result.header,
+  };
 }
 
 /**
@@ -331,9 +214,9 @@ export function inspectSqliteBackupFile(
     }
 
     const backupConns = db.prepare('SELECT provider, environment, provider_item_id FROM connections').all();
-    const backupKeys = new Set(backupConns.map((c) => `${c.provider}\0${c.environment}\0${c.provider_item_id}`));
+    const backupKeys = new Set(backupConns.map((c) => `${c.provider}\0${c.provider_item_id}`));
     const preserved = liveConnections.filter(
-      (c) => !backupKeys.has(`${c.provider}\0${c.environment}\0${c.provider_item_id}`)
+      (c) => !backupKeys.has(`${c.provider}\0${c.provider_item_id}`)
     );
 
     let backupMode = header?.mode === 'real' || header?.mode === 'sandbox' ? header.mode : null;
@@ -467,10 +350,10 @@ export function prepareRestoredStagingDb({
       ? liveDb.prepare('SELECT * FROM connections ORDER BY id ASC').all()
       : [];
     const backupConns = stagingDb
-      .prepare('SELECT provider, environment, provider_item_id FROM connections')
+      .prepare('SELECT provider, provider_item_id FROM connections')
       .all();
     const backupKeys = new Set(
-      backupConns.map((c) => `${c.provider}\0${c.environment}\0${c.provider_item_id}`)
+      backupConns.map((c) => `${c.provider}\0${c.provider_item_id}`)
     );
 
     const insertConn = stagingDb.prepare(
@@ -484,7 +367,7 @@ export function prepareRestoredStagingDb({
     let preservedConnectionsCount = 0;
     stagingDb.transaction(() => {
       for (const c of liveConns) {
-        const key = `${c.provider}\0${c.environment}\0${c.provider_item_id}`;
+        const key = `${c.provider}\0${c.provider_item_id}`;
         if (backupKeys.has(key)) continue;
         insertConn.run(
           c.provider,
@@ -705,6 +588,8 @@ export function createBackupsService({
       ok: true,
       mode: info.mode,
       canBackup: Boolean(info.databasePath && info.databasePath !== ':memory:'),
+      portableOnly: false,
+      supportsPortable: true,
       backups: listLocalBackups(info.databasePath),
     };
   }
@@ -716,7 +601,15 @@ export function createBackupsService({
     if (!info.db || !info.databasePath || info.databasePath === ':memory:') {
       throw new BackupError('IN_MEMORY_DB', 400, 'Cannot download a backup of an in-memory database.');
     }
+    const wantPortable = body?.format === 'portable';
     const wantUnencrypted = body?.unencrypted === true;
+    if (wantPortable && wantUnencrypted) {
+      throw new BackupError(
+        'PORTABLE_MUST_BE_ENCRYPTED',
+        400,
+        'Portable backups must be encrypted with a passphrase of at least 12 characters.'
+      );
+    }
     if (wantUnencrypted && body?.acknowledgedWarning !== true) {
       throw new BackupError(
         'WARNING_NOT_ACKNOWLEDGED',
@@ -735,11 +628,32 @@ export function createBackupsService({
       }
     }
 
-    const tempDir = path.join(path.dirname(info.databasePath), 'backups');
-    const sqliteBytes = createCleanSnapshotBytes(info.db, tempDir);
     const createdAt = new Date(now()).toISOString();
     const dateStamp = createdAt.slice(0, 10);
     const namePrefix = info.mode === 'sandbox' ? 'finance-practice-backup' : 'finance-backup';
+
+    if (wantPortable) {
+      const version = getCurrentVersion();
+      const snapshot = exportPortableSnapshot(info.db, {
+        appVersion: version,
+        mode: info.mode,
+        createdAt,
+      });
+      const encryptedBytes = await encryptPortableSnapshot(snapshot, body.passphrase, {
+        appVersion: version,
+        createdAt,
+        mode: info.mode,
+      });
+      return {
+        bytes: encryptedBytes,
+        filename: `${namePrefix}-portable-${dateStamp}.pfdbak`,
+        encrypted: true,
+        format: 'portable',
+      };
+    }
+
+    const tempDir = path.join(path.dirname(info.databasePath), 'backups');
+    const sqliteBytes = createCleanSnapshotBytes(info.db, tempDir);
 
     if (wantUnencrypted) {
       return {
@@ -782,19 +696,54 @@ export function createBackupsService({
     return { mode: getActiveDbInfo().mode, connections: [] };
   }
 
+  function materializePortableToSqliteBytes(snapshot, tempDir) {
+    ensurePrivateDir(tempDir);
+    const tmpPath = path.join(tempDir, `.portable.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+    try {
+      const tmpDb = new Database(tmpPath);
+      try {
+        tmpDb.pragma('foreign_keys = ON');
+        migrate(tmpDb, { backupOf: null });
+        restorePortableSnapshot(tmpDb, snapshot, { nowMs: now(), preserveLiveConnections: false });
+        tmpDb.pragma('journal_mode = DELETE');
+        tmpDb.exec('VACUUM');
+      } finally {
+        tmpDb.close();
+      }
+      if (process.platform !== 'win32') fs.chmodSync(tmpPath, 0o600);
+      return fs.readFileSync(tmpPath);
+    } finally {
+      removeFileQuiet(tmpPath);
+    }
+  }
+
   async function inspect(req, body = {}) {
     const info = getActiveDbInfo();
     if (!info.db || !info.databasePath || info.databasePath === ':memory:') {
       throw new BackupError('IN_MEMORY_DB', 400, 'Cannot inspect a backup for an in-memory database.');
     }
     const { rawBuf, fallbackCreatedAt } = decodeIncomingSource(body, info.databasePath);
-    const { encrypted, sqliteBytes, header } = await decryptBackupBuffer(rawBuf, body?.passphrase);
+    const dec = await decryptBackupEnvelope(rawBuf, body?.passphrase);
+
+    if (dec.kind === 'portable') {
+      const { mode: liveMode, connections: liveConnections } = await readLiveConnectionsSafe();
+      const preview = inspectPortableSnapshot(dec.snapshot, {
+        currentVersion: getCurrentVersion(),
+        currentMode: liveMode,
+        knownMigrations: knownMigrationNames(),
+        liveConnections,
+        encrypted: dec.encrypted,
+        header: dec.header,
+        fallbackCreatedAt,
+      });
+      return { ok: true, preview };
+    }
 
     const tempDir = path.join(path.dirname(info.databasePath), 'backups');
     ensurePrivateDir(tempDir);
     const tmpFile = path.join(tempDir, `.inspect.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
     try {
-      fs.writeFileSync(tmpFile, sqliteBytes, { mode: 0o600 });
+      fs.writeFileSync(tmpFile, dec.sqliteBytes, { mode: 0o600 });
       if (process.platform !== 'win32') fs.chmodSync(tmpFile, 0o600);
       // Read the currently active open DB *after* awaiting decryption so a concurrent restore never causes a closed-DB 500.
       const { mode: liveMode, connections: liveConnections } = await readLiveConnectionsSafe();
@@ -802,8 +751,8 @@ export function createBackupsService({
         currentVersion: getCurrentVersion(),
         currentMode: liveMode,
         liveConnections,
-        encrypted,
-        header,
+        encrypted: dec.encrypted,
+        header: dec.header,
         fallbackCreatedAt,
       });
       return { ok: true, preview };
@@ -822,27 +771,43 @@ export function createBackupsService({
       throw new BackupError('IN_MEMORY_DB', 400, 'Cannot restore into an in-memory database.');
     }
     const { rawBuf, fallbackCreatedAt } = decodeIncomingSource(body, info.databasePath);
-    const { encrypted, sqliteBytes, header } = await decryptBackupBuffer(rawBuf, body?.passphrase);
+    const dec = await decryptBackupEnvelope(rawBuf, body?.passphrase);
 
-    // Validate read-only (integrity + version + mode check) BEFORE entering the serialized runtime lock.
     const tempDir = path.join(path.dirname(info.databasePath), 'backups');
-    ensurePrivateDir(tempDir);
-    const checkFile = path.join(tempDir, `.check.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
     let preview;
-    try {
-      fs.writeFileSync(checkFile, sqliteBytes, { mode: 0o600 });
-      if (process.platform !== 'win32') fs.chmodSync(checkFile, 0o600);
+    let sqliteBytes;
+
+    if (dec.kind === 'portable') {
       const liveNow = getActiveDbInfo();
-      preview = inspectSqliteBackupFile(checkFile, {
+      preview = inspectPortableSnapshot(dec.snapshot, {
         currentVersion: getCurrentVersion(),
         currentMode: liveNow.mode,
+        knownMigrations: knownMigrationNames(),
         liveConnections: [],
-        encrypted,
-        header,
+        encrypted: dec.encrypted,
+        header: dec.header,
         fallbackCreatedAt,
       });
-    } finally {
-      removeFileQuiet(checkFile);
+    } else {
+      sqliteBytes = dec.sqliteBytes;
+      // Validate read-only (integrity + version + mode check) BEFORE entering the serialized runtime lock.
+      ensurePrivateDir(tempDir);
+      const checkFile = path.join(tempDir, `.check.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+      try {
+        fs.writeFileSync(checkFile, sqliteBytes, { mode: 0o600 });
+        if (process.platform !== 'win32') fs.chmodSync(checkFile, 0o600);
+        const liveNow = getActiveDbInfo();
+        preview = inspectSqliteBackupFile(checkFile, {
+          currentVersion: getCurrentVersion(),
+          currentMode: liveNow.mode,
+          liveConnections: [],
+          encrypted: dec.encrypted,
+          header: dec.header,
+          fallbackCreatedAt,
+        });
+      } finally {
+        removeFileQuiet(checkFile);
+      }
     }
 
     if (preview.modeMismatch && body?.confirmModeMismatch !== true) {
@@ -855,6 +820,10 @@ export function createBackupsService({
       );
     }
 
+    if (dec.kind === 'portable') {
+      sqliteBytes = materializePortableToSqliteBytes(dec.snapshot, tempDir);
+    }
+
     const result = await executeRestore({ sqliteBytes });
     return {
       ok: true,
@@ -865,69 +834,4 @@ export function createBackupsService({
   }
 
   return { list, download, inspect, restore };
-}
-
-/**
- * Registers the optional `/api/backups/*` route group (D12).
- * Flat `app.get` / `app.post` handlers only, always `Cache-Control: no-store`.
- */
-export function createBackupRoutes({ backupsService }) {
-  const sendError = (res, err, next) => {
-    if (err instanceof BackupError) {
-      return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
-    }
-    if (err?.code === 'LINK_IN_PROGRESS') {
-      return res.status(409).json({
-        ok: false,
-        code: 'LINK_IN_PROGRESS',
-        error: err.message,
-        ...(err.until ? { until: err.until } : {}),
-      });
-    }
-    return next(err);
-  };
-
-  return (app) => {
-    app.get('/api/backups', (req, res, next) => {
-      res.setHeader('Cache-Control', 'no-store');
-      try {
-        res.json(backupsService.list());
-      } catch (err) {
-        sendError(res, err, next);
-      }
-    });
-
-    app.post('/api/backups/download', async (req, res, next) => {
-      res.setHeader('Cache-Control', 'no-store');
-      try {
-        const result = await backupsService.download(req, req.body ?? {});
-        res.setHeader('Content-Type', 'application/octet-stream');
-        res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
-        res.setHeader('X-Backup-Encrypted', result.encrypted ? 'true' : 'false');
-        res.status(200).send(result.bytes);
-      } catch (err) {
-        sendError(res, err, next);
-      }
-    });
-
-    app.post('/api/backups/inspect', async (req, res, next) => {
-      res.setHeader('Cache-Control', 'no-store');
-      try {
-        const result = await backupsService.inspect(req, req.body ?? {});
-        res.json(result);
-      } catch (err) {
-        sendError(res, err, next);
-      }
-    });
-
-    app.post('/api/backups/restore', async (req, res, next) => {
-      res.setHeader('Cache-Control', 'no-store');
-      try {
-        const result = await backupsService.restore(req, req.body ?? {});
-        res.json(result);
-      } catch (err) {
-        sendError(res, err, next);
-      }
-    });
-  };
 }

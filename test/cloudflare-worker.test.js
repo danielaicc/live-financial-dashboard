@@ -10,6 +10,15 @@ import Database from 'better-sqlite3';
 import { build } from 'esbuild';
 import { applyDoMigrations, createDoDatabase, rewriteNamedParams } from '../cloudflare/sqlite-do-adapter.js';
 import { createPlaidClient, PlaidApiError } from '../cloudflare/plaid-fetch.js';
+import { openDatabase } from '../src/db/index.js';
+import { createRuntime } from '../src/runtime.js';
+import { createSettingsStore } from '../src/settings/store.js';
+import {
+  BACKUP_MAGIC,
+  createBackupsService,
+  encryptBackupBuffer,
+} from '../src/services/backups.js';
+import { PORTABLE_TABLES, decryptBackupEnvelope } from '../src/services/backupPortable.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(HERE);
@@ -548,8 +557,8 @@ test('cloudflare worker controller: auth gating, APP_PASSWORD enforcement, APIs,
     assert.equal(statusBody.capabilities.mcpSetup, true);
     assert.equal(statusBody.capabilities.realEstateSetup, true);
     assert.equal(statusBody.capabilities.password, false);
-    assert.equal(statusBody.capabilities.backups, false);
-    assert.equal(statusBody.capabilities.diagnostics, false);
+    assert.equal(statusBody.capabilities.backups, true);
+    assert.equal(statusBody.capabilities.diagnostics, true);
 
     // Overview, accounts + CSV import
     assert.equal((await ctrl.fetch(makeReq('/api/overview', { cookie }))).status, 200);
@@ -881,3 +890,788 @@ test('cf:build produces clean Workers ESM bundle with zero Node-only fs/better-s
     assert.ok(mod !== 'plaid', 'Forbidden plaid import in Worker bundle');
   }
 });
+
+test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CLI export preserves all 16 tables & security boundaries', { timeout: 45_000 }, async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-cf-migrate-'));
+  let runtime = null;
+  let localDb = null;
+  let storage = null;
+  t.after(async () => {
+    try {
+      await runtime?.stop();
+    } catch {
+      // Ignore stop errors during teardown.
+    }
+    try {
+      localDb?.close();
+    } catch {
+      // Already closed.
+    }
+    try {
+      storage?.raw?.close();
+    } catch {
+      // Already closed.
+    }
+    cleanup();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const localDbPath = path.join(dir, 'finance-production.db');
+  localDb = openDatabase(localDbPath);
+  const fpLocal = 'aabbccddeeff';
+  const pass = 'migration-roundtrip-pass-2026';
+
+  // Ensure ui_settings table exists
+  localDb.exec(`CREATE TABLE IF NOT EXISTS ui_settings (
+    key        TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  localDb.exec(`CREATE TABLE IF NOT EXISTS web_sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  localDb.exec(`CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
+    token_hash TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+    client_id  TEXT NOT NULL,
+    scopes     TEXT NOT NULL DEFAULT '',
+    resource   TEXT,
+    expires_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+
+  // Seed all 16 portable tables + transient auth/session rows that MUST be stripped.
+  const connId = Number(
+    localDb
+      .prepare(
+        `INSERT INTO connections
+          (provider, environment, provider_item_id, access_token, institution_id, institution_name,
+           status, sync_cursor, last_synced_at, liabilities_status, liabilities_error, liabilities_updated_at, plaid_client)
+         VALUES ('plaid', 'production', 'item_local_1', 'access-prod-LOCAL-SECRET-1', 'ins_1', 'First Local Bank',
+                 'active', 'cursor-local-xyz', '2026-12-15 10:00:00', 'ok', NULL, '2026-12-15 10:00:00', ?)`
+      )
+      .run(fpLocal).lastInsertRowid
+  );
+  const chkId = Number(
+    localDb
+      .prepare(
+        `INSERT INTO accounts (connection_id, provider_account_id, name, official_name, mask, type, subtype, kind, nickname)
+         VALUES (?, 'acct_chk_1', 'Checking', 'Premier Checking', '1111', 'depository', 'checking', 'asset', 'Daily Spend')`
+      )
+      .run(connId).lastInsertRowid
+  );
+  const cardId = Number(
+    localDb
+      .prepare(
+        `INSERT INTO accounts (connection_id, provider_account_id, name, mask, type, subtype, kind, nickname)
+         VALUES (?, 'acct_cc_1', 'Travel Card', '4242', 'credit', 'credit card', 'liability', 'Points Card')`
+      )
+      .run(connId).lastInsertRowid
+  );
+  const mortgageId = Number(
+    localDb
+      .prepare(
+        `INSERT INTO accounts (connection_id, provider_account_id, name, mask, type, subtype, kind)
+         VALUES (?, 'acct_mtg_1', 'Home Mortgage', '8888', 'loan', 'mortgage', 'liability')`
+      )
+      .run(connId).lastInsertRowid
+  );
+  const propAcctId = Number(
+    localDb
+      .prepare(
+        `INSERT INTO accounts (connection_id, provider_account_id, name, type, subtype, kind, manual_institution)
+         VALUES (NULL, NULL, 'Primary Residence', 'other', 'real estate', 'asset', 'Manual')`
+      )
+      .run().lastInsertRowid
+  );
+  localDb
+    .prepare(
+      `INSERT INTO balance_snapshots (account_id, as_of_date, current_cents, available_cents, credit_limit_cents, currency)
+       VALUES (?, '2026-12-15', 525000, 500000, NULL, 'USD'),
+              (?, '2026-12-15', 120000, NULL, 1500000, 'USD'),
+              (?, '2026-12-15', 32000000, NULL, NULL, 'USD'),
+              (?, '2026-12-15', 55000000, NULL, NULL, 'USD')`
+    )
+    .run(chkId, cardId, mortgageId, propAcctId);
+  localDb
+    .prepare(
+      `INSERT INTO credit_card_details
+        (account_id, purchase_apr, aprs_json, last_statement_balance_cents, last_statement_issue_date,
+         minimum_payment_cents, next_payment_due_date, last_payment_amount_cents, last_payment_date, is_overdue, statement_interest_cents)
+       VALUES (?, 24.99, '[{"apr_type":"purchase_apr","apr_percentage":24.99}]', 110000, '2026-12-01',
+               3500, '2026-12-28', 110000, '2026-11-25', 0, 0)`
+    )
+    .run(cardId);
+  const batchId = Number(
+    localDb
+      .prepare(
+        `INSERT INTO import_batches (filename, file_sha256, format, account_id, rows_in_file, added, first_date, last_date)
+         VALUES ('oct.csv', 'sha256-oct', 'chase_csv', ?, 1, 1, '2026-10-01', '2026-10-01')`
+      )
+      .run(chkId).lastInsertRowid
+  );
+  localDb
+    .prepare(
+      `INSERT INTO transactions (account_id, source, provider_transaction_id, date, amount_cents, description, category_primary, import_batch_id)
+       VALUES (?, 'import', 'imp_1', '2026-10-01', -1234, 'Coffee Shop', 'FOOD_AND_DRINK', ?),
+              (?, 'plaid', 'plaid_tx_1', '2026-12-14', 250000, 'Payroll', 'INCOME', NULL)`
+    )
+    .run(chkId, batchId, chkId);
+  localDb
+    .prepare(
+      `INSERT INTO sync_runs (connection_id, status, added, modified, removed)
+       VALUES (?, 'ok', 1, 0, 0)`
+    )
+    .run(connId);
+  const grpId = Number(
+    localDb.prepare("INSERT INTO account_groups (name) VALUES ('Household')").run().lastInsertRowid
+  );
+  localDb.prepare('INSERT INTO account_group_members (group_id, account_id) VALUES (?, ?)').run(grpId, chkId);
+  localDb.prepare('INSERT INTO account_group_members (group_id, account_id) VALUES (?, ?)').run(grpId, cardId);
+  const entryId = Number(
+    localDb
+      .prepare(
+        `INSERT INTO manual_entries (entry_type, date, amount_cents, counterparty, description, category, notes)
+         VALUES ('loan', '2026-11-01', 100000, 'Sam', 'Car repair', 'TRANSPORTATION', 'Zero interest')`
+      )
+      .run().lastInsertRowid
+  );
+  localDb
+    .prepare(
+      `INSERT INTO manual_entry_repayments (entry_id, date, amount_cents, notes)
+       VALUES (?, '2026-12-01', 25000, 'First payment')`
+    )
+    .run(entryId);
+  localDb
+    .prepare(`INSERT INTO ui_settings (key, value_json) VALUES ('experience_mode', '"advanced"')`)
+    .run();
+  localDb
+    .prepare(
+      `INSERT INTO property_profiles
+        (account_id, address_line1, city, state, postal_code, property_type, beds, baths, sqft, year_built,
+         purchase_price_cents, purchase_date, linked_mortgage_account_id, estimate_strategy, avm_auto_refresh)
+       VALUES (?, '742 Evergreen Ter', 'Springfield', 'IL', '62704', 'single_family', 4, 2.5, 2200, 1995,
+               42000000, '2020-05-01', ?, 'blended_median', 1)`
+    )
+    .run(propAcctId, mortgageId);
+  localDb
+    .prepare(
+      `INSERT INTO property_valuations (account_id, source, value_cents, low_cents, high_cents, as_of_date, notes)
+       VALUES (?, 'appraisal', 55000000, 53000000, 57000000, '2026-12-01', 'Annual refi check')`
+    )
+    .run(propAcctId);
+  localDb
+    .prepare(
+      `INSERT INTO credit_scores (as_of_date, score, bureau, model, source, notes)
+       VALUES ('2026-12-10', 791, 'experian', 'fico_8', 'bank app', 'Clean report')`
+    )
+    .run();
+  localDb
+    .prepare(
+      `INSERT INTO credit_factors (as_of_date, bureau, on_time_payment_pct, oldest_account_months, average_account_months, hard_inquiries_2y, derogatory_marks)
+       VALUES ('2026-12-10', 'experian', 100, 144, 72, 1, 0)`
+    )
+    .run();
+  // Transient rows that MUST NEVER enter the backup
+  localDb
+    .prepare("INSERT INTO web_sessions (token_hash, expires_at) VALUES ('local-session-SHOULD-NOT-LEAK', 9999999999)")
+    .run();
+  localDb
+    .prepare(
+      "INSERT INTO mcp_oauth_tokens (token_hash, kind, client_id, expires_at) VALUES ('local-oauth-SHOULD-NOT-LEAK', 'access', 'cli_old', 9999999999)"
+    )
+    .run();
+
+  // 1. Export portable backup via src/services/backups.js
+  const localSvc = createBackupsService({
+    getActiveDbInfo: () => ({ db: localDb, databasePath: localDbPath, mode: 'real' }),
+    getCurrentVersion: () => '1.1.0',
+    executeRestore: async () => ({ mode: 'real' }),
+  });
+  const svcExport = await localSvc.download({}, { format: 'portable', passphrase: pass });
+  assert.equal(svcExport.encrypted, true);
+  assert.equal(svcExport.format, 'portable');
+  assert.match(svcExport.filename, /^finance-backup-portable-.*\.pfdbak$/);
+  const decryptedCheck = await decryptBackupEnvelope(svcExport.bytes, pass);
+  assert.equal(decryptedCheck.kind, 'portable');
+  assert.ok(!JSON.stringify(decryptedCheck.snapshot).includes('local-session-SHOULD-NOT-LEAK'));
+  assert.ok(!JSON.stringify(decryptedCheck.snapshot).includes('local-oauth-SHOULD-NOT-LEAK'));
+
+  // 2. Also export via CLI `src/cli/export-portable-backup.js` end-to-end
+  const cliOutPath = path.join(dir, 'cli-export.pfdbak');
+  const passFile = path.join(dir, 'pass.txt');
+  fs.writeFileSync(passFile, pass, { mode: 0o600 });
+  const cliStdout = execFileSync(
+    'node',
+    [path.join(ROOT, 'src/cli/export-portable-backup.js'), '--db', localDbPath, '--out', cliOutPath, '--passphrase-file', passFile],
+    { cwd: ROOT, encoding: 'utf8' }
+  );
+  assert.ok(!cliStdout.includes(pass), 'CLI output must never contain passphrase');
+  assert.ok(!cliStdout.includes('access-prod-LOCAL-SECRET-1'), 'CLI output must never contain access_token');
+  assert.match(cliStdout, /Connections: 1/);
+  assert.match(cliStdout, /Accounts: 4/);
+  assert.match(cliStdout, /Transactions: 2/);
+  assert.match(cliStdout, /Properties: 1/);
+  assert.match(cliStdout, /Credit scores: 1/);
+  const cliPortableBytes = fs.readFileSync(cliOutPath);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(cliOutPath).mode & 0o777, 0o600);
+  }
+
+  // Also create a v1 SQLite backup to verify Cloudflare rejects it cleanly.
+  const v1SqliteBytes = await encryptBackupBuffer(fs.readFileSync(localDbPath), pass, {
+    appVersion: '1.1.0',
+    mode: 'real',
+  });
+  localDb.close();
+
+  // 3. Spin up fresh FinanceDashboardDO with mutable clock, _cf_settings config, session cookie, AND an extra live connection
+  let nowMs = Date.parse('2026-12-20T18:00:00Z');
+  storage = createFakeDoStorage();
+  const ctrl = createDashboardController(
+    { storage },
+    { ASSETS: createFakeAssets(), APP_PASSWORD: PASSWORD },
+    { migrations: loadMigrations(), fetchImpl: async () => new Response('{}'), now: () => nowMs }
+  );
+  ctrl.store.update((s) => {
+    s.plaid.clientId = '64cfsettingsclientid1234';
+    s.plaid.secrets.production = 'cf-prod-secret-KEEP-INTACT';
+    s.plaid.verifiedAt.production = '2026-12-19T00:00:00.000Z';
+    s.plaid.plan = 'trial';
+    s.plaid.liveSince = '2026-12-19T00:00:00.000Z';
+    s.rentcast.apiKey = 'cf-rentcast-key-KEEP-INTACT';
+    s.rentcast.verifiedAt = '2026-12-19T00:00:00.000Z';
+  });
+
+  // Extra live connection on Cloudflare (must be preserved with sync_cursor = NULL)
+  ctrl.db
+    .prepare(
+      `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, sync_cursor, last_synced_at, plaid_client)
+       VALUES ('plaid', 'production', 'item_cf_live', 'access-prod-CF-LIVE', 'Cloudflare Live Bank', 'cf-cursor-old', '2026-12-20 12:00:00', 'cf_fp_999')`
+    )
+    .run();
+
+  const loginRes = await ctrl.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  assert.equal(loginRes.status, 200);
+  const cfCookie = extractCookie(loginRes);
+  assert.ok(cfCookie);
+
+  // GET /api/backups -> canBackup: true, portableOnly: true
+  const listRes = await ctrl.fetch(makeReq('/api/backups', { cookie: cfCookie }));
+  assert.equal(listRes.status, 200);
+  const listBody = await listRes.json();
+  assert.equal(listBody.canBackup, true);
+  assert.equal(listBody.portableOnly, true);
+  assert.equal(listBody.supportsPortable, true);
+
+  // Reject v1 SQLite backup on Cloudflare with 400 PORTABLE_FORMAT_REQUIRED
+  const v1Reject = await ctrl.fetch(
+    makeReq('/api/backups/inspect', {
+      method: 'POST',
+      cookie: cfCookie,
+      body: { dataBase64: v1SqliteBytes.toString('base64'), passphrase: pass },
+    })
+  );
+  assert.equal(v1Reject.status, 400);
+  assert.equal((await v1Reject.json()).code, 'PORTABLE_FORMAT_REQUIRED');
+
+  // Inspect CLI-exported portable backup -> exact counts & preservedConnectionsCount === 1
+  const inspectRes = await ctrl.fetch(
+    makeReq('/api/backups/inspect', {
+      method: 'POST',
+      cookie: cfCookie,
+      body: { dataBase64: cliPortableBytes.toString('base64'), passphrase: pass },
+    })
+  );
+  assert.equal(inspectRes.status, 200);
+  const { preview } = await inspectRes.json();
+  assert.equal(preview.portable, true);
+  assert.equal(preview.accountsCount, 4);
+  assert.equal(preview.transactionsCount, 2);
+  assert.equal(preview.connectionsCount, 1);
+  assert.equal(preview.manualEntriesCount, 1);
+  assert.equal(preview.propertiesCount, 1);
+  assert.equal(preview.creditScoresCount, 1);
+  assert.equal(preview.preservedConnectionsCount, 1);
+  assert.deepEqual(preview.preservedConnectionNames, ['Cloudflare Live Bank']);
+
+  // D9 step-up: sign-in > 15 min old -> 403 REAUTH_REQUIRED on restore and download
+  nowMs += 16 * 60 * 1000;
+  const staleRestore = await ctrl.fetch(
+    makeReq('/api/backups/restore', {
+      method: 'POST',
+      cookie: cfCookie,
+      body: { dataBase64: cliPortableBytes.toString('base64'), passphrase: pass, confirm: true },
+    })
+  );
+  assert.equal(staleRestore.status, 403);
+  assert.equal((await staleRestore.json()).code, 'REAUTH_REQUIRED');
+
+  const staleDl = await ctrl.fetch(
+    makeReq('/api/backups/download', {
+      method: 'POST',
+      cookie: cfCookie,
+      body: { passphrase: pass },
+    })
+  );
+  assert.equal(staleDl.status, 403);
+  assert.equal((await staleDl.json()).code, 'REAUTH_REQUIRED');
+
+  // Fresh re-auth
+  const reLoginRes = await ctrl.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  assert.equal(reLoginRes.status, 200);
+  const freshCookie = extractCookie(reLoginRes);
+
+  // LINK_IN_PROGRESS guard blocks restore while a new production link session is pending
+  ctrl.db
+    .prepare(
+      `INSERT INTO link_sessions (id, environment, kind, status, expires_at)
+       VALUES ('ls_guard_1', 'production', 'new', 'pending', ?)`
+    )
+    .run(new Date(nowMs + 10 * 60 * 1000).toISOString());
+  const blockedByLink = await ctrl.fetch(
+    makeReq('/api/backups/restore', {
+      method: 'POST',
+      cookie: freshCookie,
+      body: { dataBase64: cliPortableBytes.toString('base64'), passphrase: pass, confirm: true },
+    })
+  );
+  assert.equal(blockedByLink.status, 409);
+  assert.equal((await blockedByLink.json()).code, 'LINK_IN_PROGRESS');
+  ctrl.db.prepare("DELETE FROM link_sessions WHERE id = 'ls_guard_1'").run();
+
+  // Restore succeeds!
+  const restoreRes = await ctrl.fetch(
+    makeReq('/api/backups/restore', {
+      method: 'POST',
+      cookie: freshCookie,
+      body: { dataBase64: cliPortableBytes.toString('base64'), passphrase: pass, confirm: true },
+    })
+  );
+  assert.equal(restoreRes.status, 200);
+  const restoreBody = await restoreRes.json();
+  assert.equal(restoreBody.ok, true);
+  assert.equal(restoreBody.safetyBackupFilename, null);
+  assert.equal(restoreBody.restored.accountsCount, 4);
+  assert.equal(restoreBody.restored.transactionsCount, 2);
+  assert.equal(restoreBody.restored.connectionsCount, 2);
+  assert.equal(restoreBody.restored.preservedConnectionsCount, 1);
+
+  // Verify ALL 16 portable tables restored accurately
+  const restoredLocalConn = ctrl.db
+    .prepare("SELECT * FROM connections WHERE provider_item_id = 'item_local_1'")
+    .get();
+  assert.equal(restoredLocalConn.access_token, 'access-prod-LOCAL-SECRET-1');
+  assert.equal(restoredLocalConn.sync_cursor, 'cursor-local-xyz');
+  assert.equal(restoredLocalConn.plaid_client, fpLocal);
+  assert.equal(restoredLocalConn.liabilities_status, 'ok');
+
+  const preservedCfConn = ctrl.db
+    .prepare("SELECT * FROM connections WHERE provider_item_id = 'item_cf_live'")
+    .get();
+  assert.equal(preservedCfConn.access_token, 'access-prod-CF-LIVE');
+  assert.equal(preservedCfConn.sync_cursor, null, 'preserved live connection sync_cursor must reset to NULL');
+  assert.equal(preservedCfConn.last_synced_at, null);
+
+  assert.equal(ctrl.db.prepare("SELECT nickname FROM accounts WHERE mask = '1111'").pluck().get(), 'Daily Spend');
+  assert.equal(ctrl.db.prepare('SELECT COUNT(*) FROM balance_snapshots').pluck().get(), 4);
+  assert.equal(ctrl.db.prepare('SELECT purchase_apr FROM credit_card_details').pluck().get(), 24.99);
+  assert.equal(ctrl.db.prepare('SELECT COUNT(*) FROM import_batches').pluck().get(), 1);
+  assert.equal(
+    ctrl.db.prepare("SELECT import_batch_id IS NOT NULL FROM transactions WHERE provider_transaction_id = 'imp_1'").pluck().get(),
+    1
+  );
+  assert.equal(ctrl.db.prepare('SELECT COUNT(*) FROM sync_runs').pluck().get(), 1);
+  assert.equal(ctrl.db.prepare('SELECT name FROM account_groups').pluck().get(), 'Household');
+  assert.equal(ctrl.db.prepare('SELECT COUNT(*) FROM account_group_members').pluck().get(), 2);
+  assert.equal(ctrl.db.prepare('SELECT counterparty FROM manual_entries').pluck().get(), 'Sam');
+  assert.equal(ctrl.db.prepare('SELECT amount_cents FROM manual_entry_repayments').pluck().get(), 25000);
+  assert.equal(
+    ctrl.db.prepare("SELECT value_json FROM ui_settings WHERE key = 'experience_mode'").pluck().get(),
+    '"advanced"'
+  );
+  const propRow = ctrl.db.prepare('SELECT * FROM property_profiles').get();
+  assert.equal(propRow.address_line1, '742 Evergreen Ter');
+  assert.equal(propRow.linked_mortgage_account_id, mortgageId);
+  assert.equal(ctrl.db.prepare('SELECT value_cents FROM property_valuations').pluck().get(), 55000000);
+  assert.equal(ctrl.db.prepare('SELECT score FROM credit_scores').pluck().get(), 791);
+  assert.equal(ctrl.db.prepare('SELECT oldest_account_months FROM credit_factors').pluck().get(), 144);
+
+  // Security boundaries: session cookie still works, _cf_settings untouched, productionConnections counter updated
+  assert.equal((await ctrl.fetch(makeReq('/api/overview', { cookie: freshCookie }))).status, 200);
+  const cfSettingsAfter = ctrl.store.read();
+  assert.equal(cfSettingsAfter.plaid.secrets.production, 'cf-prod-secret-KEEP-INTACT');
+  assert.equal(cfSettingsAfter.rentcast.apiKey, 'cf-rentcast-key-KEEP-INTACT');
+  assert.ok((cfSettingsAfter.counters.productionConnections[fpLocal] ?? 0) >= 1);
+  assert.ok((cfSettingsAfter.counters.productionConnections.cf_fp_999 ?? 0) >= 1);
+
+  // Verify transient local session/token rows were NOT imported into Cloudflare
+  assert.equal(
+    ctrl.db.prepare("SELECT COUNT(*) FROM web_sessions WHERE token_hash = 'local-session-SHOULD-NOT-LEAK'").pluck().get(),
+    0
+  );
+  assert.equal(
+    ctrl.db.prepare("SELECT COUNT(*) FROM mcp_oauth_tokens WHERE token_hash = 'local-oauth-SHOULD-NOT-LEAK'").pluck().get(),
+    0
+  );
+
+  // 4. Reverse round-trip: download portable encrypted backup FROM Cloudflare -> restore into local Node createRuntime
+  const cfUnenc = await ctrl.fetch(
+    makeReq('/api/backups/download', {
+      method: 'POST',
+      cookie: freshCookie,
+      body: { unencrypted: true, acknowledgedWarning: true },
+    })
+  );
+  assert.equal(cfUnenc.status, 400);
+  assert.equal((await cfUnenc.json()).code, 'PORTABLE_MUST_BE_ENCRYPTED');
+
+  const cfDlRes = await ctrl.fetch(
+    makeReq('/api/backups/download', {
+      method: 'POST',
+      cookie: freshCookie,
+      body: { passphrase: pass },
+    })
+  );
+  assert.equal(cfDlRes.status, 200);
+  assert.equal(cfDlRes.headers.get('x-backup-encrypted'), 'true');
+  const cfBackupBytes = Buffer.from(await cfDlRes.arrayBuffer());
+  assert.equal(cfBackupBytes.subarray(0, BACKUP_MAGIC.length).equals(BACKUP_MAGIC), true);
+
+  const nodeDir = path.join(dir, 'node-reverse');
+  fs.mkdirSync(nodeDir, { recursive: true });
+  const nodeStore = createSettingsStore(nodeDir);
+  nodeStore.update((s) => ({
+    ...s,
+    mode: 'real',
+    plaid: {
+      ...s.plaid,
+      clientId: '64reverseclient012345678',
+      secrets: { sandbox: null, production: 'reverse-prod-secret' },
+      verifiedAt: { sandbox: null, production: '2026-12-01T00:00:00.000Z' },
+      plan: 'trial',
+      liveSince: '2026-12-01T00:00:00.000Z',
+    },
+  }));
+  runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: nodeDir,
+    plaidFactory: (c) => ({ env: c.env, enabled: c.enabled }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  await runtime.start();
+  const nodeBase = `http://127.0.0.1:${runtime.addresses().main.port}`;
+
+  const nodeInsp = await fetch(`${nodeBase}/api/backups/inspect`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dataBase64: cfBackupBytes.toString('base64'), passphrase: pass }),
+  });
+  assert.equal(nodeInsp.status, 200);
+  const nodePreview = (await nodeInsp.json()).preview;
+  assert.equal(nodePreview.portable, true);
+  assert.equal(nodePreview.connectionsCount, 2);
+  assert.equal(nodePreview.accountsCount, 4);
+  assert.equal(nodePreview.transactionsCount, 2);
+
+  const nodeRest = await fetch(`${nodeBase}/api/backups/restore`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dataBase64: cfBackupBytes.toString('base64'), passphrase: pass, confirm: true }),
+  });
+  assert.equal(nodeRest.status, 200);
+  const nodeRestBody = await nodeRest.json();
+  assert.ok(nodeRestBody.safetyBackupFilename, 'Reverse Node restore must create a safety backup');
+
+  // Verify reverse parity for every single portable table count
+  for (const spec of PORTABLE_TABLES) {
+    const cfCnt = ctrl.db.prepare(`SELECT COUNT(*) FROM "${spec.name}"`).pluck().get();
+    const nodeCnt = runtime.current.db.prepare(`SELECT COUNT(*) FROM "${spec.name}"`).pluck().get();
+    assert.equal(nodeCnt, cfCnt, `Row count mismatch after reverse restore for table ${spec.name}`);
+  }
+});
+
+test('Cloudflare diagnostics endpoints report Workers metadata and leak zero secrets or PII', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  t.after(() => cleanup());
+
+  const storage = createFakeDoStorage();
+  const CANARY_PLAID_SECRET = 'CANARY-PLAID-SECRET-9911';
+  const CANARY_RENTCAST_KEY = 'CANARY-RENTCAST-KEY-8822';
+  const CANARY_ACCESS_TOKEN = 'access-prod-CANARY-TOKEN-7733';
+  const CANARY_BANK_NAME = 'Secret Private Bank LLC';
+
+  const ctrl = createDashboardController(
+    { storage },
+    { ASSETS: createFakeAssets(), APP_PASSWORD: PASSWORD },
+    { migrations: loadMigrations(), fetchImpl: async () => new Response('{}'), now: () => Date.parse('2026-12-20T18:00:00Z') }
+  );
+  ctrl.store.update((s) => {
+    s.plaid.clientId = '64diagclient0123456789ab';
+    s.plaid.secrets.production = CANARY_PLAID_SECRET;
+    s.plaid.verifiedAt.production = '2026-12-19T00:00:00.000Z';
+    s.plaid.plan = 'trial';
+    s.plaid.liveSince = '2026-12-19T00:00:00.000Z';
+    s.rentcast.apiKey = CANARY_RENTCAST_KEY;
+    s.mcp.enabled = true;
+  });
+  const cId = Number(
+    ctrl.db
+      .prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, status, last_error_code)
+         VALUES ('plaid', 'production', 'item_diag_1', ?, ?, 'needs_reauth', 'ITEM_LOGIN_REQUIRED')`
+      )
+      .run(CANARY_ACCESS_TOKEN, CANARY_BANK_NAME).lastInsertRowid
+  );
+  ctrl.db
+    .prepare(
+      `INSERT INTO sync_runs (connection_id, status, finished_at, error_code, error_message)
+       VALUES (?, 'error', '2026-12-20 17:30:00', 'ITEM_LOGIN_REQUIRED', 'Bank said secret message')`
+    )
+    .run(cId);
+
+  const loginRes = await ctrl.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie = extractCookie(loginRes);
+
+  const diagRes = await ctrl.fetch(makeReq('/api/diagnostics', { cookie }));
+  assert.equal(diagRes.status, 200);
+  assert.equal(diagRes.headers.get('cache-control'), 'no-store');
+  const diagText = await diagRes.text();
+  const diag = JSON.parse(diagText);
+  assert.equal(diag.runtime.cloudHost, 'Cloudflare Workers');
+  assert.equal(diag.runtime.platform, 'Cloudflare Workers');
+  assert.equal(diag.database.locationKind, 'cloudflare_do');
+  assert.equal(diag.database.readable, true);
+  assert.equal(diag.connections.total, 1);
+  assert.equal(diag.connections.needsReauth, 1);
+  assert.equal(diag.sync.lastErrorCode, 'ITEM_LOGIN_REQUIRED');
+  assert.equal(diag.mcpEnabled, true);
+  assert.equal(diag.keys.realBanksActive, true);
+
+  const bundleRes = await ctrl.fetch(makeReq('/api/diagnostics/bundle.txt', { cookie }));
+  assert.equal(bundleRes.status, 200);
+  assert.equal(bundleRes.headers.get('cache-control'), 'no-store');
+  const bundleText = await bundleRes.text();
+  assert.match(bundleText, /Cloudflare Workers/);
+  assert.match(bundleText, /Cloudflare Durable Object \(embedded SQLite\)/);
+
+  const canaries = [
+    PASSWORD,
+    CANARY_PLAID_SECRET,
+    CANARY_RENTCAST_KEY,
+    CANARY_ACCESS_TOKEN,
+    CANARY_BANK_NAME,
+    'Bank said secret message',
+    cookie,
+  ];
+  for (const canary of canaries) {
+    assert.ok(!diagText.includes(canary), `Canary leaked in /api/diagnostics: ${canary}`);
+    assert.ok(!bundleText.includes(canary), `Canary leaked in /api/diagnostics/bundle.txt: ${canary}`);
+  }
+});
+
+test('Cloudflare Free-plan clientEncrypt download -> WebCrypto encrypt/decrypt -> portableGzipBase64 inspect & restore round-trip', { timeout: 30_000 }, async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  t.after(() => cleanup());
+
+  let nowMs = Date.parse('2026-12-20T18:00:00Z');
+  const storage = createFakeDoStorage();
+  const ctrl = createDashboardController(
+    { storage },
+    { ASSETS: createFakeAssets(), APP_PASSWORD: PASSWORD },
+    { migrations: loadMigrations(), fetchImpl: async () => new Response('{}'), now: () => nowMs }
+  );
+  ctrl.store.update((s) => {
+    s.plaid.clientId = '64freeplanclient01234567';
+    s.plaid.secrets.production = 'cf-free-secret-KEEP';
+    s.plaid.verifiedAt.production = '2026-12-19T00:00:00.000Z';
+    s.plaid.plan = 'trial';
+    s.plaid.liveSince = '2026-12-19T00:00:00.000Z';
+  });
+  const cId = Number(
+    ctrl.db
+      .prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, sync_cursor)
+         VALUES ('plaid', 'production', 'item_fp_1', 'access-prod-FP-1', 'Free Plan Bank', 'cursor-fp-1')`
+      )
+      .run().lastInsertRowid
+  );
+  const aId = Number(
+    ctrl.db
+      .prepare(
+        `INSERT INTO accounts (connection_id, provider_account_id, name, type, subtype, kind)
+         VALUES (?, 'acct_fp_1', 'Checking', 'depository', 'checking', 'asset')`
+      )
+      .run(cId).lastInsertRowid
+  );
+  ctrl.db
+    .prepare(
+      `INSERT INTO transactions (account_id, source, provider_transaction_id, date, amount_cents, description)
+       VALUES (?, 'plaid', 'tx_fp_1', '2026-12-18', -1999, 'Cloud Snack')`
+    )
+    .run(aId);
+
+  const loginRes = await ctrl.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie = extractCookie(loginRes);
+
+  // 1. clientEncrypt download returns gzipped portable payload with X-Backup-Client-Encrypt: true (zero server KDF)
+  const dlRes = await ctrl.fetch(
+    makeReq('/api/backups/download', {
+      method: 'POST',
+      cookie,
+      body: { clientEncrypt: true },
+    })
+  );
+  assert.equal(dlRes.status, 200);
+  assert.equal(dlRes.headers.get('cache-control'), 'no-store');
+  assert.equal(dlRes.headers.get('x-backup-client-encrypt'), 'true');
+  assert.equal(dlRes.headers.get('x-backup-encrypted'), 'false');
+  assert.equal(dlRes.headers.get('x-backup-mode'), 'real');
+  assert.equal(dlRes.headers.get('x-backup-app-version'), '1.1.0');
+  const rawGzip = new Uint8Array(await dlRes.arrayBuffer());
+
+  // 2. Encrypt & decrypt locally with WebCrypto PBKDF2-SHA256 (600,000 iterations) + AES-256-GCM
+  const pass = 'webcrypto-freeplan-pass-2026';
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const baseKey = await globalThis.crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  const aesKey = await globalThis.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: 600_000, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+  const hdrObj = {
+    format: 'pfd-backup-json-v2',
+    cipher: 'aes-256-gcm',
+    kdf: 'pbkdf2-sha256',
+    iterations: 600_000,
+    salt: Buffer.from(salt).toString('base64url'),
+    iv: Buffer.from(iv).toString('base64url'),
+    compression: 'gzip',
+    appVersion: dlRes.headers.get('x-backup-app-version'),
+    createdAt: dlRes.headers.get('x-backup-created-at'),
+    mode: dlRes.headers.get('x-backup-mode'),
+  };
+  const hdrBytes = Buffer.from(JSON.stringify(hdrObj), 'utf8');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(hdrBytes.length, 0);
+  const aad = Buffer.concat([BACKUP_MAGIC, lenBuf, hdrBytes]);
+  const encCombined = new Uint8Array(
+    await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, aesKey, rawGzip)
+  );
+  const envelope = Buffer.concat([
+    aad,
+    Buffer.from(encCombined.subarray(encCombined.byteLength - 16)),
+    Buffer.from(encCombined.subarray(0, encCombined.byteLength - 16)),
+  ]);
+
+  // Verify Node decryptBackupEnvelope accepts the WebCrypto envelope too
+  const nodeCheck = await decryptBackupEnvelope(envelope, pass);
+  assert.equal(nodeCheck.kind, 'portable');
+  assert.equal(nodeCheck.header.kdf, 'pbkdf2-sha256');
+  assert.equal(nodeCheck.header.iterations, 600_000);
+
+  // Decrypt locally -> send portableGzipBase64 (never sending passphrase to Cloudflare)
+  const ct = envelope.subarray(aad.length + 16);
+  const tag = envelope.subarray(aad.length, aad.length + 16);
+  const decInput = new Uint8Array(ct.length + tag.length);
+  decInput.set(ct, 0);
+  decInput.set(tag, ct.length);
+  const decGzip = new Uint8Array(
+    await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, aesKey, decInput)
+  );
+  const portableGzipBase64 = Buffer.from(decGzip).toString('base64');
+
+  // 3. Inspect via portableGzipBase64
+  const inspRes = await ctrl.fetch(
+    makeReq('/api/backups/inspect', {
+      method: 'POST',
+      cookie,
+      body: { portableGzipBase64, encrypted: true },
+    })
+  );
+  assert.equal(inspRes.status, 200);
+  assert.equal((await inspRes.json()).preview.transactionsCount, 1);
+
+  // 4. Delete tx, test D9 step-up, LINK_IN_PROGRESS, NEWER_VERSION, and MODE_MISMATCH on portableGzipBase64
+  ctrl.db.prepare('DELETE FROM transactions').run();
+  const futureGzip = Buffer.from(
+    await (async () => {
+      const { encodePortablePayload } = await import('../src/services/backupPortable.js');
+      return encodePortablePayload({ ...nodeCheck.snapshot, appVersion: '99.0.0' });
+    })()
+  ).toString('base64');
+  const newerRes = await ctrl.fetch(
+    makeReq('/api/backups/inspect', { method: 'POST', cookie, body: { portableGzipBase64: futureGzip, encrypted: true } })
+  );
+  assert.equal(newerRes.status, 409);
+  assert.equal((await newerRes.json()).code, 'NEWER_VERSION');
+
+  const sbxGzip = Buffer.from(
+    await (async () => {
+      const { encodePortablePayload } = await import('../src/services/backupPortable.js');
+      return encodePortablePayload({ ...nodeCheck.snapshot, mode: 'sandbox' });
+    })()
+  ).toString('base64');
+  const mmRes = await ctrl.fetch(
+    makeReq('/api/backups/restore', { method: 'POST', cookie, body: { portableGzipBase64: sbxGzip, encrypted: true, confirm: true } })
+  );
+  assert.equal(mmRes.status, 409);
+  assert.equal((await mmRes.json()).code, 'MODE_MISMATCH');
+
+  nowMs += 16 * 60 * 1000;
+  assert.equal(
+    (await ctrl.fetch(makeReq('/api/backups/download', { method: 'POST', cookie, body: { clientEncrypt: true } }))).status,
+    403
+  );
+  assert.equal(
+    (await ctrl.fetch(makeReq('/api/backups/restore', { method: 'POST', cookie, body: { portableGzipBase64, encrypted: true, confirm: true } }))).status,
+    403
+  );
+
+  const freshCookie = extractCookie(
+    await ctrl.fetch(makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } }))
+  );
+  ctrl.db
+    .prepare("INSERT INTO link_sessions (id, environment, kind, status, expires_at) VALUES ('ls_fp_1', 'production', 'new', 'pending', ?)")
+    .run(new Date(nowMs + 10 * 60 * 1000).toISOString());
+  const linkBlocked = await ctrl.fetch(
+    makeReq('/api/backups/restore', { method: 'POST', cookie: freshCookie, body: { portableGzipBase64, encrypted: true, confirm: true } })
+  );
+  assert.equal(linkBlocked.status, 409);
+  assert.equal((await linkBlocked.json()).code, 'LINK_IN_PROGRESS');
+  ctrl.db.prepare("DELETE FROM link_sessions WHERE id = 'ls_fp_1'").run();
+
+  // 5. Restore succeeds, preserving session & _cf_settings
+  const restRes = await ctrl.fetch(
+    makeReq('/api/backups/restore', { method: 'POST', cookie: freshCookie, body: { portableGzipBase64, encrypted: true, confirm: true } })
+  );
+  assert.equal(restRes.status, 200);
+  assert.equal((await restRes.json()).restored.transactionsCount, 1);
+  assert.equal(ctrl.db.prepare('SELECT COUNT(*) FROM transactions').pluck().get(), 1);
+  assert.equal((await ctrl.fetch(makeReq('/api/overview', { cookie: freshCookie }))).status, 200);
+  assert.equal(ctrl.store.read().plaid.secrets.production, 'cf-free-secret-KEEP');
+});
+
+

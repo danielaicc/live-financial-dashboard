@@ -17,6 +17,7 @@
     "setup": "bash setup.sh",
     "sync": "node src/cli/sync.js",
     "status": "node src/cli/status.js",
+    "backup:portable": "node src/cli/export-portable-backup.js",
     "test": "node scripts/run-tests.mjs",
     "mcp": "node src/mcp/stdio.js",
     "mcp:setup": "node src/cli/mcp-setup.js",
