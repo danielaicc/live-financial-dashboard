@@ -894,13 +894,31 @@ test('cf:build produces clean Workers ESM bundle with zero Node-only fs/better-s
 test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CLI export preserves all 16 tables & security boundaries', { timeout: 45_000 }, async (t) => {
   const { createDashboardController, cleanup } = await loadBundledControllerFactory();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-cf-migrate-'));
-  t.after(() => {
+  let runtime = null;
+  let localDb = null;
+  let storage = null;
+  t.after(async () => {
+    try {
+      await runtime?.stop();
+    } catch {
+      // Ignore stop errors during teardown.
+    }
+    try {
+      localDb?.close();
+    } catch {
+      // Already closed.
+    }
+    try {
+      storage?.raw?.close();
+    } catch {
+      // Already closed.
+    }
     cleanup();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   const localDbPath = path.join(dir, 'finance-production.db');
-  const localDb = openDatabase(localDbPath);
+  localDb = openDatabase(localDbPath);
   const fpLocal = 'aabbccddeeff';
   const pass = 'migration-roundtrip-pass-2026';
 
@@ -1112,7 +1130,7 @@ test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CL
 
   // 3. Spin up fresh FinanceDashboardDO with mutable clock, _cf_settings config, session cookie, AND an extra live connection
   let nowMs = Date.parse('2026-12-20T18:00:00Z');
-  const storage = createFakeDoStorage();
+  storage = createFakeDoStorage();
   const ctrl = createDashboardController(
     { storage },
     { ASSETS: createFakeAssets(), APP_PASSWORD: PASSWORD },
@@ -1342,7 +1360,7 @@ test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CL
       liveSince: '2026-12-01T00:00:00.000Z',
     },
   }));
-  const runtime = createRuntime({
+  runtime = createRuntime({
     env: {
       PORT: '0',
       HOST: '127.0.0.1',
@@ -1356,7 +1374,6 @@ test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CL
     warn: () => {},
     error: () => {},
   });
-  t.after(() => runtime.stop().catch(() => {}));
   await runtime.start();
   const nodeBase = `http://127.0.0.1:${runtime.addresses().main.port}`;
 
