@@ -1286,3 +1286,202 @@ test('PR-12 (Hardening & coverage): download strips auth & sends Content-Disposi
   assert.equal(confirmedCrossMode.status, 200);
 });
 
+test('portable backup (pfd-backup-json-v2): Node download, inspect, restore, validation errors, version/mode guards', { timeout: 30_000 }, async (t) => {
+  const {
+    PORTABLE_FORMAT,
+    decryptBackupEnvelope,
+    encryptPortableSnapshot,
+    exportPortableSnapshot,
+    inspectPortableSnapshot,
+  } = await import('../src/services/backupPortable.js');
+
+  const dir = mkTmpDir('pfd-bkp-portable-');
+  const store = createSettingsStore(dir);
+  const fp = clientFingerprint('64portable0123456789abcd');
+  store.update((s) => ({
+    ...s,
+    mode: 'real',
+    plaid: {
+      ...s.plaid,
+      clientId: '64portable0123456789abcd',
+      secrets: { sandbox: null, production: 'prod-secret-portable-test' },
+      verifiedAt: { sandbox: null, production: '2026-12-01T00:00:00.000Z' },
+      plan: 'trial',
+      liveSince: '2026-12-01T00:00:00.000Z',
+    },
+  }));
+
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    plaidFactory: (c) => createFakePlaid({ env: c.env, enabled: c.enabled }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    await runtime.stop().catch(() => {});
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  await runtime.start();
+
+  const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+  const db = runtime.current.db;
+
+  // Seed representative data across tables
+  const cId = Number(
+    db
+      .prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name, sync_cursor, plaid_client)
+         VALUES ('plaid', 'production', 'item_port_1', 'access-prod-port-1', 'Portable Bank', 'cursor-port-1', ?)`
+      )
+      .run(fp).lastInsertRowid
+  );
+  const aId = Number(
+    db
+      .prepare(
+        `INSERT INTO accounts (connection_id, provider_account_id, name, type, subtype, kind, nickname)
+         VALUES (?, 'acct_port_1', 'Checking', 'depository', 'checking', 'asset', 'Daily')`
+      )
+      .run(cId).lastInsertRowid
+  );
+  db.prepare(
+    `INSERT INTO transactions (account_id, source, provider_transaction_id, date, amount_cents, description)
+     VALUES (?, 'plaid', 'tx_port_1', '2026-12-05', -4200, 'Bookstore')`
+  ).run(aId);
+  db.exec(`CREATE TABLE IF NOT EXISTS ui_settings (
+    key        TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  db.prepare(
+    `INSERT INTO ui_settings (key, value_json) VALUES ('experience_mode', '"advanced"')`
+  ).run();
+
+  // list() advertises supportsPortable: true, portableOnly: false
+  const listRes = await reqJson(base, '/api/backups');
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.json.portableOnly, false);
+  assert.equal(listRes.json.supportsPortable, true);
+
+  // Refuse unencrypted portable download
+  const unencPort = await reqJson(base, '/api/backups/download', {
+    method: 'POST',
+    body: { format: 'portable', unencrypted: true, acknowledgedWarning: true },
+  });
+  assert.equal(unencPort.status, 400);
+  assert.equal(unencPort.json.code, 'PORTABLE_MUST_BE_ENCRYPTED');
+
+  // Download portable encrypted backup
+  const pass = 'portable-roundtrip-pass-99';
+  const dlRes = await fetch(`${base}/api/backups/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passphrase: pass, format: 'portable' }),
+  });
+  assert.equal(dlRes.status, 200);
+  assert.match(dlRes.headers.get('content-disposition') || '', /finance-backup-portable-.*\.pfdbak/);
+  assert.equal(dlRes.headers.get('x-backup-encrypted'), 'true');
+  const portableBuf = Buffer.from(await dlRes.arrayBuffer());
+  assert.equal(portableBuf.subarray(0, BACKUP_MAGIC.length).equals(BACKUP_MAGIC), true);
+
+  const envCheck = await decryptBackupEnvelope(portableBuf, pass);
+  assert.equal(envCheck.kind, 'portable');
+  assert.equal(envCheck.header.format, PORTABLE_FORMAT);
+  assert.equal(envCheck.header.compression, 'gzip');
+
+  // Wrong passphrase -> 400 WRONG_PASSPHRASE
+  const badPass = await reqJson(base, '/api/backups/inspect', {
+    method: 'POST',
+    body: { dataBase64: portableBuf.toString('base64'), passphrase: 'wrong-passphrase-12345' },
+  });
+  assert.equal(badPass.status, 400);
+  assert.equal(badPass.json.code, 'WRONG_PASSPHRASE');
+
+  // Corrupt payload -> 400 WRONG_PASSPHRASE
+  const tampered = Buffer.from(portableBuf);
+  tampered[tampered.length - 1] ^= 0xaa;
+  const badPayload = await reqJson(base, '/api/backups/inspect', {
+    method: 'POST',
+    body: { dataBase64: tampered.toString('base64'), passphrase: pass },
+  });
+  assert.equal(badPayload.status, 400);
+  assert.equal(badPayload.json.code, 'WRONG_PASSPHRASE');
+
+  // Newer appVersion -> 409 NEWER_VERSION
+  const snap = exportPortableSnapshot(db, { appVersion: '99.0.0', mode: 'real' });
+  const futureBuf = await encryptPortableSnapshot(snap, pass, { appVersion: '99.0.0', mode: 'real' });
+  const futureRes = await reqJson(base, '/api/backups/inspect', {
+    method: 'POST',
+    body: { dataBase64: futureBuf.toString('base64'), passphrase: pass },
+  });
+  assert.equal(futureRes.status, 409);
+  assert.equal(futureRes.json.code, 'NEWER_VERSION');
+
+  // Unknown migration -> 409 NEWER_VERSION
+  assert.throws(
+    () =>
+      inspectPortableSnapshot(
+        { ...exportPortableSnapshot(db, { appVersion: '1.1.0', mode: 'real' }), migrations: ['999_future.sql'] },
+        { currentVersion: '1.1.0', currentMode: 'real', knownMigrations: new Set(['001_initial.sql']) }
+      ),
+    { code: 'NEWER_VERSION' }
+  );
+
+  // Unknown table rejected
+  assert.throws(
+    () =>
+      inspectPortableSnapshot(
+        { format: PORTABLE_FORMAT, tables: { connections: [], accounts: [], transactions: [], _cf_settings: [] } },
+        { currentVersion: '1.1.0', currentMode: 'real' }
+      ),
+    { code: 'INVALID_BACKUP' }
+  );
+
+  // Valid inspect preview
+  const inspectRes = await reqJson(base, '/api/backups/inspect', {
+    method: 'POST',
+    body: { dataBase64: portableBuf.toString('base64'), passphrase: pass },
+  });
+  assert.equal(inspectRes.status, 200);
+  assert.equal(inspectRes.json.preview.portable, true);
+  assert.equal(inspectRes.json.preview.accountsCount, 1);
+  assert.equal(inspectRes.json.preview.transactionsCount, 1);
+  assert.equal(inspectRes.json.preview.connectionsCount, 1);
+
+  // Mutate live DB (delete tx), then restore portable backup and verify restoration + safety backup
+  db.prepare('DELETE FROM transactions').run();
+  assert.equal(db.prepare('SELECT COUNT(*) FROM transactions').pluck().get(), 0);
+  const restoreRes = await reqJson(base, '/api/backups/restore', {
+    method: 'POST',
+    body: { dataBase64: portableBuf.toString('base64'), passphrase: pass, confirm: true },
+  });
+  assert.equal(restoreRes.status, 200);
+  assert.ok(restoreRes.json.safetyBackupFilename, 'Node portable restore must create safety backup');
+  assert.equal(runtime.current.db.prepare('SELECT COUNT(*) FROM transactions').pluck().get(), 1);
+  assert.equal(
+    runtime.current.db.prepare("SELECT value_json FROM ui_settings WHERE key = 'experience_mode'").pluck().get(),
+    '"advanced"'
+  );
+
+  // Mode mismatch -> 409 MODE_MISMATCH unless confirmModeMismatch: true
+  const sbxSnap = exportPortableSnapshot(runtime.current.db, { appVersion: '1.1.0', mode: 'sandbox' });
+  const sbxBuf = await encryptPortableSnapshot(sbxSnap, pass, { appVersion: '1.1.0', mode: 'sandbox' });
+  const mmBlocked = await reqJson(base, '/api/backups/restore', {
+    method: 'POST',
+    body: { dataBase64: sbxBuf.toString('base64'), passphrase: pass, confirm: true },
+  });
+  assert.equal(mmBlocked.status, 409);
+  assert.equal(mmBlocked.json.code, 'MODE_MISMATCH');
+  const mmOk = await reqJson(base, '/api/backups/restore', {
+    method: 'POST',
+    body: { dataBase64: sbxBuf.toString('base64'), passphrase: pass, confirm: true, confirmModeMismatch: true },
+  });
+  assert.equal(mmOk.status, 200);
+});

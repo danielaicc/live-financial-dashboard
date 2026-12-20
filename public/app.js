@@ -4169,6 +4169,7 @@ const backupsUi = {
   busy: false,
   error: null,
   notice: null,
+  portable: false,
   unencAck: false,
   unencOpen: false,
   preview: null,
@@ -4307,7 +4308,35 @@ function renderBackupsSection(data) {
         required: '',
         disabled: backupsUi.busy ? '' : null,
       })
-    ),
+    )
+  );
+  if (data.portableOnly) {
+    dlForm.append(
+      h('p', {
+        class: 'muted',
+        style: 'margin:0',
+        text: 'Downloads a cross-platform portable encrypted backup (.pfdbak) that can be restored on Cloudflare Workers or any local install.',
+      })
+    );
+  } else if (data.supportsPortable) {
+    dlForm.append(
+      h(
+        'label',
+        { class: 'wizard-checkbox' },
+        h('input', {
+          id: 'bkp-dl-portable',
+          type: 'checkbox',
+          checked: backupsUi.portable ? '' : null,
+          disabled: backupsUi.busy ? '' : null,
+          onchange: (e) => {
+            backupsUi.portable = Boolean(e.target.checked);
+          },
+        }),
+        h('span', { text: 'Portable format (for Cloudflare Workers & moving between devices)' })
+      )
+    );
+  }
+  dlForm.append(
     h(
       'div',
       { class: 'wizard-actions' },
@@ -4326,44 +4355,46 @@ function renderBackupsSection(data) {
   });
   dlBlock.append(dlForm);
 
-  // Unencrypted download behind explicit disclosure + warning checkbox
-  const unencDetails = h('details', { id: 'bkp-unenc-details', class: 'bkp-details', open: backupsUi.unencOpen ? '' : null });
-  unencDetails.addEventListener('toggle', () => {
-    backupsUi.unencOpen = unencDetails.open;
-  });
-  const unencBtn = h('button', {
-    id: 'bkp-unenc-btn',
-    type: 'button',
-    class: 'ghost',
-    disabled: backupsUi.busy || !backupsUi.unencAck || !data.canBackup ? '' : null,
-    text: 'Download unencrypted backup',
-    onclick: () => submitUnencryptedDownload(data),
-  });
-  const unencCheck = h('input', {
-    id: 'bkp-unenc-ack',
-    type: 'checkbox',
-    checked: backupsUi.unencAck,
-    disabled: backupsUi.busy ? '' : null,
-    onchange: (e) => {
-      backupsUi.unencAck = Boolean(e.target.checked);
-      unencBtn.disabled = backupsUi.busy || !backupsUi.unencAck || !data.canBackup;
-    },
-  });
-  unencDetails.append(
-    h('summary', { text: 'Need an unencrypted SQLite file instead?' }),
-    h('p', {
-      class: 'note warn',
-      text: 'Warning: an unencrypted backup holds your bank access tokens in plain text. Anyone who reads the file can access your linked banks. Only store it somewhere private, never in a synced cloud folder.',
-    }),
-    h(
-      'label',
-      { class: 'wizard-checkbox' },
-      unencCheck,
-      h('span', { text: 'I understand this file holds bank access tokens without encryption.' })
-    ),
-    h('div', { class: 'wizard-actions' }, unencBtn)
-  );
-  dlBlock.append(unencDetails);
+  // Unencrypted download behind explicit disclosure + warning checkbox (local Node only)
+  if (!data.portableOnly) {
+    const unencDetails = h('details', { id: 'bkp-unenc-details', class: 'bkp-details', open: backupsUi.unencOpen ? '' : null });
+    unencDetails.addEventListener('toggle', () => {
+      backupsUi.unencOpen = unencDetails.open;
+    });
+    const unencBtn = h('button', {
+      id: 'bkp-unenc-btn',
+      type: 'button',
+      class: 'ghost',
+      disabled: backupsUi.busy || !backupsUi.unencAck || !data.canBackup ? '' : null,
+      text: 'Download unencrypted backup',
+      onclick: () => submitUnencryptedDownload(data),
+    });
+    const unencCheck = h('input', {
+      id: 'bkp-unenc-ack',
+      type: 'checkbox',
+      checked: backupsUi.unencAck,
+      disabled: backupsUi.busy ? '' : null,
+      onchange: (e) => {
+        backupsUi.unencAck = Boolean(e.target.checked);
+        unencBtn.disabled = backupsUi.busy || !backupsUi.unencAck || !data.canBackup;
+      },
+    });
+    unencDetails.append(
+      h('summary', { text: 'Need an unencrypted SQLite file instead?' }),
+      h('p', {
+        class: 'note warn',
+        text: 'Warning: an unencrypted backup holds your bank access tokens in plain text. Anyone who reads the file can access your linked banks. Only store it somewhere private, never in a synced cloud folder.',
+      }),
+      h(
+        'label',
+        { class: 'wizard-checkbox' },
+        unencCheck,
+        h('span', { text: 'I understand this file holds bank access tokens without encryption.' })
+      ),
+      h('div', { class: 'wizard-actions' }, unencBtn)
+    );
+    dlBlock.append(unencDetails);
+  }
   wrap.append(dlBlock);
 
   // 2. Restore from a backup file
@@ -4376,7 +4407,7 @@ function renderBackupsSection(data) {
   const fileInput = h('input', {
     id: 'bkp-file',
     type: 'file',
-    accept: '.pfdbak,.db,application/octet-stream',
+    accept: data.portableOnly ? '.pfdbak,application/octet-stream' : '.pfdbak,.db,application/octet-stream',
     disabled: backupsUi.busy ? '' : null,
     onchange: async (e) => {
       const f = e.target.files?.[0];
@@ -4401,7 +4432,12 @@ function renderBackupsSection(data) {
     },
   });
   restoreForm.append(
-    h('label', { class: 'field' }, h('span', { text: 'Backup file (.pfdbak or .db)' }), fileInput),
+    h(
+      'label',
+      { class: 'field' },
+      h('span', { text: data.portableOnly ? 'Portable encrypted backup (.pfdbak)' : 'Backup file (.pfdbak or .db)' }),
+      fileInput
+    ),
     h(
       'label',
       { class: 'field' },
@@ -4481,7 +4517,12 @@ function renderBackupsSection(data) {
         ? h('p', { text: `Banks linked since this backup (${p.preservedConnectionsCount}: ${p.preservedConnectionNames.join(', ')}) will be kept and re-synced automatically.` })
         : null,
       mismatchBlock,
-      h('p', { class: 'muted', text: 'An automatic backup of your current database will be saved first. Your current sign-in session stays signed in.' }),
+      h('p', {
+        class: 'muted',
+        text: data.portableOnly
+          ? 'Your current sign-in session and settings stay intact.'
+          : 'An automatic backup of your current database will be saved first. Your current sign-in session stays signed in.',
+      }),
       h(
         'div',
         { class: 'wizard-actions' },
@@ -4506,45 +4547,54 @@ function renderBackupsSection(data) {
   }
   wrap.append(restoreBlock);
 
-  // 3. Automatic & manual local copies in data/backups/
-  const localBlock = h('div', { class: 'bkp-block' },
-    h('h3', { text: 'Saved local copies (data/backups/)' }),
-    h('p', { class: 'muted', text: 'Automatic copies taken before updates or restores, and manual copies saved on this computer.' })
-  );
-  const listEl = h('ul', { id: 'bkp-local-list', class: 'connections' });
-  if (!data.backups || !data.backups.length) {
-    listEl.append(h('li', { class: 'muted', text: 'No local backup copies yet.' }));
+  // 3. Automatic & manual local copies in data/backups/ (or Cloudflare durability note)
+  if (data.portableOnly) {
+    wrap.append(
+      h('div', { class: 'bkp-block' },
+        h('h3', { text: 'Server-side durability' }),
+        h('p', { class: 'muted', text: 'Cloudflare Durable Objects manage server-side SQLite durability automatically. Download an encrypted portable backup above whenever you want an offline copy or want to move to another device.' })
+      )
+    );
   } else {
-    for (const item of data.backups) {
-      const when = item.createdAt ? new Date(item.createdAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
-      listEl.append(
-        h(
-          'li',
-          {},
+    const localBlock = h('div', { class: 'bkp-block' },
+      h('h3', { text: 'Saved local copies (data/backups/)' }),
+      h('p', { class: 'muted', text: 'Automatic copies taken before updates or restores, and manual copies saved on this computer.' })
+    );
+    const listEl = h('ul', { id: 'bkp-local-list', class: 'connections' });
+    if (!data.backups || !data.backups.length) {
+      listEl.append(h('li', { class: 'muted', text: 'No local backup copies yet.' }));
+    } else {
+      for (const item of data.backups) {
+        const when = item.createdAt ? new Date(item.createdAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+        listEl.append(
           h(
-            'div',
+            'li',
             {},
-            h('strong', { text: item.filename }),
-            h('div', { class: 'muted', style: 'font-size:13px', text: `${item.kind === 'manual' ? 'Manual' : 'Automatic'} · ${formatBytes(item.sizeBytes)}${when ? ` · ${when}` : ''}` })
-          ),
-          h(
-            'div',
-            { class: 'conn-right' },
-            h('button', {
-              type: 'button',
-              class: 'small',
-              'data-local-backup': item.filename,
-              disabled: backupsUi.busy ? '' : null,
-              text: 'Preview & restore',
-              onclick: () => inspectLocalBackup(item.filename, data),
-            })
+            h(
+              'div',
+              {},
+              h('strong', { text: item.filename }),
+              h('div', { class: 'muted', style: 'font-size:13px', text: `${item.kind === 'manual' ? 'Manual' : 'Automatic'} · ${formatBytes(item.sizeBytes)}${when ? ` · ${when}` : ''}` })
+            ),
+            h(
+              'div',
+              { class: 'conn-right' },
+              h('button', {
+                type: 'button',
+                class: 'small',
+                'data-local-backup': item.filename,
+                disabled: backupsUi.busy ? '' : null,
+                text: 'Preview & restore',
+                onclick: () => inspectLocalBackup(item.filename, data),
+              })
+            )
           )
-        )
-      );
+        );
+      }
     }
+    localBlock.append(listEl);
+    wrap.append(localBlock);
   }
-  localBlock.append(listEl);
-  wrap.append(localBlock);
 
   host.replaceChildren(wrap);
 
@@ -4570,8 +4620,10 @@ async function submitEncryptedDownload(data) {
   if (backupsUi.busy) return;
   const passEl = $('bkp-dl-pass');
   const confirmEl = $('bkp-dl-confirm');
+  const portableEl = $('bkp-dl-portable');
   const passphrase = passEl ? passEl.value : '';
   const confirmPass = confirmEl ? confirmEl.value : '';
+  const wantPortable = Boolean(data.portableOnly || portableEl?.checked || backupsUi.portable);
   backupsUi.error = null;
   backupsUi.notice = null;
 
@@ -4593,7 +4645,8 @@ async function submitEncryptedDownload(data) {
   backupsUi.busy = true;
   renderBackupsSection(data);
   try {
-    const { blob, filename } = await fetchBinaryWithStepUp('/api/backups/download', { passphrase });
+    const payload = { passphrase, ...(wantPortable && !data.portableOnly ? { format: 'portable' } : {}) };
+    const { blob, filename } = await fetchBinaryWithStepUp('/api/backups/download', payload);
     triggerBlobDownload(blob, filename);
     backupsUi.busy = false;
     backupsUi.notice = `Encrypted backup downloaded (${filename}). Keep your passphrase in your password manager.`;

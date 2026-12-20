@@ -162,9 +162,35 @@ New database migrations in `src/db/migrations/` run automatically on the first r
 
 ---
 
+## Migrating from a Mac, Windows, or Linux computer (without losing bank connections)
+
+You can move your entire dashboard — including live Plaid connections, sync cursors, accounts, nicknames, groups, balance history, credit card details, transactions, manual entries, real estate properties, credit scores, and display settings — to Cloudflare Workers **without spending any new Plaid Trial slots**.
+
+1. **Export a portable encrypted backup from your computer:**
+   - **From the browser UI:** open **Banks & sync → Backups & restore**, check **Portable format (for Cloudflare Workers & moving between devices)**, enter a passphrase (12+ characters), and click **Download encrypted backup**.
+   - **Or from the command line:**
+     ```bash
+     npm run backup:portable
+     ```
+     (You can pass `--db <path>`, `--out <path>`, `--mode real|sandbox`, or `--passphrase-file <path>` if needed.)
+2. **Import into Cloudflare Workers:**
+   - Open your Cloudflare Worker URL → sign in → **Banks & sync → Backups & restore**.
+   - Under **Restore from a backup file**, select your `.pfdbak` file, enter the same passphrase, click **Preview backup**, verify the counts, and click **Restore this backup**.
+   - Your Cloudflare sign-in session, `_cf_settings` keys, and any bank connections already added on Cloudflare stay intact.
+3. **Enter your existing Plaid keys once on Cloudflare:**
+   - Open **Banks & sync** and enter the same Plaid `client_id` and secret you used locally (or set `PLAID_CLIENT_ID` / `PLAID_SECRET` as Worker Secrets).
+   - Because the existing Plaid `access_token`s and `sync_cursor`s came across in the backup, **0 new Plaid Trial slots are used** and syncing picks up right where it left off.
+4. **Verify, then turn off the old local service:**
+   - Run a sync on Cloudflare and confirm balances and recent transactions match. Once satisfied, stop the old background service on your computer (`npm run service:uninstall`).
+
+The same portable `.pfdbak` format works in reverse: download an encrypted backup from Cloudflare Workers and restore it back into a local Node, desktop, or Docker install anytime.
+
+---
+
 ## Notes & limitations vs. local/Docker install
 
 - **Password changes** happen in Cloudflare Worker Settings (`APP_PASSWORD`), not inside the dashboard UI (`capabilities.password: false`).
-- **In-app `.db` backup download/restore** is disabled (`capabilities.backups: false`); Cloudflare Durable Objects manage SQLite durability automatically.
+- **Encrypted portable backups & restore** (`pfd-backup-json-v2`) are supported directly in the UI (`capabilities.backups: true`), alongside Cloudflare Durable Objects' automatic SQLite durability. Local raw `.db` / `pfd-backup-v1` SQLite files are rejected on upload with a reminder to export the portable format instead.
+- **Diagnostics & support bundle** (`capabilities.diagnostics: true`) report Cloudflare Workers runtime details and aggregate connection/sync counts while excluding secrets, tokens, bank/account names, amounts, and paths.
 - **No Node-only filesystem or `better-sqlite3` dependencies** run on Workers. All services reuse `src/services/*` through `cloudflare/sqlite-do-adapter.js`, `cloudflare/express-adapter.js`, and `cloudflare/plaid-fetch.js`.
 - **Single-user design:** one Durable Object instance (`idFromName('default')`) holds your database, settings, and rate limiter.
