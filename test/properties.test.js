@@ -592,7 +592,7 @@ test('Browser UI: address autocomplete fills form via keyboard and auto-fetches 
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
   await cdp.send('Page.navigate', { url: `${base}/#/assets` });
   await cdp.waitFor('document.readyState === "complete"');
-  await cdp.waitFor('document.querySelector("#as-add-toggle") !== null');
+  await cdp.waitFor('document.querySelector("#as-list")?.textContent?.includes("No homes or properties added yet")');
 
   // Open Add Home panel: RentCast checkbox should be visible & checked, manual details collapsed, search focused.
   await cdp.evalJs('document.querySelector("#as-add-toggle").click()');
