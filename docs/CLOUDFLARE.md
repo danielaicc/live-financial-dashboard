@@ -13,7 +13,7 @@ Deploy your own private copy of Personal Finance Dashboard to Cloudflare Workers
   - Up to **5 GB** total SQLite storage (**1 GB** per Durable Object; personal finance databases are usually a few MB)
   - **5 million** row reads/day and **100,000** row writes/day
   - **100,000** HTTP requests/day
-- **Automatic background bank sync** every 6 hours via Cloudflare Cron Trigger (`0 */6 * * *`).
+- **Automatic background bank sync** every 6 hours via a built-in Durable Object Alarm (uses zero Cloudflare Cron Trigger slots, so it never collides with the Free plan's 5-cron account limit).
 - **Phone-ready Plaid Hosted Link** (works cleanly on mobile browsers without popup blockers).
 - **Optional RentCast BYOK** home valuation lookups (paste your own free RentCast API key in Settings; capped at 45–49 calls/month).
 - **Built-in AI connector (`/mcp`)** for Claude, ChatGPT, Claude Code, and Cursor with both OAuth 2.1 and named Bearer tokens.
@@ -59,7 +59,7 @@ Your session cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`, stored only as 
    - Credentials are saved write-only inside your Durable Object's `cf_settings` table and are never returned to the browser.
 3. On Cloudflare Workers, **Hosted Link** is enabled by default so you can finish bank sign-in on your phone or in a separate tab.
    - After connecting a bank, Plaid redirects back to `https://<your-worker>.workers.dev/link-done.html`.
-   - From then on, the Cron Trigger syncs all linked accounts every 6 hours automatically.
+   - From then on, a built-in Durable Object Alarm syncs all linked accounts every 6 hours automatically.
 
 > **Prefer bank files instead of Plaid?** Skip Plaid completely and import CSV, QFX, OFX, or QBO files under **Banks & sync → Import file**.
 

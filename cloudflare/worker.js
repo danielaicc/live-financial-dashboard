@@ -12,6 +12,10 @@ export class FinanceDashboardDO extends DurableObject {
     return this.controller.fetch(request);
   }
 
+  async alarm() {
+    return this.controller.alarm();
+  }
+
   async runScheduledSync() {
     return this.controller.runScheduledSync();
   }

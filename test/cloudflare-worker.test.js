@@ -96,11 +96,22 @@ function createFakeDoStorage() {
     },
   };
 
+  let scheduledAlarm = null;
+
   return {
     raw,
     sql,
     transactionSync(fn) {
       return raw.transaction(fn)();
+    },
+    async getAlarm() {
+      return scheduledAlarm;
+    },
+    async setAlarm(ts) {
+      scheduledAlarm = ts instanceof Date ? ts.getTime() : Number(ts);
+    },
+    async deleteAlarm() {
+      scheduledAlarm = null;
     },
   };
 }
@@ -902,6 +913,19 @@ test('cf:build produces clean Workers ESM bundle with zero Node-only fs/better-s
       wranglerCfg.migrations.some((m) => Array.isArray(m.new_sqlite_classes) && m.new_sqlite_classes.includes('FinanceDashboardDO')),
     'Expected SQLite Durable Object migration for FinanceDashboardDO'
   );
+  assert.ok(
+    Array.isArray(wranglerCfg.previews?.durable_objects?.bindings) &&
+      wranglerCfg.previews.durable_objects.bindings.some(
+        (b) => b.name === 'DASHBOARD_DO' && b.class_name === 'FinanceDashboardDO'
+      ),
+    'Expected previews.durable_objects.bindings for DASHBOARD_DO -> FinanceDashboardDO'
+  );
+  assert.equal(
+    wranglerCfg.triggers?.crons?.length ?? 0,
+    0,
+    'Worker must use Durable Object Alarms instead of account-limited Cron Triggers'
+  );
+  assert.match(code, /\basync\s+alarm\s*\(/, 'Expected FinanceDashboardDO.alarm() handler in Worker bundle');
   assert.ok(!/\b_cf_settings\b/.test(code), 'Bundle must not use Cloudflare-reserved _cf_ table prefix');
 });
 
@@ -1688,4 +1712,121 @@ test('Cloudflare Free-plan clientEncrypt download -> WebCrypto encrypt/decrypt -
   assert.equal(ctrl.store.read().plaid.secrets.production, 'cf-free-secret-KEEP');
 });
 
+test('Durable Object Alarm arms on configured Plaid traffic, reschedules every 6h, and survives sync errors', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const storage = createFakeDoStorage();
+  t.after(() => {
+    try {
+      storage.raw.close();
+    } catch {
+      // Ignore close errors.
+    }
+    cleanup();
+  });
 
+  const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+  let nowMs = Date.parse('2026-12-21T00:00:00Z');
+  let failPlaid = false;
+  let plaidCalls = 0;
+
+  const fakeFetch = async (url) => {
+    plaidCalls += 1;
+    if (failPlaid) {
+      throw new Error('simulated upstream network timeout');
+    }
+    const u = String(url);
+    if (u.endsWith('/accounts/get')) {
+      return Response.json({
+        accounts: [
+          {
+            account_id: 'acc_alarm_1',
+            name: 'Everyday Checking',
+            mask: '4321',
+            type: 'depository',
+            subtype: 'checking',
+            balances: { current: 2500, available: 2500, iso_currency_code: 'USD' },
+          },
+        ],
+      });
+    }
+    if (u.endsWith('/transactions/sync')) {
+      return Response.json({ added: [], modified: [], removed: [], next_cursor: 'cur_alarm_1', has_more: false });
+    }
+    if (u.endsWith('/liabilities/get')) {
+      return Response.json({ liabilities: {} });
+    }
+    return Response.json({ error_code: 'UNEXPECTED_ROUTE', error_message: u }, { status: 404 });
+  };
+
+  // 1. Without Plaid configured, requests do NOT schedule an alarm.
+  const noPlaidCtrl = createDashboardController(
+    { storage },
+    { APP_PASSWORD: PASSWORD, ASSETS: createFakeAssets() },
+    { fetchImpl: fakeFetch, now: () => nowMs }
+  );
+  const loginRes = await noPlaidCtrl.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie = extractCookie(loginRes);
+  assert.equal((await noPlaidCtrl.fetch(makeReq('/api/overview', { cookie }))).status, 200);
+  assert.equal(await storage.getAlarm(), null);
+  const skippedAlarm = await noPlaidCtrl.alarm();
+  assert.equal(skippedAlarm.ok, true);
+  assert.equal(skippedAlarm.skipped, true);
+  assert.equal(await storage.getAlarm(), null);
+
+  // 2. With Plaid env secrets configured, first authenticated request arms a 6h alarm.
+  const ctrl = createDashboardController(
+    { storage },
+    {
+      APP_PASSWORD: PASSWORD,
+      PLAID_CLIENT_ID: 'alarm-client',
+      PLAID_SECRET: 'alarm-secret',
+      PLAID_ENV: 'production',
+      ASSETS: createFakeAssets(),
+    },
+    { fetchImpl: fakeFetch, now: () => nowMs }
+  );
+  ctrl.db
+    .prepare(
+      `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_id, institution_name, status)
+       VALUES ('plaid', 'production', 'item_alarm_1', 'access-prod-alarm', 'ins_1', 'Test Bank', 'active')`
+    )
+    .run();
+
+  assert.equal((await ctrl.fetch(makeReq('/api/overview', { cookie }))).status, 200);
+  const firstAlarm = await storage.getAlarm();
+  assert.equal(firstAlarm, nowMs + SIX_HOURS_MS);
+
+  // 3. Another request 1 hour later must NOT push the existing alarm forward.
+  nowMs += 60 * 60 * 1000;
+  assert.equal((await ctrl.fetch(makeReq('/api/overview', { cookie }))).status, 200);
+  assert.equal(await storage.getAlarm(), firstAlarm);
+
+  // 4. When the alarm fires at +6h, it runs Plaid sync AND reschedules for +6h from now.
+  nowMs = firstAlarm;
+  const run1 = await ctrl.alarm();
+  assert.equal(run1.ok, true);
+  assert.equal(run1.skipped, false);
+  assert.ok(plaidCalls > 0);
+  assert.equal(await storage.getAlarm(), nowMs + SIX_HOURS_MS);
+  assert.equal(
+    ctrl.db
+      .prepare(
+        `SELECT bs.current_cents
+         FROM balance_snapshots bs
+         JOIN accounts a ON a.id = bs.account_id
+         WHERE a.provider_account_id = 'acc_alarm_1'`
+      )
+      .pluck()
+      .get(),
+    250000
+  );
+
+  // 5. Even if Plaid throws during a later alarm, the next +6h alarm stays scheduled cleanly.
+  nowMs += SIX_HOURS_MS;
+  failPlaid = true;
+  const run2 = await ctrl.alarm();
+  assert.equal(run2.skipped, false);
+  assert.equal(await storage.getAlarm(), nowMs + SIX_HOURS_MS);
+});

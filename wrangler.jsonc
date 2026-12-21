@@ -27,7 +27,14 @@
       "new_sqlite_classes": ["FinanceDashboardDO"]
     }
   ],
-  "triggers": {
-    "crons": ["0 */6 * * *"]
+  "previews": {
+    "durable_objects": {
+      "bindings": [
+        {
+          "name": "DASHBOARD_DO",
+          "class_name": "FinanceDashboardDO"
+        }
+      ]
+    }
   }
 }
