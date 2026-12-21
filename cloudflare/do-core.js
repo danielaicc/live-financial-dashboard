@@ -43,6 +43,7 @@ export const PUBLIC_FILES = new Set([
   '/login.js',
   '/link-done.html',
   '/link-done.js',
+  '/robots.txt',
   '/styles.css',
   '/theme.js',
   '/icon.svg',
@@ -52,6 +53,7 @@ export const PUBLIC_FILES = new Set([
 ]);
 
 const SETUP_STATIC_FILES = new Set([
+  '/robots.txt',
   '/styles.css',
   '/theme.js',
   '/icon.svg',
@@ -134,6 +136,7 @@ function setupRequiredHtml(reason) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
   <title>Setup required — Personal Finance Dashboard</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -243,6 +246,7 @@ function addSecurityHeaders(response) {
   const headers = new Headers(response.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'no-referrer');
+  headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -255,7 +259,7 @@ export function createDashboardController(
   env = {},
   {
     migrations = MIGRATIONS,
-    fetchImpl = globalThis.fetch,
+    fetchImpl = (...args) => globalThis.fetch(...args),
     now = () => Date.now(),
   } = {}
 ) {

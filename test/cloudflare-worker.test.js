@@ -123,6 +123,7 @@ const MIME_BY_EXT = {
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
   '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
 };
 
 function createFakeAssets(publicDir = path.join(ROOT, 'public')) {
@@ -1909,4 +1910,94 @@ test('Cloudflare Worker /api/properties/address-suggest enforces auth and proxie
   assert.equal(data.suggestions[0].postal_code, '08701');
   assert.equal(data.suggestions[0].source, 'census');
 });
+
+test('Cloudflare Worker serves robots.txt unauthenticated and emits X-Robots-Tag noindex headers', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const storage = createFakeDoStorage();
+  t.after(() => {
+    try {
+      storage.raw.close();
+    } catch {
+      // Ignore close errors.
+    }
+    cleanup();
+  });
+
+  // Unconfigured Worker still serves robots.txt and marks the setup HTML noindex.
+  const unconfigured = createDashboardController({ storage }, { ASSETS: createFakeAssets() });
+  const unconfRobots = await unconfigured.fetch(makeReq('/robots.txt'));
+  assert.equal(unconfRobots.status, 200);
+  assert.match(await unconfRobots.text(), /Disallow:\s*\//);
+  assert.equal(unconfRobots.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive');
+  const setupPage = await unconfigured.fetch(makeReq('/'));
+  assert.equal(setupPage.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive');
+  assert.match(await setupPage.text(), /<meta name="robots" content="noindex, nofollow">/);
+
+  // Configured Worker serves robots.txt and login.html with noindex headers.
+  const ctrl = createDashboardController(
+    { storage },
+    { APP_PASSWORD: PASSWORD, ASSETS: createFakeAssets() }
+  );
+  const robots = await ctrl.fetch(makeReq('/robots.txt'));
+  assert.equal(robots.status, 200);
+  assert.match(await robots.text(), /Disallow:\s*\//);
+  assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive');
+
+  const loginPage = await ctrl.fetch(makeReq('/login.html'));
+  assert.equal(loginPage.status, 200);
+  assert.equal(loginPage.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive');
+  assert.match(await loginPage.text(), /<meta name="robots" content="noindex, nofollow">/);
+});
+
+test('Cloudflare Worker address-suggest backs off on Photon 403 and signals degraded for browser fallback', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const storage = createFakeDoStorage();
+  t.after(() => {
+    try {
+      storage.raw.close();
+    } catch {
+      // Ignore close errors.
+    }
+    cleanup();
+  });
+
+  let nowMs = 1_750_000_000_000;
+  let photonCalls = 0;
+  const fakeFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('photon.komoot.io')) {
+      photonCalls += 1;
+      return new Response('Forbidden', { status: 403 });
+    }
+    return Response.json({ result: { addressMatches: [] } });
+  };
+
+  const ctrl = createDashboardController(
+    { storage },
+    { APP_PASSWORD: PASSWORD, ASSETS: createFakeAssets() },
+    { fetchImpl: fakeFetch, now: () => nowMs }
+  );
+  const loginRes = await ctrl.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie = extractCookie(loginRes);
+
+  // 3-word partial street without city/state: Photon 403 + Census empty => degraded: true (so browser fallback runs).
+  const res1 = await ctrl.fetch(makeReq('/api/properties/address-suggest?q=100+Clifton+Ave', { cookie }));
+  assert.equal(res1.status, 200);
+  assert.deepEqual(await res1.json(), { suggestions: [], degraded: true });
+  assert.equal(photonCalls, 1);
+
+  // Subsequent query during 5-minute backoff skips hammering Photon immediately.
+  const res2 = await ctrl.fetch(makeReq('/api/properties/address-suggest?q=100+Clifton+Aven', { cookie }));
+  assert.equal(res2.status, 200);
+  assert.deepEqual(await res2.json(), { suggestions: [], degraded: true });
+  assert.equal(photonCalls, 1);
+
+  // After backoff expires, Photon is retried.
+  nowMs += 6 * 60 * 1000;
+  await ctrl.fetch(makeReq('/api/properties/address-suggest?q=100+Clifton+Avenue', { cookie }));
+  assert.equal(photonCalls, 2);
+});
+
 

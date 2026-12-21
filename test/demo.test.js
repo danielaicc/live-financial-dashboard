@@ -116,6 +116,8 @@ test('demo build produces a page that loads the demo before the app', () => {
   assert.doesNotMatch(html, /(src|href)="\/[^/]/);
   // The link preview needs full addresses and its picture.
   assert.match(html, /<meta property="og:image" content="https:\/\/[^"]+\/share\.png">/);
+  assert.doesNotMatch(html, /<meta name="robots" content="noindex, nofollow">/);
+  assert.equal(fs.existsSync(path.join(out, 'robots.txt')), false);
   assert.ok(fs.existsSync(path.join(out, 'share.png')));
   fs.rmSync(out, { recursive: true, force: true });
 });

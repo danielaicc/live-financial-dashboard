@@ -23,6 +23,7 @@ const PUBLIC_FILES = [
   '/login.js',
   '/link-done.html',
   '/link-done.js',
+  '/robots.txt',
   '/styles.css',
   '/theme.js',
   '/icon.svg',

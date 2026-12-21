@@ -121,13 +121,28 @@ All 15 MCP tools are strictly **read-only**.
 
 ---
 
-## Step 6: Optional extra lock — Cloudflare Access (Zero Trust)
+## Step 6: Recommended — attach a custom domain
+
+Because Cloudflare's free shared `*.workers.dev` domain is frequently abused by phishing campaigns, Chrome / Google Safe Browsing occasionally shows a false-positive "Dangerous site" warning on newly created `*.workers.dev` URLs that host a login page or finance app.
+
+If you own any domain managed in Cloudflare DNS, attach a subdomain (for example `finance.yourdomain.com`):
+
+1. Open the [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → **`personal-finance-dashboard`**.
+2. Go to **Settings** → **Domains & Routes** → **Add** → **Custom Domain**.
+3. Enter your subdomain (e.g. `finance.yourdomain.com`) and click **Add domain**.
+4. Once it loads cleanly over HTTPS, optionally disable the default `*.workers.dev` route on the same **Domains & Routes** page.
+
+The Worker automatically allows the incoming custom hostname — no code changes or redeploys are required. If you configured `PLAID_REDIRECT_URI` or connected Claude/ChatGPT MCP to the old `workers.dev` URL, update those to your custom domain.
+
+---
+
+## Step 7: Optional extra lock — Cloudflare Access (Zero Trust)
 
 If you want an email one-time code, Google SSO, or passkey prompt *in front of* the dashboard password:
 
 1. Open [one.dash.cloudflare.com](https://one.dash.cloudflare.com/) (Zero Trust Free plan covers up to 50 users).
 2. Go to **Access → Applications → Add an application → Self-hosted**.
-3. Enter your `*.workers.dev` domain (or custom domain).
+3. Enter your custom domain (or `*.workers.dev` domain).
 4. Add an **Allow** policy restricted to your own email address.
 5. Note: if you enable Access on the whole domain, add a **Bypass** application for `/mcp`, `/.well-known/*`, `/register`, `/token`, `/authorize`, `/authorize/approve`, and `/link-done.html` so Claude/ChatGPT OAuth and Plaid Hosted Link redirects can still reach your Worker.
 

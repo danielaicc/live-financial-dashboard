@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -516,6 +517,47 @@ test('addressSuggest normalizes Photon + US Census matches, deduplicates, caches
   });
   const r3 = await failing.suggest('100 Clifton Ave Lakewood');
   assert.deepEqual(r3, { suggestions: [], degraded: true });
+
+  // Photon 403 activates backoff; partial street with empty Census match returns degraded: true,
+  // while full address matched by Census returns degraded: false without hammering Photon.
+  let blockedClock = 1_800_000_000_000;
+  let blockedPhotonCalls = 0;
+  const blockedPhoton = createAddressSuggester({
+    now: () => blockedClock,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('photon.komoot.io')) {
+        blockedPhotonCalls += 1;
+        return new Response('Forbidden', { status: 403 });
+      }
+      if (u.includes('Lakewood')) {
+        return Response.json({
+          result: {
+            addressMatches: [
+              {
+                matchedAddress: '100 CLIFTON AVE, LAKEWOOD, NJ, 08701',
+                addressComponents: { city: 'LAKEWOOD', state: 'NJ', zip: '08701' },
+              },
+            ],
+          },
+        });
+      }
+      return Response.json({ result: { addressMatches: [] } });
+    },
+  });
+  const partialRes = await blockedPhoton.suggest('100 Clifton Ave');
+  assert.deepEqual(partialRes, { suggestions: [], degraded: true });
+  assert.equal(blockedPhotonCalls, 1);
+
+  const fullRes = await blockedPhoton.suggest('100 Clifton Ave Lakewood NJ');
+  assert.equal(fullRes.degraded, false);
+  assert.equal(fullRes.suggestions.length, 1);
+  assert.equal(fullRes.suggestions[0].source, 'census');
+  assert.equal(blockedPhotonCalls, 1, 'Photon must not be retried during 5-minute 403 backoff');
+
+  blockedClock += 6 * 60 * 1000;
+  await blockedPhoton.suggest('200 Oak St');
+  assert.equal(blockedPhotonCalls, 2, 'Photon retries after backoff window expires');
 });
 
 test('Browser UI: address autocomplete fills form via keyboard and auto-fetches RentCast valuation & specs on save', async (t) => {
@@ -655,4 +697,111 @@ test('Browser UI: address autocomplete fills form via keyboard and auto-fetches 
   const propsData = await (await fetch(`${base}/api/properties`)).json();
   assert.equal(propsData.properties[0].property_type, 'townhouse');
 });
+
+test('Browser UI: address autocomplete falls back to browser Photon when server search is degraded', async (t) => {
+  const chromePath = requireChrome(t);
+  if (!chromePath) return;
+
+  // Local fake Photon server with CORS enabled (no real internet access in CI).
+  let photonRequests = 0;
+  let photonSawCookie = false;
+  let photonSawReferer = false;
+  const photonServer = http.createServer((req, res) => {
+    photonRequests += 1;
+    if (req.headers.cookie) photonSawCookie = true;
+    if (req.headers.referer) photonSawReferer = true;
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Access-Control-Allow-Origin': '*',
+    });
+    res.end(
+      JSON.stringify({
+        type: 'FeatureCollection',
+        features: [
+          {
+            properties: {
+              type: 'house',
+              housenumber: '742',
+              street: 'Evergreen Terrace',
+              city: 'Springfield',
+              state: 'New Jersey',
+              postcode: '07081',
+              countrycode: 'US',
+            },
+          },
+        ],
+      })
+    );
+  });
+  await new Promise((resolve) => photonServer.listen(0, '127.0.0.1', resolve));
+  const photonPort = photonServer.address().port;
+  t.after(() => new Promise((resolve) => photonServer.close(resolve)));
+
+  const dir = mkTmpDir();
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    propertyProvider: createFakePropertyProvider(),
+    addressSuggester: {
+      async suggest() {
+        return { suggestions: [], degraded: true };
+      },
+    },
+    plaidFactory: () => createFakePlaid({ env: 'sandbox' }),
+    log: () => {},
+  });
+  t.after(async () => {
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const addrs = await runtime.start();
+  const base = `http://127.0.0.1:${addrs.main.port}`;
+  const cdp = await createCdpClient(chromePath, { signal: t.signal });
+  t.after(() => cdp.close());
+
+  await cdp.send('Page.navigate', { url: `${base}/#/assets` });
+  await cdp.waitFor('document.readyState === "complete"');
+  await cdp.waitFor('document.querySelector("#as-list")?.textContent?.includes("No homes or properties added yet")');
+
+  // Point browser fallback to our local fake Photon server.
+  await cdp.evalJs(`window.__PFD_PHOTON_FALLBACK_URL__ = "http://127.0.0.1:${photonPort}/api/"`);
+  await cdp.evalJs('document.querySelector("#as-add-toggle").click()');
+  await cdp.waitFor('!document.querySelector("#as-add-panel").hidden');
+
+  await cdp.send('Input.insertText', { text: '742 Everg' });
+  await cdp.waitFor(
+    '!document.querySelector("#as-address-listbox").hidden && document.querySelectorAll("#as-address-listbox [role=option]").length === 1'
+  );
+  assert.equal(photonRequests, 1);
+  assert.equal(photonSawCookie, false, 'browser Photon fallback must omit cookies');
+  assert.equal(photonSawReferer, false, 'browser Photon fallback must omit Referer');
+
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+
+  const filled = await cdp.evalJs(`({
+    line1: document.querySelector('#as-add-form [name="address_line1"]').value,
+    city: document.querySelector('#as-add-form [name="city"]').value,
+    state: document.querySelector('#as-add-form [name="state"]').value,
+    zip: document.querySelector('#as-add-form [name="postal_code"]').value,
+  })`);
+  assert.equal(filled.line1, '742 Evergreen Terrace');
+  assert.equal(filled.city, 'Springfield');
+  assert.equal(filled.state, 'NJ');
+  assert.equal(filled.zip, '07081');
+
+  // If browser fallback is also disabled/unavailable, UI degrades gracefully to manual entry message.
+  await cdp.evalJs('window.__PFD_PHOTON_FALLBACK_URL__ = ""');
+  await cdp.evalJs(`(() => {
+    const el = document.querySelector('#as-address-search');
+    el.value = '999 Offline Way';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await cdp.waitFor('document.querySelector("#as-address-status")?.textContent?.includes("temporarily unavailable")');
+});
+
 

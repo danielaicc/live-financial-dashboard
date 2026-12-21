@@ -43,7 +43,9 @@ const swaps = {
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.cpSync(path.join(root, 'public'), out, { recursive: true });
-for (const f of ['login.html', 'login.js', 'link-done.html', 'link-done.js']) fs.rmSync(path.join(out, f), { force: true });
+for (const f of ['login.html', 'login.js', 'link-done.html', 'link-done.js', 'robots.txt']) {
+  fs.rmSync(path.join(out, f), { force: true });
+}
 
 await build({
   entryPoints: [path.join(here, 'browser/entry.js')],
@@ -64,7 +66,7 @@ for (const f of ['sql-wasm.js', 'sql-wasm.wasm']) fs.copyFileSync(path.join(sqlD
 // linked relatively, and the demo script has to load before the app's own.
 const rel = (text) => text.replace(/\b(src|href)="\/(?!\/)/g, '$1="').replace(/url\((['"]?)\/(?!\/)/g, 'url($1');
 const indexPath = path.join(out, 'index.html');
-let html = rel(fs.readFileSync(indexPath, 'utf8'));
+let html = rel(fs.readFileSync(indexPath, 'utf8')).replace(/\s*<meta name="robots" content="noindex, nofollow">/g, '');
 const tags = '<script src="sql-wasm.js"></script>\n  <script src="demo.js"></script>\n  ';
 const at = html.search(/<script\b[^>]*\bsrc="(?!https?:)[^"]*"/);
 if (at === -1) throw new Error('Could not find a local <script> tag in public/index.html.');
