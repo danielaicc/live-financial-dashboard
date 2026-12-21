@@ -154,7 +154,7 @@ function setupRequiredHtml(reason) {
 }
 
 function createDoSettingsStore(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS _cf_settings (
+  db.exec(`CREATE TABLE IF NOT EXISTS cf_settings (
     key        TEXT PRIMARY KEY,
     value      TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -190,7 +190,7 @@ function createDoSettingsStore(db) {
   }
 
   function read() {
-    const row = db.prepare("SELECT value FROM _cf_settings WHERE key = 'settings'").get();
+    const row = db.prepare("SELECT value FROM cf_settings WHERE key = 'settings'").get();
     if (!row?.value) return defaultCfSettings();
     try {
       return mergeWithDefaults(JSON.parse(row.value));
@@ -201,7 +201,7 @@ function createDoSettingsStore(db) {
 
   function write(next) {
     db.prepare(
-      `INSERT INTO _cf_settings (key, value, updated_at)
+      `INSERT INTO cf_settings (key, value, updated_at)
        VALUES ('settings', ?, datetime('now'))
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
     ).run(JSON.stringify(next));

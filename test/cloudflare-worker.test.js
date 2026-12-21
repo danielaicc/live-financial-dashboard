@@ -63,6 +63,9 @@ function createFakeDoStorage() {
       if (/^(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(trimmed)) {
         throw new Error(`Transaction control statement not allowed in DO sql.exec: ${trimmed}`);
       }
+      if (/\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?["'`\[]?_cf_/i.test(trimmed)) {
+        throw new Error('not authorized: SQLITE_AUTH');
+      }
       const hasMultiple =
         trimmed.includes(';') &&
         trimmed
@@ -889,6 +892,17 @@ test('cf:build produces clean Workers ESM bundle with zero Node-only fs/better-s
     assert.ok(mod !== 'express', 'Forbidden express import in Worker bundle');
     assert.ok(mod !== 'plaid', 'Forbidden plaid import in Worker bundle');
   }
+
+  const wranglerRaw = fs.readFileSync(path.join(ROOT, 'wrangler.jsonc'), 'utf8');
+  const wranglerCfg = JSON.parse(wranglerRaw.replace(/^\s*\/\/.*$/gm, ''));
+  assert.equal(wranglerCfg.assets?.run_worker_first, true);
+  assert.equal(wranglerCfg.assets?.html_handling, 'none');
+  assert.ok(
+    Array.isArray(wranglerCfg.migrations) &&
+      wranglerCfg.migrations.some((m) => Array.isArray(m.new_sqlite_classes) && m.new_sqlite_classes.includes('FinanceDashboardDO')),
+    'Expected SQLite Durable Object migration for FinanceDashboardDO'
+  );
+  assert.ok(!/\b_cf_settings\b/.test(code), 'Bundle must not use Cloudflare-reserved _cf_ table prefix');
 });
 
 test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CLI export preserves all 16 tables & security boundaries', { timeout: 45_000 }, async (t) => {
@@ -1128,7 +1142,7 @@ test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CL
   });
   localDb.close();
 
-  // 3. Spin up fresh FinanceDashboardDO with mutable clock, _cf_settings config, session cookie, AND an extra live connection
+  // 3. Spin up fresh FinanceDashboardDO with mutable clock, cf_settings config, session cookie, AND an extra live connection
   let nowMs = Date.parse('2026-12-20T18:00:00Z');
   storage = createFakeDoStorage();
   const ctrl = createDashboardController(
@@ -1304,7 +1318,7 @@ test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CL
   assert.equal(ctrl.db.prepare('SELECT score FROM credit_scores').pluck().get(), 791);
   assert.equal(ctrl.db.prepare('SELECT oldest_account_months FROM credit_factors').pluck().get(), 144);
 
-  // Security boundaries: session cookie still works, _cf_settings untouched, productionConnections counter updated
+  // Security boundaries: session cookie still works, cf_settings untouched, productionConnections counter updated
   assert.equal((await ctrl.fetch(makeReq('/api/overview', { cookie: freshCookie }))).status, 200);
   const cfSettingsAfter = ctrl.store.read();
   assert.equal(cfSettingsAfter.plaid.secrets.production, 'cf-prod-secret-KEEP-INTACT');
@@ -1663,7 +1677,7 @@ test('Cloudflare Free-plan clientEncrypt download -> WebCrypto encrypt/decrypt -
   assert.equal((await linkBlocked.json()).code, 'LINK_IN_PROGRESS');
   ctrl.db.prepare("DELETE FROM link_sessions WHERE id = 'ls_fp_1'").run();
 
-  // 5. Restore succeeds, preserving session & _cf_settings
+  // 5. Restore succeeds, preserving session & cf_settings
   const restRes = await ctrl.fetch(
     makeReq('/api/backups/restore', { method: 'POST', cookie: freshCookie, body: { portableGzipBase64, encrypted: true, confirm: true } })
   );

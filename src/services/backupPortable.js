@@ -7,11 +7,11 @@
  *
  * Security boundary (D1/D5/D6):
  * - Static allow-listed `PORTABLE_TABLES` and explicit column lists only.
- * - Never includes settings files, `.env`, `_cf_settings`, Plaid/RentCast keys,
+ * - Never includes settings files, `.env`, `cf_settings`, Plaid/RentCast keys,
  *   password hashes, `web_sessions`, `mcp_oauth_*`, `mcp_api_token_usage`, or
  *   `link_sessions`.
  * - Restoring never touches `schema_migrations`, `web_sessions`, `mcp_oauth_*`,
- *   `mcp_api_token_usage`, or `_cf_settings`.
+ *   `mcp_api_token_usage`, or `cf_settings`.
  */
 import crypto from 'node:crypto';
 
@@ -869,7 +869,7 @@ export function inspectPortableSnapshot(
  * Cloudflare Durable Objects `ctx.storage.transactionSync`).
  *
  * Never modifies `schema_migrations`, `web_sessions`, `mcp_oauth_*`,
- * `mcp_api_token_usage`, or `_cf_settings`.
+ * `mcp_api_token_usage`, or `cf_settings`.
  */
 export function restorePortableSnapshot(
   db,
