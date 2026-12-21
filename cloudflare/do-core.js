@@ -33,6 +33,7 @@ import MIGRATIONS from 'cf:migrations';
 export const MIN_PASSWORD_LENGTH = 12;
 export const DEFAULT_RENTCAST_MONTHLY_CAP = 45;
 export const MAX_RENTCAST_MONTHLY_CAP = 49;
+export const AUTO_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const SETTINGS_VERSION = 1;
 const TRIAL_CONNECTION_LIMIT = 10;
 
@@ -154,7 +155,7 @@ function setupRequiredHtml(reason) {
 }
 
 function createDoSettingsStore(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS _cf_settings (
+  db.exec(`CREATE TABLE IF NOT EXISTS cf_settings (
     key        TEXT PRIMARY KEY,
     value      TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -190,7 +191,7 @@ function createDoSettingsStore(db) {
   }
 
   function read() {
-    const row = db.prepare("SELECT value FROM _cf_settings WHERE key = 'settings'").get();
+    const row = db.prepare("SELECT value FROM cf_settings WHERE key = 'settings'").get();
     if (!row?.value) return defaultCfSettings();
     try {
       return mergeWithDefaults(JSON.parse(row.value));
@@ -201,7 +202,7 @@ function createDoSettingsStore(db) {
 
   function write(next) {
     db.prepare(
-      `INSERT INTO _cf_settings (key, value, updated_at)
+      `INSERT INTO cf_settings (key, value, updated_at)
        VALUES ('settings', ?, datetime('now'))
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
     ).run(JSON.stringify(next));
@@ -266,6 +267,7 @@ export function createDashboardController(
   let knownPublicUrl = null;
   let activeState = null;
   let activeHostname = null;
+  let alarmCheckedInIsolate = false;
 
   function resolvePasswordState() {
     const raw = typeof env.APP_PASSWORD === 'string' ? env.APP_PASSWORD.trim() : '';
@@ -915,6 +917,14 @@ export function createDashboardController(
     // 3. Dispatch through Express app (runs Host check, CSRF, JSON parser, MCP/OAuth, webLogin.guard, and API routes).
     const response = await state.app.handle(request);
 
+    if ((response.status >= 200 && response.status < 300) || response.status === 404) {
+      try {
+        await ensureSyncAlarm();
+      } catch {
+        // Never fail a user request if alarm scheduling transiently errors.
+      }
+    }
+
     // 4. If a GET/HEAD non-API non-MCP request passed auth (did not 302/401/403) and hit 404, serve static asset.
     if (
       response.status === 404 &&
@@ -931,6 +941,28 @@ export function createDashboardController(
     return addNoStore(response, pathname);
   }
 
+  async function ensureSyncAlarm() {
+    if (alarmCheckedInIsolate) return false;
+    if (
+      !ctx?.storage ||
+      typeof ctx.storage.getAlarm !== 'function' ||
+      typeof ctx.storage.setAlarm !== 'function'
+    ) {
+      return false;
+    }
+    if (!resolvePasswordState().ok) return false;
+    const cfg = resolvePlaidConfig(store.read());
+    if (!cfg.enabled) return false;
+    const existing = await ctx.storage.getAlarm();
+    if (existing == null) {
+      await ctx.storage.setAlarm(now() + AUTO_SYNC_INTERVAL_MS);
+      alarmCheckedInIsolate = true;
+      return true;
+    }
+    alarmCheckedInIsolate = true;
+    return false;
+  }
+
   async function runScheduledSync() {
     const settings = store.read();
     const cfg = resolvePlaidConfig(settings);
@@ -942,10 +974,36 @@ export function createDashboardController(
     return { ok: true, skipped: false, results };
   }
 
+  async function handleAlarm() {
+    alarmCheckedInIsolate = false;
+    if (!resolvePasswordState().ok) {
+      return { ok: true, skipped: true, reason: 'password_not_configured', results: [] };
+    }
+    const settings = store.read();
+    const cfg = resolvePlaidConfig(settings);
+    if (!cfg.enabled) {
+      return { ok: true, skipped: true, reason: 'plaid_not_configured', results: [] };
+    }
+    if (ctx?.storage && typeof ctx.storage.setAlarm === 'function') {
+      await ctx.storage.setAlarm(now() + AUTO_SYNC_INTERVAL_MS);
+      alarmCheckedInIsolate = true;
+    }
+    try {
+      const plaid = buildPlaidClient(cfg);
+      const results = await syncAll(db, plaid, { now: new Date(now()) });
+      return { ok: true, skipped: false, results };
+    } catch (err) {
+      console.error('[personal-finance-dashboard] scheduled sync alarm failed:', err?.message || err);
+      return { ok: false, error: err?.message || 'Scheduled sync failed', results: [] };
+    }
+  }
+
   return {
     db,
     store,
     fetch: handleFetch,
+    alarm: handleAlarm,
+    ensureSyncAlarm,
     runScheduledSync,
   };
 }

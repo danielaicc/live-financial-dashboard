@@ -13,7 +13,7 @@ Deploy your own private copy of Personal Finance Dashboard to Cloudflare Workers
   - Up to **5 GB** total SQLite storage (**1 GB** per Durable Object; personal finance databases are usually a few MB)
   - **5 million** row reads/day and **100,000** row writes/day
   - **100,000** HTTP requests/day
-- **Automatic background bank sync** every 6 hours via Cloudflare Cron Trigger (`0 */6 * * *`).
+- **Automatic background bank sync** every 6 hours via a built-in Durable Object Alarm (uses zero Cloudflare Cron Trigger slots, so it never collides with the Free plan's 5-cron account limit).
 - **Phone-ready Plaid Hosted Link** (works cleanly on mobile browsers without popup blockers).
 - **Optional RentCast BYOK** home valuation lookups (paste your own free RentCast API key in Settings; capped at 45–49 calls/month).
 - **Built-in AI connector (`/mcp`)** for Claude, ChatGPT, Claude Code, and Cursor with both OAuth 2.1 and named Bearer tokens.
@@ -56,10 +56,10 @@ Your session cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`, stored only as 
 2. Follow the in-app **Plaid setup wizard**:
    - Enter your Plaid `client_id` and **Sandbox** secret first to run the automatic self-test.
    - Enter your **Production** secret once Plaid approves your Trial or Paid account.
-   - Credentials are saved write-only inside your Durable Object's `_cf_settings` table and are never returned to the browser.
+   - Credentials are saved write-only inside your Durable Object's `cf_settings` table and are never returned to the browser.
 3. On Cloudflare Workers, **Hosted Link** is enabled by default so you can finish bank sign-in on your phone or in a separate tab.
    - After connecting a bank, Plaid redirects back to `https://<your-worker>.workers.dev/link-done.html`.
-   - From then on, the Cron Trigger syncs all linked accounts every 6 hours automatically.
+   - From then on, a built-in Durable Object Alarm syncs all linked accounts every 6 hours automatically.
 
 > **Prefer bank files instead of Plaid?** Skip Plaid completely and import CSV, QFX, OFX, or QBO files under **Banks & sync → Import file**.
 
@@ -82,7 +82,7 @@ If you prefer managing Plaid keys in Cloudflare instead of the in-app wizard, ad
 1. Create a free account at [app.rentcast.io/app/api](https://app.rentcast.io/app/api) (50 free calls/month).
 2. In your dashboard, open **Settings → Real estate** (or **Net Worth → Properties**).
 3. Paste your RentCast API key and keep the monthly cap at **45** (never exceeds RentCast's free tier).
-4. The key is stored write-only inside `_cf_settings` and never sent back to the browser.
+4. The key is stored write-only inside `cf_settings` and never sent back to the browser.
 
 Alternatively, set `RENTCAST_API_KEY` as a Cloudflare Worker Secret.
 
@@ -176,7 +176,7 @@ You can move your entire dashboard — including live Plaid connections, sync cu
 2. **Import into Cloudflare Workers:**
    - Open your Cloudflare Worker URL → sign in → **Banks & sync → Backups & restore**.
    - Under **Restore from a backup file**, select your `.pfdbak` file, enter the same passphrase, click **Preview backup**, verify the counts, and click **Restore this backup**.
-   - Your Cloudflare sign-in session, `_cf_settings` keys, and any bank connections already added on Cloudflare stay intact.
+   - Your Cloudflare sign-in session, `cf_settings` keys, and any bank connections already added on Cloudflare stay intact.
 3. **Enter your existing Plaid keys once on Cloudflare:**
    - Open **Banks & sync** and enter the same Plaid `client_id` and secret you used locally (or set `PLAID_CLIENT_ID` / `PLAID_SECRET` as Worker Secrets).
    - Because the existing Plaid `access_token`s and `sync_cursor`s came across in the backup, **0 new Plaid Trial slots are used** and syncing picks up right where it left off.

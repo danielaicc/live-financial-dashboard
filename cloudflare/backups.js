@@ -6,7 +6,7 @@
  * - Exports and restores `pfd-backup-json-v2` only (refuses unencrypted downloads
  *   and refuses raw/v1 SQLite file uploads with a plain-English migration hint).
  * - Preserves live `web_sessions`, `mcp_oauth_*`, `mcp_api_token_usage`,
- *   `schema_migrations`, `_cf_settings`, and any live bank connections added
+ *   `schema_migrations`, `cf_settings`, and any live bank connections added
  *   after the backup was taken.
  * - Guards download/restore with D9 step-up re-auth and checks
  *   `checkReloadAllowedForLinkSessions` before restoring.
