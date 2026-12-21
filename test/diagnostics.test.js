@@ -1200,9 +1200,10 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: {},
             failParams: { id: 999999 },
           },
-          // #20 + #73 Balance history, real estate properties & RentCast setup routes (12)
+          // #20 + #73 Balance history, real estate properties & RentCast setup routes (13)
           'GET /api/balance-history': { expectedStatus: 200 },
           'GET /api/properties': { expectedStatus: 200 },
+          'GET /api/properties/address-suggest': { expectedStatus: 200 },
           'POST /api/properties': {
             expectedStatus: 201,
             body: {
@@ -1287,7 +1288,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 83, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 84, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

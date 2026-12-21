@@ -73,6 +73,7 @@ import {
   createBackupsService,
   prepareRestoredStagingDb,
 } from './services/backups.js';
+import { createAddressSuggester } from './properties/addressSuggest.js';
 import { createRentCastClient } from './properties/rentcast.js';
 import { createRentCastService, createRentCastSetupRoutes } from './properties/setup.js';
 
@@ -315,6 +316,7 @@ export function createRuntime({
   plaidFactory = createPlaid,
   createPlaidSetup = createPlaidSetupService,
   propertyProvider = createRentCastClient(),
+  addressSuggester = createAddressSuggester(),
   createMcpApp = createMcpHttpApp,
   createRouteGroups,
   linkGuard,
@@ -1728,7 +1730,8 @@ export function createRuntime({
         clientFingerprint: fp,
         connectionLimit: config.plaid.connectionLimit,
         getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
-        refreshProperty: (id) => rentcastService.refreshProperty(db, config.plaid.env, id),
+        refreshProperty: (id, opts) => rentcastService.refreshProperty(db, config.plaid.env, id, opts),
+        addressSuggest: addressSuggester ? (q, opts) => addressSuggester.suggest(q, opts) : undefined,
         allowedHosts: config.allowedHosts,
         preAuthRoutes,
         routes: [...builtInRoutes, ...(extra.routes || [])],

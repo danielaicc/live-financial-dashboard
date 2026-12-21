@@ -506,9 +506,10 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             body: { localFilename: seededBackupFilename, confirm: true },
             failBody: { localFilename: seededBackupFilename, confirm: false },
           },
-          // #20 + #73 Balance history, real estate properties & RentCast setup routes (12)
+          // #20 + #73 Balance history, real estate properties & RentCast setup routes (13)
           'GET /api/balance-history': { expectedStatus: 200 },
           'GET /api/properties': { expectedStatus: 200 },
+          'GET /api/properties/address-suggest': { expectedStatus: 200 },
           'POST /api/properties': {
             expectedStatus: 201,
             body: {
@@ -632,7 +633,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 83, `expected all 83 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 84, `expected all 84 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

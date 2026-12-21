@@ -32,13 +32,36 @@ const demoLinkRoutes = (app) => {
   app.get('/api/link/sessions', (req, res) => res.json({ recent: [] }));
 };
 
+const DEMO_ADDRESSES = [
+  { label: '742 Maple Ridge Dr, Austin, TX 78704', address_line1: '742 Maple Ridge Dr', city: 'Austin', state: 'TX', postal_code: '78704', country: 'US', source: 'demo' },
+  { label: '1600 Pennsylvania Ave NW, Washington, DC 20500', address_line1: '1600 Pennsylvania Ave NW', city: 'Washington', state: 'DC', postal_code: '20500', country: 'US', source: 'demo' },
+  { label: '2100 Congress Ave, Austin, TX 78701', address_line1: '2100 Congress Ave', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US', source: 'demo' },
+  { label: '1250 Ocean Pkwy, Brooklyn, NY 11230', address_line1: '1250 Ocean Pkwy', city: 'Brooklyn', state: 'NY', postal_code: '11230', country: 'US', source: 'demo' },
+];
+
+const demoAddressSuggest = async (q) => {
+  const needle = String(q || '').trim().toLowerCase();
+  if (needle.length < 3) return { suggestions: [], degraded: false };
+  const tokens = needle.split(/\s+/).filter(Boolean);
+  const suggestions = DEMO_ADDRESSES.filter((a) =>
+    tokens.every((t) => a.label.toLowerCase().includes(t))
+  );
+  return { suggestions, degraded: false };
+};
+
 const ready = (async () => {
   const SQL = await window.initSqlJs({ locateFile: (file) => new URL(file, base).href });
   const raw = new SQL.Database();
   for (const sql of migrations) raw.exec(sql);
   const db = adaptDatabase(raw);
   seedDemo(db, { environment: demoPlaid.env });
-  return createApp({ db, plaid: demoPlaid, routes: [demoLinkRoutes], capabilities: { linkSessions: true } });
+  return createApp({
+    db,
+    plaid: demoPlaid,
+    addressSuggest: demoAddressSuggest,
+    routes: [demoLinkRoutes],
+    capabilities: { linkSessions: true },
+  });
 })();
 
 const isApi = (url) => url.origin === location.origin && (url.pathname.startsWith('/api/') || url.pathname === '/logout');

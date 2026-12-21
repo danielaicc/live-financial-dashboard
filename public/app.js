@@ -6345,6 +6345,10 @@ async function renderNetWorthChart() {
 // Assets & Real Estate (#73)
 
 let assetsBound = false;
+let assetsPropertyTypeTouched = false;
+let assetsRentCastStatus = null;
+const DEFAULT_ADDR_STATUS = 'Pick a suggestion to fill the address fields below, or type them manually.';
+
 function invalidateMoneyCaches() {
   for (const key of [...cache.keys()]) {
     if (
@@ -6359,6 +6363,35 @@ function invalidateMoneyCaches() {
   }
 }
 
+function syncAddHomeRentCastUi(rcStatus) {
+  assetsRentCastStatus = rcStatus;
+  const wrap = $('as-rentcast-auto-wrap');
+  const cb = $('as-auto-rentcast');
+  const lbl = $('as-auto-rentcast-label');
+  const more = $('as-details-more');
+  if (!wrap || !cb || !lbl) return;
+
+  if (rcStatus?.configured) {
+    wrap.hidden = false;
+    const rem = Number(rcStatus.callsRemaining ?? 0);
+    if (rem > 0) {
+      cb.disabled = false;
+      cb.checked = true;
+      lbl.textContent = `Fetch valuation & home details from RentCast when saved (uses 1 of ${rem} remaining calls this month)`;
+      if (more) more.open = false;
+    } else {
+      cb.checked = false;
+      cb.disabled = true;
+      lbl.textContent = `RentCast monthly call cap reached (${rcStatus.callsUsed}/${rcStatus.monthlyCap}) — enter an estimate manually below`;
+      if (more) more.open = true;
+    }
+  } else {
+    wrap.hidden = true;
+    cb.checked = false;
+    if (more) more.open = true;
+  }
+}
+
 function bindAssetsControls() {
   if (assetsBound) return;
   assetsBound = true;
@@ -6366,16 +6399,205 @@ function bindAssetsControls() {
   const panel = $('as-add-panel');
   const cancel = $('as-add-cancel');
   const form = $('as-add-form');
+  const submitBtn = $('as-add-submit');
+  const propTypeSel = $('as-property-type');
+  const searchInput = $('as-address-search');
+  const listbox = $('as-address-listbox');
+  const statusEl = $('as-address-status');
+
+  let suggestions = [];
+  let activeIndex = -1;
+  let debounceTimer = null;
+  let inflight = null;
+
+  function setStatus(text, selected = false) {
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    statusEl.classList.toggle('is-selected', selected);
+  }
+
+  function closeListbox() {
+    suggestions = [];
+    activeIndex = -1;
+    if (listbox) {
+      listbox.hidden = true;
+      listbox.replaceChildren();
+    }
+    if (searchInput) {
+      searchInput.setAttribute('aria-expanded', 'false');
+      searchInput.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  function resetAddressSearch() {
+    clearTimeout(debounceTimer);
+    inflight?.abort();
+    inflight = null;
+    if (searchInput) searchInput.value = '';
+    closeListbox();
+    setStatus(DEFAULT_ADDR_STATUS, false);
+    assetsPropertyTypeTouched = false;
+  }
+
+  function updateActiveOption(nextIndex) {
+    if (!listbox || !searchInput || !suggestions.length) return;
+    const len = suggestions.length;
+    activeIndex = ((nextIndex % len) + len) % len;
+    const opts = listbox.querySelectorAll('[role="option"]');
+    opts.forEach((el, idx) => {
+      const selected = idx === activeIndex;
+      el.setAttribute('aria-selected', selected ? 'true' : 'false');
+      if (selected) {
+        searchInput.setAttribute('aria-activedescendant', el.id);
+        el.scrollIntoView?.({ block: 'nearest' });
+      }
+    });
+  }
+
+  function applySuggestion(item) {
+    if (!form || !item) return;
+    const setField = (name, value) => {
+      const el = form.elements.namedItem(name);
+      if (el && 'value' in el) el.value = value || '';
+    };
+    setField('address_line1', item.address_line1);
+    setField('city', item.city);
+    setField('state', item.state);
+    setField('postal_code', item.postal_code);
+    if (searchInput) searchInput.value = item.label || item.address_line1 || '';
+    closeListbox();
+    setStatus('Address filled in below — add unit/apt if needed, then save.', true);
+  }
+
+  function renderSuggestions(items, degraded) {
+    if (!listbox || !searchInput) return;
+    suggestions = items;
+    activeIndex = -1;
+    if (!items.length) {
+      closeListbox();
+      setStatus(
+        degraded
+          ? 'Address search is temporarily unavailable — enter the address manually below.'
+          : 'No matching addresses found — enter the address manually below.',
+        false
+      );
+      return;
+    }
+    listbox.replaceChildren(
+      ...items.map((item, idx) => {
+        const secondary = [
+          item.city,
+          [item.state, item.postal_code].filter(Boolean).join(' '),
+          item.country && item.country !== 'US' ? item.country : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+        const li = h(
+          'li',
+          {
+            id: `as-addr-opt-${idx}`,
+            class: 'address-option',
+            role: 'option',
+            'aria-selected': 'false',
+          },
+          h('span', { class: 'address-option-main', text: item.address_line1 || item.label }),
+          secondary ? h('span', { class: 'address-option-sub', text: secondary }) : null
+        );
+        // Handle selection on mousedown so input blur does not dismiss the listbox before click fires.
+        li.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          applySuggestion(item);
+        });
+        return li;
+      })
+    );
+    listbox.hidden = false;
+    searchInput.setAttribute('aria-expanded', 'true');
+    searchInput.removeAttribute('aria-activedescendant');
+    setStatus(`${items.length} ${items.length === 1 ? 'match' : 'matches'} — use arrow keys or click to fill.`, false);
+  }
+
+  async function fetchAddressSuggestions(q) {
+    inflight?.abort();
+    const ctrl = new AbortController();
+    inflight = ctrl;
+    setStatus('Searching addresses…', false);
+    try {
+      const res = await fetch(`/api/properties/address-suggest?q=${encodeURIComponent(q)}&limit=6`, {
+        signal: ctrl.signal,
+      });
+      if (res.status === 401) {
+        location.replace('/login.html');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (ctrl.signal.aborted || !searchInput || searchInput.value.trim() !== q) return;
+      renderSuggestions(Array.isArray(data.suggestions) ? data.suggestions : [], Boolean(data.degraded));
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      renderSuggestions([], true);
+    }
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener('input', () => {
+      clearTimeout(debounceTimer);
+      const q = searchInput.value.trim();
+      if (q.length < 3) {
+        inflight?.abort();
+        inflight = null;
+        closeListbox();
+        setStatus(DEFAULT_ADDR_STATUS, false);
+        return;
+      }
+      debounceTimer = setTimeout(() => fetchAddressSuggestions(q), 240);
+    });
+
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        if (!suggestions.length) return;
+        e.preventDefault();
+        updateActiveOption(activeIndex < 0 ? 0 : activeIndex + 1);
+      } else if (e.key === 'ArrowUp') {
+        if (!suggestions.length) return;
+        e.preventDefault();
+        updateActiveOption(activeIndex <= 0 ? suggestions.length - 1 : activeIndex - 1);
+      } else if (e.key === 'Enter' && !listbox?.hidden && suggestions.length) {
+        e.preventDefault();
+        applySuggestion(suggestions[activeIndex >= 0 ? activeIndex : 0]);
+      } else if (e.key === 'Escape' && !listbox?.hidden) {
+        e.preventDefault();
+        closeListbox();
+      }
+    });
+
+    searchInput.addEventListener('blur', () => {
+      setTimeout(() => closeListbox(), 120);
+    });
+  }
+
+  if (propTypeSel) {
+    propTypeSel.addEventListener('change', () => {
+      assetsPropertyTypeTouched = true;
+    });
+  }
+
   if (toggle && panel) {
     toggle.addEventListener('click', () => {
       panel.hidden = !panel.hidden;
-      if (!panel.hidden) form?.querySelector('input[name="address_line1"]')?.focus();
+      if (!panel.hidden) {
+        syncAddHomeRentCastUi(assetsRentCastStatus);
+        (searchInput || form?.querySelector('input[name="address_line1"]'))?.focus();
+      } else {
+        resetAddressSearch();
+      }
     });
   }
   if (cancel && panel) {
     cancel.addEventListener('click', () => {
       panel.hidden = true;
       form?.reset();
+      resetAddressSearch();
     });
   }
   if (form) {
@@ -6387,15 +6609,42 @@ function bindAssetsControls() {
       if (!body.initial_value) delete body.initial_value;
       if (!body.purchase_price) delete body.purchase_price;
       if (!body.purchase_date) delete body.purchase_date;
+
+      const autoCb = $('as-auto-rentcast');
+      const autoWrap = $('as-rentcast-auto-wrap');
+      const shouldAutoFetch = Boolean(autoCb && !autoWrap?.hidden && !autoCb.disabled && autoCb.checked);
+      const syncType = !assetsPropertyTypeTouched;
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = shouldAutoFetch ? 'Saving & fetching valuation…' : 'Saving…';
+      }
       try {
-        await api('/api/properties', body);
+        const created = await api('/api/properties', body);
+        let msg = 'Property added.';
+        let isWarn = false;
+        if (shouldAutoFetch && created?.property?.id) {
+          try {
+            await api(`/api/properties/${created.property.id}/refresh`, { sync_property_type: syncType });
+            msg = 'Property added and valuation fetched from RentCast.';
+          } catch (rcErr) {
+            msg = `Property added, but RentCast could not fetch a valuation: ${rcErr.message}`;
+            isWarn = true;
+          }
+        }
         form.reset();
+        resetAddressSearch();
         panel.hidden = true;
         invalidateMoneyCaches();
-        showMessage('Property added.');
+        showMessage(msg, isWarn);
         await renderAssets();
       } catch (err) {
         showMessage(err.message, true);
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Save property';
+        }
       }
     });
   }
@@ -6431,6 +6680,7 @@ async function renderAssets() {
       rcStatus = null;
     }
   }
+  syncAddHomeRentCastUi(rcStatus);
 
   // Populate mortgage dropdown in add form
   const mortSel = $('as-mortgage-select');

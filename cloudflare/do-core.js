@@ -8,6 +8,7 @@ import { createPlaidSetupRoutes, createPlaidSetupService } from '../src/plaid/se
 import { createLinkSessionRoutes, createLinkSessionsService } from '../src/services/linkSessions.js';
 import { productionConnectionsUsed, otherAccountProductionConnections, backfillConnectionPlaidClient } from '../src/services/connections.js';
 import { syncAll } from '../src/services/sync.js';
+import { createAddressSuggester } from '../src/properties/addressSuggest.js';
 import { createRentCastClient } from '../src/properties/rentcast.js';
 import { createRentCastSetupRoutes, createRentCastService } from '../src/properties/setup.js';
 import { createMcpSetupRoutes, createMcpSetupService } from '../src/services/mcpSetup.js';
@@ -263,6 +264,7 @@ export function createDashboardController(
   ensureMcpAuthTables(db);
   const store = createDoSettingsStore(db);
   const rateLimiter = createLoginRateLimiter({ now });
+  const addressSuggester = createAddressSuggester({ fetchImpl, now });
 
   let knownPublicUrl = null;
   let activeState = null;
@@ -800,7 +802,8 @@ export function createDashboardController(
       linkMode: cfg.linkMode,
       clientFingerprint: cfg.fingerprint,
       getProductionConnectionsUsed: () => getProductionUsed(cfg),
-      refreshProperty: (id) => rentcastService.refreshProperty(db, cfg.plaidEnv, id),
+      refreshProperty: (id, opts) => rentcastService.refreshProperty(db, cfg.plaidEnv, id, opts),
+      addressSuggest: (q, opts) => addressSuggester.suggest(q, opts),
       version: APP_VERSION,
       preAuthRoutes: [(targetApp) => targetApp.use(mcpMiddleware)],
       routes: [

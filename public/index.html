@@ -368,49 +368,82 @@
         <div id="as-summary" class="stats panel"></div>
         <section class="panel" id="as-add-panel" hidden>
           <h2>Add a home or property</h2>
-          <p class="muted lead">Enter an address to track its value and home equity. Works with or without a RentCast API key — add Zillow, Redfin, appraisal, or manual estimates anytime.</p>
+          <p class="muted lead">Search an address to auto-fill street, city, state, and ZIP — or type it manually. Works with or without a RentCast API key.</p>
           <form id="as-add-form" class="entry-form">
+            <div class="field wide address-search-wrap">
+              <label for="as-address-search">Search address</label>
+              <div class="address-combo">
+                <input
+                  id="as-address-search"
+                  type="search"
+                  role="combobox"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-autocomplete="list"
+                  aria-expanded="false"
+                  aria-controls="as-address-listbox"
+                  aria-describedby="as-address-status"
+                  placeholder="Start typing a street address (e.g. 742 Maple Ridge Dr, Austin, TX)"
+                  maxlength="160"
+                >
+                <ul id="as-address-listbox" class="address-listbox" role="listbox" aria-label="Address suggestions" hidden></ul>
+              </div>
+              <div id="as-address-status" class="address-status muted" role="status" aria-live="polite">
+                Pick a suggestion to fill the address fields below, or type them manually.
+              </div>
+            </div>
             <label class="field wide">Street address <input name="address_line1" required placeholder="742 Maple Ridge Dr" maxlength="160"></label>
             <label class="field">Unit / Apt (optional) <input name="address_line2" placeholder="Unit 2B" maxlength="80"></label>
             <label class="field">City <input name="city" required placeholder="Austin" maxlength="80"></label>
             <label class="field">State <input name="state" required placeholder="TX" maxlength="40"></label>
             <label class="field">ZIP / Postal code <input name="postal_code" required placeholder="78704" maxlength="20"></label>
             <label class="field">Display name (optional) <input name="name" placeholder="Primary home" maxlength="60"></label>
-            <label class="field">Property type
-              <select name="property_type" id="as-property-type">
-                <option value="single_family">Single-family home</option>
-                <option value="condo">Condo</option>
-                <option value="townhouse">Townhouse</option>
-                <option value="multi_family">Multi-family</option>
-                <option value="land">Land</option>
-                <option value="other">Other</option>
-              </select>
-            </label>
-            <label class="field">Beds <input name="beds" type="number" step="0.5" min="0" placeholder="3"></label>
-            <label class="field">Baths <input name="baths" type="number" step="0.5" min="0" placeholder="2.5"></label>
-            <label class="field">Sq ft <input name="sqft" type="number" step="1" min="0" placeholder="2100"></label>
-            <label class="field">Year built <input name="year_built" type="number" step="1" min="1600" max="2100" placeholder="2015"></label>
-            <label class="field">Estimated value ($) <input name="initial_value" inputmode="decimal" placeholder="450000"></label>
-            <label class="field">Estimate source
-              <select name="initial_source">
-                <option value="manual">Manual estimate</option>
-                <option value="zillow">Zillow Zestimate</option>
-                <option value="redfin">Redfin Estimate</option>
-                <option value="realtor">Realtor.com</option>
-                <option value="appraisal">Appraisal</option>
-                <option value="tax_assessment">Tax assessment</option>
-                <option value="other">Other</option>
-              </select>
-            </label>
             <label class="field">Linked mortgage (optional)
               <select name="linked_mortgage_account_id" id="as-mortgage-select">
                 <option value="">None</option>
               </select>
             </label>
-            <label class="field">Purchase price ($) <input name="purchase_price" inputmode="decimal" placeholder="395000"></label>
-            <label class="field">Purchase date <input name="purchase_date" type="date"></label>
+            <div class="wide as-rentcast-opt" id="as-rentcast-auto-wrap" hidden>
+              <label class="wizard-checkbox">
+                <input type="checkbox" id="as-auto-rentcast" checked>
+                <span id="as-auto-rentcast-label">Fetch valuation &amp; home details (beds, baths, sq ft, year built) from RentCast when saved</span>
+              </label>
+            </div>
+            <details class="disclosure wide as-details-more" id="as-details-more" open>
+              <summary><svg class="icon"><use href="#i-plus"/></svg>Home details, manual estimate &amp; purchase info (optional)</summary>
+              <div class="entry-form as-more-grid">
+                <label class="field">Property type
+                  <select name="property_type" id="as-property-type">
+                    <option value="single_family">Single-family home</option>
+                    <option value="condo">Condo</option>
+                    <option value="townhouse">Townhouse</option>
+                    <option value="multi_family">Multi-family</option>
+                    <option value="land">Land</option>
+                    <option value="other">Other</option>
+                  </select>
+                </label>
+                <label class="field">Beds <input name="beds" type="number" step="0.5" min="0" placeholder="3"></label>
+                <label class="field">Baths <input name="baths" type="number" step="0.5" min="0" placeholder="2.5"></label>
+                <label class="field">Sq ft <input name="sqft" type="number" step="1" min="0" placeholder="2100"></label>
+                <label class="field">Year built <input name="year_built" type="number" step="1" min="1600" max="2100" placeholder="2015"></label>
+                <label class="field">Estimated value ($) <input name="initial_value" inputmode="decimal" placeholder="450000"></label>
+                <label class="field">Estimate source
+                  <select name="initial_source">
+                    <option value="manual">Manual estimate</option>
+                    <option value="zillow">Zillow Zestimate</option>
+                    <option value="redfin">Redfin Estimate</option>
+                    <option value="realtor">Realtor.com</option>
+                    <option value="appraisal">Appraisal</option>
+                    <option value="tax_assessment">Tax assessment</option>
+                    <option value="other">Other</option>
+                  </select>
+                </label>
+                <label class="field">Purchase price ($) <input name="purchase_price" inputmode="decimal" placeholder="395000"></label>
+                <label class="field">Purchase date <input name="purchase_date" type="date"></label>
+              </div>
+            </details>
             <div class="wide actions">
-              <button type="submit" class="primary">Save property</button>
+              <button type="submit" id="as-add-submit" class="primary">Save property</button>
               <button type="button" id="as-add-cancel" class="ghost">Cancel</button>
             </div>
           </form>
