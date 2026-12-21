@@ -1830,3 +1830,83 @@ test('Durable Object Alarm arms on configured Plaid traffic, reschedules every 6
   assert.equal(run2.skipped, false);
   assert.equal(await storage.getAlarm(), nowMs + SIX_HOURS_MS);
 });
+
+test('Cloudflare Worker /api/properties/address-suggest enforces auth and proxies Photon + US Census cleanly', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const storage = createFakeDoStorage();
+  t.after(() => {
+    try {
+      storage.raw.close();
+    } catch {
+      // Ignore close errors.
+    }
+    cleanup();
+  });
+
+  const requestedUrls = [];
+  const fakeFetch = async (url) => {
+    const u = String(url);
+    requestedUrls.push(u);
+    if (u.includes('photon.komoot.io')) {
+      return Response.json({
+        type: 'FeatureCollection',
+        features: [
+          {
+            properties: {
+              type: 'house',
+              housenumber: '100',
+              street: 'Clifton Avenue',
+              city: 'Lakewood',
+              state: 'New Jersey',
+              postcode: '08701',
+              countrycode: 'US',
+            },
+          },
+        ],
+      });
+    }
+    if (u.includes('geocoding.geo.census.gov')) {
+      return Response.json({
+        result: {
+          addressMatches: [
+            {
+              matchedAddress: '100 CLIFTON AVE, LAKEWOOD, NJ, 08701',
+              addressComponents: { city: 'LAKEWOOD', state: 'NJ', zip: '08701' },
+            },
+          ],
+        },
+      });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const ctrl = createDashboardController(
+    { storage },
+    { APP_PASSWORD: PASSWORD, ASSETS: createFakeAssets() },
+    { fetchImpl: fakeFetch }
+  );
+
+  // Unauthenticated request is refused before touching upstream APIs.
+  const unauth = await ctrl.fetch(makeReq('/api/properties/address-suggest?q=100+Clifton+Ave+Lakewood'));
+  assert.equal(unauth.status, 401);
+  assert.equal(requestedUrls.length, 0);
+
+  const loginRes = await ctrl.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie = extractCookie(loginRes);
+
+  const res = await ctrl.fetch(
+    makeReq('/api/properties/address-suggest?q=100+Clifton+Ave+Lakewood', { cookie })
+  );
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.degraded, false);
+  assert.ok(data.suggestions.length >= 1);
+  assert.equal(data.suggestions[0].address_line1, '100 Clifton Ave');
+  assert.equal(data.suggestions[0].city, 'Lakewood');
+  assert.equal(data.suggestions[0].state, 'NJ');
+  assert.equal(data.suggestions[0].postal_code, '08701');
+  assert.equal(data.suggestions[0].source, 'census');
+});
+

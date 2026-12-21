@@ -143,6 +143,7 @@ export function createApp({
   clientFingerprint = null,
   getProductionConnectionsUsed,
   refreshProperty,
+  addressSuggest,
   updates,
   version,
   instanceId,
@@ -576,6 +577,24 @@ export function createApp({
     });
   });
 
+  app.get('/api/properties/address-suggest', async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const rawLimit = req.query.limit != null && req.query.limit !== '' ? Number(req.query.limit) : 6;
+      const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(8, rawLimit) : 6;
+      if (typeof addressSuggest !== 'function') {
+        return res.json({ suggestions: [], degraded: false });
+      }
+      const result = await addressSuggest(q, { limit });
+      res.json({
+        suggestions: Array.isArray(result?.suggestions) ? result.suggestions : [],
+        degraded: Boolean(result?.degraded),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.post('/api/properties', (req, res) => {
     const property = createProperty(db, req.body ?? {}, { environment: env });
     res.status(201).json({ property });
@@ -607,7 +626,8 @@ export function createApp({
           error: 'Add your free RentCast API key in Settings (or enter estimates manually).',
         });
       }
-      const r = await refreshProperty(req.params.id);
+      const syncPropertyType = Boolean(req.body?.sync_property_type);
+      const r = await refreshProperty(req.params.id, { syncPropertyType });
       res.status(r.status).json(r.body);
     } catch (err) {
       next(err);

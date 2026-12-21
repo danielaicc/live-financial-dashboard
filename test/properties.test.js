@@ -27,6 +27,13 @@ import {
   updateProperty,
 } from '../src/services/properties.js';
 import { createRentCastClient } from '../src/properties/rentcast.js';
+import {
+  createAddressSuggester,
+  normalizeCensusMatches,
+  normalizePhotonFeatures,
+  normalizeUsState,
+  titleCaseAddressPart,
+} from '../src/properties/addressSuggest.js';
 import { createFakePropertyProvider } from '../src/properties/fake.js';
 import { seedDemo } from '../demo/seed.js';
 import { createFakePlaid } from './fake-plaid.js';
@@ -371,3 +378,281 @@ test('Browser UI: balance labels, Net Worth chart ranges & drill-down, Loans lab
   const overflow = await cdp.evalJs('document.documentElement.scrollWidth > window.innerWidth + 1');
   assert.equal(overflow, false, 'overview should not overflow horizontally on 390px phone');
 });
+
+test('addressSuggest normalizes Photon + US Census matches, deduplicates, caches, and degrades gracefully', async () => {
+  assert.equal(normalizeUsState('New Jersey', 'US'), 'NJ');
+  assert.equal(normalizeUsState('District of Columbia', 'US'), 'DC');
+  assert.equal(normalizeUsState('tx', 'US'), 'TX');
+  assert.equal(titleCaseAddressPart('1600 PENNSYLVANIA AVE NW'), '1600 Pennsylvania Ave NW');
+  assert.equal(titleCaseAddressPart('500 E 4TH ST'), '500 E 4th St');
+
+  const photonNorm = normalizePhotonFeatures(
+    [
+      {
+        properties: {
+          type: 'house',
+          housenumber: '500',
+          street: 'E 4th St, Austin, TX 78701',
+          city: 'Austin',
+          state: 'Texas',
+          postcode: '78701',
+          countrycode: 'US',
+        },
+      },
+      {
+        properties: {
+          type: 'street',
+          name: 'Clifton Avenue',
+          city: 'Lakewood',
+          state: 'New Jersey',
+          postcode: '08701',
+          countrycode: 'US',
+        },
+      },
+      {
+        properties: {
+          type: 'street',
+          name: '100 Acre Wood Road',
+          city: 'Clifton Park',
+          state: 'New York',
+          postcode: '12148',
+          countrycode: 'US',
+        },
+      },
+    ],
+    '100 Clifton Ave'
+  );
+  assert.equal(photonNorm[0].address_line1, '500 E 4th St');
+  assert.equal(photonNorm[0].state, 'TX');
+  assert.equal(photonNorm[1].address_line1, '100 Clifton Avenue');
+  assert.equal(photonNorm[1].state, 'NJ');
+  assert.equal(photonNorm[2].address_line1, '100 Acre Wood Road');
+
+  const censusNorm = normalizeCensusMatches([
+    {
+      matchedAddress: '100 CLIFTON AVE, LAKEWOOD, NJ, 08701',
+      addressComponents: { city: 'LAKEWOOD', state: 'NJ', zip: '08701' },
+    },
+  ]);
+  assert.equal(censusNorm.length, 1);
+  assert.equal(censusNorm[0].address_line1, '100 Clifton Ave');
+  assert.equal(censusNorm[0].city, 'Lakewood');
+  assert.equal(censusNorm[0].state, 'NJ');
+  assert.equal(censusNorm[0].postal_code, '08701');
+  assert.equal(censusNorm[0].label, '100 Clifton Ave, Lakewood, NJ 08701');
+
+  let fetchCalls = 0;
+  let nowMs = 1_700_000_000_000;
+  const suggester = createAddressSuggester({
+    now: () => nowMs,
+    fetchImpl: async (url) => {
+      fetchCalls += 1;
+      const u = String(url);
+      if (u.includes('photon.komoot.io')) {
+        return Response.json({
+          type: 'FeatureCollection',
+          features: [
+            {
+              properties: {
+                type: 'house',
+                housenumber: '100',
+                street: 'Clifton Ave',
+                city: 'Lakewood',
+                state: 'New Jersey',
+                postcode: '08701',
+                countrycode: 'US',
+              },
+            },
+            {
+              properties: {
+                type: 'house',
+                housenumber: '100',
+                street: 'Clifton St',
+                city: 'Cambridge',
+                state: 'Massachusetts',
+                postcode: '02140',
+                countrycode: 'US',
+              },
+            },
+          ],
+        });
+      }
+      return Response.json({
+        result: {
+          addressMatches: [
+            {
+              matchedAddress: '100 CLIFTON AVE, LAKEWOOD, NJ, 08701',
+              addressComponents: { city: 'LAKEWOOD', state: 'NJ', zip: '08701' },
+            },
+          ],
+        },
+      });
+    },
+  });
+
+  // Short queries never hit upstream.
+  assert.deepEqual(await suggester.suggest('10'), { suggestions: [], degraded: false });
+  assert.equal(fetchCalls, 0);
+
+  // Deduplicates Census + Photon match and puts Census match first.
+  const r1 = await suggester.suggest('100 Clifton Ave Lakewood');
+  assert.equal(r1.degraded, false);
+  assert.equal(r1.suggestions.length, 2);
+  assert.equal(r1.suggestions[0].label, '100 Clifton Ave, Lakewood, NJ 08701');
+  assert.equal(r1.suggestions[0].source, 'census');
+  assert.equal(r1.suggestions[1].label, '100 Clifton St, Cambridge, MA 02140');
+  const callsAfterFirst = fetchCalls;
+
+  // Cache hit avoids redundant upstream requests.
+  const r2 = await suggester.suggest('  100 clifton ave lakewood ');
+  assert.deepEqual(r2, r1);
+  assert.equal(fetchCalls, callsAfterFirst);
+
+  // Degrades cleanly on network failure without throwing.
+  const failing = createAddressSuggester({
+    fetchImpl: async () => {
+      throw new Error('network down');
+    },
+  });
+  const r3 = await failing.suggest('100 Clifton Ave Lakewood');
+  assert.deepEqual(r3, { suggestions: [], degraded: true });
+});
+
+test('Browser UI: address autocomplete fills form via keyboard and auto-fetches RentCast valuation & specs on save', async (t) => {
+  const chromePath = requireChrome(t);
+  if (!chromePath) return;
+
+  const dir = mkTmpDir();
+  const fakeProvider = createFakePropertyProvider({ baseValueCents: 61500000 });
+  const origLookup = fakeProvider.lookupValuation;
+  fakeProvider.lookupValuation = async (args) => {
+    const res = await origLookup(args);
+    return {
+      ...res,
+      attributes: { ...res.attributes, property_type: 'townhouse', beds: 4, baths: 2.5, sqft: 2340, year_built: 2019 },
+    };
+  };
+  const fakeSuggester = {
+    async suggest(q) {
+      if (!String(q || '').toLowerCase().includes('clift')) return { suggestions: [], degraded: false };
+      return {
+        suggestions: [
+          {
+            label: '100 Clifton Ave, Lakewood, NJ 08701',
+            address_line1: '100 Clifton Ave',
+            city: 'Lakewood',
+            state: 'NJ',
+            postal_code: '08701',
+            country: 'US',
+            source: 'census',
+          },
+          {
+            label: '100 Clifton St, Cambridge, MA 02140',
+            address_line1: '100 Clifton St',
+            city: 'Cambridge',
+            state: 'MA',
+            postal_code: '02140',
+            country: 'US',
+            source: 'photon',
+          },
+        ],
+        degraded: false,
+      };
+    },
+  };
+
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    propertyProvider: fakeProvider,
+    addressSuggester: fakeSuggester,
+    plaidFactory: () => createFakePlaid({ env: 'sandbox' }),
+    log: () => {},
+  });
+  t.after(async () => {
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const addrs = await runtime.start();
+  const base = `http://127.0.0.1:${addrs.main.port}`;
+
+  // Save a RentCast key first so the auto-fetch checkbox appears in the Add Home form.
+  const keyRes = await fetch(`${base}/api/setup/rentcast/key`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ apiKey: 'test-rentcast-key-autocomplete' }),
+  });
+  assert.equal(keyRes.status, 200);
+
+  const cdp = await createCdpClient(chromePath, { signal: t.signal });
+  t.after(() => cdp.close());
+
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
+  await cdp.send('Page.navigate', { url: `${base}/#/assets` });
+  await cdp.waitFor('document.readyState === "complete"');
+  await cdp.waitFor('document.querySelector("#as-add-toggle") !== null');
+
+  // Open Add Home panel: RentCast checkbox should be visible & checked, manual details collapsed, search focused.
+  await cdp.evalJs('document.querySelector("#as-add-toggle").click()');
+  await cdp.waitFor('!document.querySelector("#as-add-panel").hidden');
+  const initState = await cdp.evalJs(`({
+    focusedId: document.activeElement?.id,
+    autoHidden: document.querySelector("#as-rentcast-auto-wrap").hidden,
+    autoChecked: document.querySelector("#as-auto-rentcast").checked,
+    moreOpen: document.querySelector("#as-details-more").open,
+  })`);
+  assert.equal(initState.focusedId, 'as-address-search');
+  assert.equal(initState.autoHidden, false);
+  assert.equal(initState.autoChecked, true);
+  assert.equal(initState.moreOpen, false);
+
+  // Type into Search address and wait for debounced autocomplete listbox.
+  await cdp.send('Input.insertText', { text: '100 Clift' });
+  await cdp.waitFor(
+    '!document.querySelector("#as-address-listbox").hidden && document.querySelectorAll("#as-address-listbox [role=option]").length === 2'
+  );
+
+  // Use ArrowDown + Enter to select the first suggestion without submitting the form.
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+  await cdp.waitFor('document.querySelector("#as-addr-opt-0")?.getAttribute("aria-selected") === "true"');
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+
+  const filled = await cdp.evalJs(`({
+    panelHidden: document.querySelector("#as-add-panel").hidden,
+    listboxHidden: document.querySelector("#as-address-listbox").hidden,
+    line1: document.querySelector('#as-add-form [name="address_line1"]').value,
+    city: document.querySelector('#as-add-form [name="city"]').value,
+    state: document.querySelector('#as-add-form [name="state"]').value,
+    zip: document.querySelector('#as-add-form [name="postal_code"]').value,
+  })`);
+  assert.equal(filled.panelHidden, false, 'selecting a suggestion must not submit/close the form');
+  assert.equal(filled.listboxHidden, true);
+  assert.equal(filled.line1, '100 Clifton Ave');
+  assert.equal(filled.city, 'Lakewood');
+  assert.equal(filled.state, 'NJ');
+  assert.equal(filled.zip, '08701');
+
+  // Verify zero horizontal overflow on 390px mobile viewport while panel is open.
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  const mobileOverflow = await cdp.evalJs('document.documentElement.scrollWidth > window.innerWidth + 1');
+  assert.equal(mobileOverflow, false, 'Add Home form with address autocomplete must not overflow on 390px phone');
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
+
+  // Submit the form: property is created AND RentCast automatically fetches valuation + specs + property type.
+  await cdp.evalJs('document.querySelector("#as-add-submit").click()');
+  await cdp.waitFor('document.querySelector("#as-add-panel").hidden && document.querySelector("#as-list").textContent.includes("100 Clifton Ave")');
+  const cardText = await cdp.evalJs('document.querySelector("#as-list").textContent');
+  assert.ok(cardText.includes('4 bd'), `expected auto-fetched beds in card: ${cardText}`);
+  assert.ok(cardText.includes('2.5 ba'), `expected auto-fetched baths in card: ${cardText}`);
+  assert.ok(cardText.includes('2,340 sq ft'), `expected auto-fetched sqft in card: ${cardText}`);
+  assert.ok(cardText.includes('Built 2019'), `expected auto-fetched year_built in card: ${cardText}`);
+  assert.equal(fakeProvider.calls.length, 1, 'RentCast should be called once on save (never during autocomplete typing)');
+
+  const propsData = await (await fetch(`${base}/api/properties`)).json();
+  assert.equal(propsData.properties[0].property_type, 'townhouse');
+});
+

@@ -105,7 +105,7 @@ export function createRentCastService({
     return { ok: true, status: 200, body: { ok: true, rentcast: statusView() } };
   }
 
-  async function refreshProperty(db, environment, accountId, { today } = {}) {
+  async function refreshProperty(db, environment, accountId, { today, syncPropertyType = false } = {}) {
     const prop = getProperty(db, environment, accountId, { today });
     if (!prop) {
       return { ok: false, status: 404, body: { error: 'Property not found.' } };
@@ -140,13 +140,16 @@ export function createRentCastService({
       const avm = await provider.lookupValuation({
         apiKey,
         address: prop.formatted_address,
-        propertyType: prop.property_type,
+        propertyType: syncPropertyType ? undefined : prop.property_type,
         bedrooms: prop.beds ?? undefined,
         bathrooms: prop.baths ?? undefined,
         squareFootage: prop.sqft ?? undefined,
       });
 
       const attrPatch = {};
+      if (syncPropertyType && avm.attributes?.property_type) {
+        attrPatch.property_type = avm.attributes.property_type;
+      }
       if (prop.beds == null && avm.attributes?.beds != null) attrPatch.beds = avm.attributes.beds;
       if (prop.baths == null && avm.attributes?.baths != null) attrPatch.baths = avm.attributes.baths;
       if (prop.sqft == null && avm.attributes?.sqft != null) attrPatch.sqft = avm.attributes.sqft;
