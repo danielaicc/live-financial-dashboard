@@ -6517,6 +6517,141 @@ function bindAssetsControls() {
     setStatus(`${items.length} ${items.length === 1 ? 'match' : 'matches'} — use arrow keys or click to fill.`, false);
   }
 
+  const BROWSER_PHOTON_URL = 'https://photon.komoot.io/api/';
+  const BROWSER_PHOTON_TTL_MS = 5 * 60 * 1000;
+  const browserPhotonCache = new Map();
+  const US_STATE_ABBR = {
+    alabama: 'AL', alaska: 'AK', arizona: 'AZ', arkansas: 'AR', california: 'CA',
+    colorado: 'CO', connecticut: 'CT', delaware: 'DE', 'district of columbia': 'DC',
+    florida: 'FL', georgia: 'GA', hawaii: 'HI', idaho: 'ID', illinois: 'IL',
+    indiana: 'IN', iowa: 'IA', kansas: 'KS', kentucky: 'KY', louisiana: 'LA',
+    maine: 'ME', maryland: 'MD', massachusetts: 'MA', michigan: 'MI', minnesota: 'MN',
+    mississippi: 'MS', missouri: 'MO', montana: 'MT', nebraska: 'NE', nevada: 'NV',
+    'new hampshire': 'NH', 'new jersey': 'NJ', 'new mexico': 'NM', 'new york': 'NY',
+    'north carolina': 'NC', 'north dakota': 'ND', ohio: 'OH', oklahoma: 'OK',
+    oregon: 'OR', pennsylvania: 'PA', 'puerto rico': 'PR', 'rhode island': 'RI',
+    'south carolina': 'SC', 'south dakota': 'SD', tennessee: 'TN', texas: 'TX',
+    utah: 'UT', vermont: 'VT', virginia: 'VA', washington: 'WA', 'west virginia': 'WV',
+    wisconsin: 'WI', wyoming: 'WY',
+  };
+
+  function normalizeBrowserPhoton(features, query, limit = 6) {
+    if (!Array.isArray(features)) return [];
+    const numMatch = /^\s*(\d+[A-Za-z]?(?:-\d+)?)\s+\S/.exec(String(query || ''));
+    const typedNum = numMatch ? numMatch[1] : null;
+    const ranked = [];
+
+    for (const feat of features) {
+      const p = feat?.properties;
+      if (!p || typeof p !== 'object') continue;
+      const country = String(p.countrycode || 'US').trim().toUpperCase() || 'US';
+      const city = String(p.city || p.locality || p.district || '').trim();
+      const rawState = String(p.state || '').trim();
+      const state =
+        country === 'US'
+          ? (/^[a-z]{2}$/i.test(rawState) ? rawState.toUpperCase() : US_STATE_ABBR[rawState.toLowerCase()] || rawState)
+          : rawState;
+      const postalCode = String(p.postcode || '').trim();
+      const streetField = String(p.street || (p.type === 'street' ? p.name : '') || '').trim();
+      const rawStreet = (streetField.includes(',') ? streetField.split(',')[0].trim() : streetField).replace(/\s+/g, ' ');
+      const rawNumber = String(p.housenumber || '').trim();
+
+      let line1 = '';
+      let hasExactHouse = false;
+      if (rawNumber && rawStreet) {
+        line1 = rawStreet.toLowerCase().startsWith(`${rawNumber.toLowerCase()} `) ? rawStreet : `${rawNumber} ${rawStreet}`;
+        hasExactHouse = true;
+      } else if (rawStreet && typedNum) {
+        line1 = rawStreet.toLowerCase().startsWith(`${typedNum.toLowerCase()} `) ? rawStreet : `${typedNum} ${rawStreet}`;
+      } else if (rawStreet) {
+        line1 = rawStreet;
+      } else {
+        continue;
+      }
+      if (!city && !postalCode) continue;
+
+      const stateZip = [state, postalCode].filter(Boolean).join(' ');
+      const labelParts = [line1, city, stateZip].filter(Boolean);
+      if (country && country !== 'US') labelParts.push(country);
+
+      ranked.push({
+        label: labelParts.join(', '),
+        address_line1: line1.slice(0, 160),
+        city: city.slice(0, 80),
+        state: state.slice(0, 40),
+        postal_code: postalCode.slice(0, 20),
+        country: country.slice(0, 8),
+        source: 'photon',
+        _rank: (country === 'US' ? 40 : 0) + (hasExactHouse ? 25 : 0) + (postalCode ? 15 : 0) + (city ? 10 : 0) + (state ? 5 : 0),
+      });
+    }
+
+    ranked.sort((a, b) => b._rank - a._rank);
+    const seen = new Set();
+    const out = [];
+    for (const item of ranked) {
+      const key = [item.address_line1, item.city, item.state, item.postal_code, item.country]
+        .map((s) => String(s || '').trim().toLowerCase().replace(/[^a-z0-9]/g, ''))
+        .join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const { _rank, ...clean } = item;
+      out.push(clean);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  async function fetchBrowserPhotonSuggestions(q, parentSignal) {
+    const cacheKey = q.toLowerCase();
+    const hit = browserPhotonCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < BROWSER_PHOTON_TTL_MS) {
+      return { ok: true, suggestions: hit.suggestions };
+    }
+    const baseUrl = typeof window.__PFD_PHOTON_FALLBACK_URL__ === 'string'
+      ? window.__PFD_PHOTON_FALLBACK_URL__
+      : BROWSER_PHOTON_URL;
+    if (!baseUrl) return { ok: false, suggestions: [] };
+
+    const url = new URL(baseUrl, location.href);
+    url.searchParams.set('q', q);
+    url.searchParams.set('limit', '12');
+    url.searchParams.set('lang', 'en');
+    url.searchParams.append('layer', 'house');
+    url.searchParams.append('layer', 'street');
+    url.searchParams.set('lat', '39.8283');
+    url.searchParams.set('lon', '-98.5795');
+
+    const localCtrl = new AbortController();
+    const onParentAbort = () => localCtrl.abort();
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+    const timer = setTimeout(() => localCtrl.abort(), 4500);
+    try {
+      const res = await fetch(url.toString(), {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        mode: 'cors',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        signal: localCtrl.signal,
+      });
+      if (!res.ok) return { ok: false, suggestions: [] };
+      const data = await res.json();
+      const suggestions = normalizeBrowserPhoton(data?.features, q, 6);
+      if (browserPhotonCache.size >= 40) {
+        const oldest = browserPhotonCache.keys().next().value;
+        if (oldest !== undefined) browserPhotonCache.delete(oldest);
+      }
+      browserPhotonCache.set(cacheKey, { at: Date.now(), suggestions });
+      return { ok: true, suggestions };
+    } catch {
+      return { ok: false, suggestions: [] };
+    } finally {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    }
+  }
+
   async function fetchAddressSuggestions(q) {
     inflight?.abort();
     const ctrl = new AbortController();
@@ -6530,9 +6665,22 @@ function bindAssetsControls() {
         location.replace('/login.html');
         return;
       }
-      const data = await res.json().catch(() => ({}));
+      const data = res.ok ? await res.json().catch(() => ({})) : { suggestions: [], degraded: true };
       if (ctrl.signal.aborted || !searchInput || searchInput.value.trim() !== q) return;
-      renderSuggestions(Array.isArray(data.suggestions) ? data.suggestions : [], Boolean(data.degraded));
+      let items = Array.isArray(data.suggestions) ? data.suggestions : [];
+      let degraded = Boolean(data.degraded);
+
+      // Shared cloud egress IPs (such as Cloudflare Workers) are sometimes throttled by Photon.
+      // Fall back to a direct cookie-less, referrer-less browser query from the user's own connection.
+      if (degraded && !items.length) {
+        const fb = await fetchBrowserPhotonSuggestions(q, ctrl.signal);
+        if (ctrl.signal.aborted || !searchInput || searchInput.value.trim() !== q) return;
+        if (fb.ok) {
+          items = fb.suggestions;
+          degraded = false;
+        }
+      }
+      renderSuggestions(items, degraded);
     } catch (err) {
       if (err?.name === 'AbortError') return;
       renderSuggestions([], true);

@@ -9,8 +9,12 @@
 
 const DEFAULT_PHOTON_URL = 'https://photon.komoot.io/api/';
 const DEFAULT_CENSUS_URL = 'https://geocoding.geo.census.gov/geocoder/locations/onelineaddress';
-const DEFAULT_TIMEOUT_MS = 4500;
+const DEFAULT_TIMEOUT_MS = 3500;
+const DEFAULT_CENSUS_TIMEOUT_MS = 6500;
+const DEFAULT_PHOTON_BACKOFF_MS = 5 * 60 * 1000;
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_USER_AGENT =
+  'PersonalFinanceDashboard/1.1.0 (+https://github.com/danielaicc/live-financial-dashboard)';
 const MAX_CACHE_ENTRIES = 120;
 const MAX_QUERY_LEN = 160;
 const MIN_QUERY_LEN = 3;
@@ -263,12 +267,19 @@ export function createAddressSuggester({
   photonUrl = DEFAULT_PHOTON_URL,
   censusUrl = DEFAULT_CENSUS_URL,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  censusTimeoutMs = DEFAULT_CENSUS_TIMEOUT_MS,
+  photonBackoffMs = DEFAULT_PHOTON_BACKOFF_MS,
   cacheTtlMs = DEFAULT_CACHE_TTL_MS,
-  fetchImpl = globalThis.fetch,
+  fetchImpl,
   now = () => Date.now(),
-  userAgent = 'personal-finance-dashboard/1.1.0',
+  userAgent = DEFAULT_USER_AGENT,
 } = {}) {
   const cache = new Map();
+  let photonBlockedUntil = 0;
+
+  function invokeFetch(url, init) {
+    return typeof fetchImpl === 'function' ? fetchImpl(url, init) : globalThis.fetch(url, init);
+  }
 
   function readCache(key) {
     const hit = cache.get(key);
@@ -291,6 +302,8 @@ export function createAddressSuggester({
 
   async function queryPhoton(query, limit) {
     if (!photonUrl) return { ok: false, items: [] };
+    if (photonBlockedUntil > now()) return { ok: false, items: [] };
+
     const url = new URL(photonUrl);
     url.searchParams.set('q', query);
     url.searchParams.set('limit', String(Math.min(12, Math.max(limit * 2, 8))));
@@ -301,7 +314,7 @@ export function createAddressSuggester({
     url.searchParams.set('lon', String(US_CENTER_LON));
 
     try {
-      const res = await fetchImpl(url.toString(), {
+      const res = await invokeFetch(url.toString(), {
         method: 'GET',
         headers: {
           Accept: 'application/json',
@@ -309,7 +322,12 @@ export function createAddressSuggester({
         },
         signal: AbortSignal.timeout(timeoutMs),
       });
+      if (res.status === 403 || res.status === 429) {
+        if (photonBackoffMs > 0) photonBlockedUntil = now() + photonBackoffMs;
+        return { ok: false, items: [] };
+      }
       if (!res.ok) return { ok: false, items: [] };
+      photonBlockedUntil = 0;
       const data = await res.json();
       return { ok: true, items: normalizePhotonFeatures(data?.features, query) };
     } catch {
@@ -325,13 +343,13 @@ export function createAddressSuggester({
     url.searchParams.set('format', 'json');
 
     try {
-      const res = await fetchImpl(url.toString(), {
+      const res = await invokeFetch(url.toString(), {
         method: 'GET',
         headers: {
           Accept: 'application/json',
           'User-Agent': userAgent,
         },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(censusTimeoutMs),
       });
       if (!res.ok) return { ok: false, items: [] };
       const data = await res.json();
@@ -371,8 +389,9 @@ export function createAddressSuggester({
       if (suggestions.length >= cappedLimit) break;
     }
 
-    const allFailed = !photonRes.ok && (!runCensus || !censusRes.ok);
-    const result = { suggestions, degraded: allFailed && suggestions.length === 0 };
+    // Photon is the type-ahead prefix provider; US Census only matches complete addresses.
+    // If Photon failed and Census returned no matches, signal degraded so the UI can fall back.
+    const result = { suggestions, degraded: !photonRes.ok && suggestions.length === 0 };
     if (!result.degraded) {
       writeCache(cacheKey, result);
     }
