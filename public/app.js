@@ -283,7 +283,15 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
   $('ask-ok').textContent = ok;
   $('ask-ok').className = danger ? 'primary danger-fill' : 'primary';
   $('ask-fields').replaceChildren(...fields.map((f) => h('label', { class: 'field' }, f.label,
-    h('input', { name: f.name, type: f.type || 'text', value: f.value ?? '', inputmode: f.inputmode, placeholder: f.placeholder, required: f.required !== false }))));
+    h('input', {
+      name: f.name,
+      type: f.type || 'text',
+      value: f.value ?? '',
+      inputmode: f.inputmode,
+      placeholder: f.placeholder,
+      maxlength: f.maxlength,
+      required: f.required !== false,
+    }))));
   dlg.returnValue = '';
   dlg.showModal();
   (dlg.querySelector('#ask-fields input') || $('ask-ok')).focus();
@@ -1996,6 +2004,23 @@ function renderOwnAccounts() {
       cell(a.is_card ? 'Credit card' : category(a.subtype || a.type)),
       cell(money(a.balance_cents), 'num'),
       h('td', { class: 'row-actions' }, h('div', {},
+        h('button', { type: 'button', class: 'small ghost', 'data-focus-key': `rename-acct-${a.id}`, 'aria-label': `Rename ${a.display_name}`, text: 'Rename', onclick: async () => {
+          const v = await ask({
+            title: `Rename ${a.display_name}`,
+            text: a.name ? `Leave blank to use "${a.name}".` : 'Leave blank to clear.',
+            fields: [{ name: 'nickname', label: 'Short name', value: a.nickname || '', placeholder: a.name || '', maxlength: 40, required: false }],
+            ok: 'Save',
+          });
+          if (!v) return;
+          try {
+            await api(`/api/accounts/${a.id}/nickname`, { nickname: v.nickname });
+            cache.clear();
+            await loadMeta();
+            renderOwnAccounts();
+            showMessage(v.nickname.trim() ? 'Account renamed.' : 'Account name reset.');
+            document.querySelector(`[data-focus-key="rename-acct-${a.id}"]`)?.focus();
+          } catch (err) { showMessage(err.message, true); }
+        } }),
         h('button', { type: 'button', class: 'small ghost', 'data-focus-key': `balance-${a.id}`, text: 'Set balance', onclick: async () => {
           const v = await ask({
             title: `Balance today for ${a.display_name}`,
@@ -3103,10 +3128,14 @@ async function renderSettings() {
       h('button', { type: 'button', class: 'primary', onclick: () => openLink() }, icon('plus'), 'Add account')));
   } else {
     $('connections').replaceChildren(...status.connections.map((c) => {
+      const connName = c.display_name || c.institution_name || 'Unknown bank';
       const right = h('div', { class: 'conn-right' });
+      const subtitle = c.nickname && c.institution_name && c.nickname !== c.institution_name
+        ? `${c.institution_name} · ${syncedText(c)}`
+        : syncedText(c);
       const leftChildren = [
-        h('strong', { text: c.institution_name || 'Unknown bank' }),
-        h('div', { class: 'muted', style: 'font-size:13px', text: syncedText(c) }),
+        h('strong', { text: connName }),
+        h('div', { class: 'muted', style: 'font-size:13px', text: subtitle }),
       ];
       if (c.status !== 'active') {
         const pillText = c.status_text || (c.status === 'needs_reauth' ? 'The bank needs you to sign in again' : 'Bank connection error');
@@ -3119,6 +3148,41 @@ async function renderSettings() {
       } else {
         right.append(h('span', { class: 'status-pill', text: 'Working' }));
       }
+      right.append(h('button', {
+        type: 'button',
+        class: 'small ghost',
+        'data-focus-key': `rename-conn-${c.id}`,
+        'aria-label': `Rename ${connName}`,
+        text: 'Rename',
+        onclick: async () => {
+          const v = await ask({
+            title: `Rename ${connName}`,
+            text: c.institution_name
+              ? `Shown wherever this bank connection appears. Leave blank to use "${c.institution_name}".`
+              : 'Shown wherever this bank connection appears. Leave blank to clear.',
+            fields: [{
+              name: 'nickname',
+              label: 'Connection name',
+              value: c.nickname || '',
+              placeholder: c.institution_name || 'e.g. Chase — Business',
+              maxlength: 60,
+              required: false,
+            }],
+            ok: 'Save',
+          });
+          if (!v) return;
+          try {
+            await api(`/api/connections/${c.id}/nickname`, { nickname: v.nickname });
+            cache.clear();
+            await loadMeta();
+            await renderSettings();
+            showMessage(v.nickname.trim() ? 'Connection renamed.' : 'Connection name reset.');
+            document.querySelector(`#connections button[data-focus-key="rename-conn-${c.id}"]`)?.focus();
+          } catch (err) {
+            showMessage(err.message, true);
+          }
+        },
+      }));
       return h('li', {}, h('div', {}, ...leftChildren), right);
     }));
   }
@@ -3132,7 +3196,7 @@ async function renderSettings() {
       right.append(h('button', { type: 'button', class: 'primary small', text: 'Turn on interest rates',
         onclick: () => openLink(c.id, { addProducts: ['liabilities'] }) }));
     }
-    return h('li', {}, h('div', {}, h('strong', { text: c.institution_name || 'Unknown bank' }),
+    return h('li', {}, h('div', {}, h('strong', { text: c.display_name || c.institution_name || 'Unknown bank' }),
       h('div', { class: 'muted', style: 'font-size:13px', text: c.liabilities_status_text || 'Not checked yet. It is checked on the next sync.' })), right);
   }) : [h('li', { class: 'muted', text: 'Link a bank first.' })]));
 
@@ -5167,6 +5231,17 @@ async function syncNow(button) {
 $('sync-btn').onclick = (e) => syncNow(e.currentTarget);
 $('link-btn').onclick = () => openLink();
 
+async function triggerAddAccount() {
+  if (!status) {
+    try { await loadStatus(); } catch { /* ignore */ }
+  }
+  if (status?.plaidEnabled) return openLink();
+  go('settings');
+}
+for (const btn of document.querySelectorAll('[data-add-account]')) {
+  btn.onclick = () => triggerAddAccount();
+}
+
 // ---------------------------------------------------------------------------
 // Linking banks via link sessions and Hosted Link (hosted-link.md H2, H3, H4, H7)
 
@@ -5716,7 +5791,7 @@ async function showRealBankAgreementDialog() {
   const preferredWay = chooseLinkWay();
   const altWay = preferredWay === 'hosted' ? 'embedded' : 'hosted';
   const needsReauth = (status.connections || []).filter((c) => c.status === 'needs_reauth');
-  const linked = (status.connections || []).map((c) => c.institution_name).filter(Boolean);
+  const linked = (status.connections || []).map((c) => c.display_name || c.institution_name).filter(Boolean);
 
   return new Promise((resolve) => {
     let settled = false;
@@ -5751,7 +5826,7 @@ async function showRealBankAgreementDialog() {
               type: 'button',
               class: 'primary small',
               'data-reconnect-id': String(conn.id),
-              text: `Reconnect ${conn.institution_name || 'bank'}`,
+              text: `Reconnect ${conn.display_name || conn.institution_name || 'bank'}`,
               onclick: () => finish({ action: 'reconnect', connectionId: conn.id }),
             })
           )))
@@ -6036,7 +6111,7 @@ function paletteSource() {
   report('Every interest charge and fee', { range: 'last_12m', type: 'interest_fees' });
   report('Income this year', { range: 'ytd', type: 'income' });
   add('Actions', 'Sync now', 'sync', () => syncNow());
-  if (status?.plaidEnabled) add('Actions', 'Add a bank account', 'plus', () => { go('settings'); setTimeout(() => openLink(), 50); });
+  add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid connect' });
   add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });
   add('Actions', 'Add a loan or gift', 'loans', () => { go('loans'); setTimeout(() => { $('me-form-wrap').open = true; }, 50); });
   add('Actions', 'Customize the overview', 'edit', () => { go('overview'); setTimeout(() => setEditing(true), 50); });

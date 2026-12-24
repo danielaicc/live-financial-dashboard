@@ -69,6 +69,9 @@
       <button type="button" class="jump" data-open-palette>
         <svg class="icon"><use href="#i-search"/></svg><span>Jump to…</span><kbd data-kbd>⌘K</kbd>
       </button>
+      <button type="button" id="side-add-account" class="primary side-add" data-add-account>
+        <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add account</span>
+      </button>
       <nav id="nav" class="side-nav">
         <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg>Overview</a>
         <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
@@ -100,6 +103,7 @@
     <header class="topbar">
       <span class="brand-mark"><svg class="icon"><use href="#i-mark"/></svg></span>
       <strong id="topbar-title">Overview</strong>
+      <button type="button" id="topbar-add-account" class="primary small topbar-add" data-add-account aria-label="Add account"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add account</span></button>
       <button type="button" class="icon-btn" data-open-palette aria-label="Jump to"><svg class="icon"><use href="#i-search"/></svg></button>
     </header>
 
@@ -123,6 +127,7 @@
           </div>
           <div class="head-actions">
             <label class="picker"><span class="sr-only">Show</span><select id="ov-scope" class="scope-select"></select></label>
+            <button type="button" id="ov-add-account" class="add-account-btn" data-add-account><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add account</span></button>
             <button type="button" id="ov-edit" class="ghost"><svg class="icon"><use href="#i-edit"/></svg><span>Customize</span></button>
           </div>
         </div>
@@ -334,7 +339,12 @@
 
       <!-- CARDS & GROUPS -->
       <div class="view" data-view="cards" hidden>
-        <div class="page-head"><h1>Cards &amp; groups</h1></div>
+        <div class="page-head">
+          <h1>Cards &amp; groups</h1>
+          <div class="head-actions">
+            <button type="button" id="cd-add-account" class="add-account-btn" data-add-account><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add account</span></button>
+          </div>
+        </div>
         <section class="panel">
           <h2>Short names</h2>
           <p class="muted lead">Give each card or account a short name. It's used everywhere: the dashboard, reports and your AI apps.</p>
@@ -705,6 +715,7 @@
         </section>
         <section class="panel">
           <h2>Bank connections</h2>
+          <p class="muted lead">Rename any bank connection here to label it the way you recognize it. To rename individual cards or accounts, use <a href="#/cards">Cards &amp; groups</a>.</p>
           <ul id="connections" class="connections"></ul>
         </section>
         <section class="panel advanced-only" id="apr-section">

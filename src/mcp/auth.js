@@ -341,16 +341,21 @@ export function createOAuthProvider({
   approveRouter.post(approvePath, express.urlencoded({ extended: false, limit: '10kb' }), async (req, res, next) => {
     try {
       noFraming(res);
-      const fetchSite = req.headers['sec-fetch-site'];
-      if (typeof fetchSite === 'string' && fetchSite.trim()) {
-        const site = fetchSite.trim().toLowerCase();
-        if (site !== 'same-origin' && site !== 'none') {
-          return res.status(403).type('html').send(messagePage('Cross-site request blocked.'));
-        }
+      const rawFetchSite = req.headers['sec-fetch-site'];
+      const fetchSite = typeof rawFetchSite === 'string' ? rawFetchSite.trim().toLowerCase() : '';
+      if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+        return res.status(403).type('html').send(messagePage('Cross-site request blocked.'));
       }
-      const origin = req.headers.origin;
-      if (typeof origin === 'string' && origin.trim()) {
-        if (!isAllowedOrigin(origin.trim(), req.headers.host || '', publicHostnames)) {
+      const rawOrigin = req.headers.origin;
+      const origin = typeof rawOrigin === 'string' ? rawOrigin.trim() : '';
+      if (origin) {
+        // Browsers send Origin: null on same-origin form POSTs when a proxy forces Referrer-Policy: no-referrer.
+        // Only permit Origin: null when Fetch Metadata proves the navigation is same-origin.
+        const okOrigin =
+          origin.toLowerCase() === 'null'
+            ? fetchSite === 'same-origin'
+            : isAllowedOrigin(origin, req.headers.host || '', publicHostnames);
+        if (!okOrigin) {
           return res.status(403).type('html').send(messagePage('Cross-site request blocked.'));
         }
       }
@@ -460,7 +465,9 @@ export function clearStaticTokenUsage(db) {
 function noFraming(res) {
   res.set('X-Frame-Options', 'DENY');
   res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
-  res.set('Referrer-Policy', 'no-referrer');
+  // same-origin prevents browsers from sending Origin: null on the same-origin approval form POST
+  // while still suppressing Referer on every cross-origin redirect back to AI apps.
+  res.set('Referrer-Policy', 'same-origin');
   res.set('Cache-Control', 'no-store');
 }
 
@@ -479,7 +486,7 @@ function approvalPage({ id, client, params, approvePath, error }) {
   } catch {
     host = params.redirectUri;
   }
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow">
 <title>Allow access to your finances?</title><style>${PAGE_STYLE}</style></head><body><main>
 <h1>Allow access to your finances?</h1>
 <p><strong>${esc(appName)}</strong> (returning to <code>${esc(host)}</code>) wants read-only access to your finance dashboard.</p>
@@ -494,6 +501,6 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
 }
 
 function messagePage(message) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow">
 <title>Finance dashboard</title><style>${PAGE_STYLE}</style></head><body><main><p>${esc(message)}</p></main></body></html>`;
 }

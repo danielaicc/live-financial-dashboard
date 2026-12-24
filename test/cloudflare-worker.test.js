@@ -234,7 +234,7 @@ function extractCookie(response, name = 'pfd_session') {
   return null;
 }
 
-test('sqlite-do-adapter: named params ignore quoted literals/comments, transactions, pluck, and all 9 migrations', () => {
+test('sqlite-do-adapter: named params ignore quoted literals/comments, transactions, pluck, and all 10 migrations', () => {
   const rewritten = rewriteNamedParams(
     "SELECT 'foo@bar', 'it''s :nope', \"col@name\", [tbl$1] -- @comment\n/* :block */\nFROM t WHERE a = @a AND b = :b AND c = $c"
   );
@@ -249,12 +249,12 @@ test('sqlite-do-adapter: named params ignore quoted literals/comments, transacti
   const storage = createFakeDoStorage();
   const db = createDoDatabase(storage);
   const migrations = loadMigrations();
-  assert.equal(migrations.length, 9);
+  assert.equal(migrations.length, 10);
 
   applyDoMigrations(db, migrations);
   applyDoMigrations(db, migrations); // idempotent second run
   const applied = db.prepare('SELECT name FROM schema_migrations ORDER BY name').pluck().all();
-  assert.equal(applied.length, 9);
+  assert.equal(applied.length, 10);
 
   // Positional + named + lastInsertRowid + pluck + iterate + transaction commit/rollback
   const ins = db
@@ -1999,5 +1999,198 @@ test('Cloudflare Worker address-suggest backs off on Photon 403 and signals degr
   await ctrl.fetch(makeReq('/api/properties/address-suggest?q=100+Clifton+Avenue', { cookie }));
   assert.equal(photonCalls, 2);
 });
+
+test('Cloudflare Worker MCP OAuth: Referrer-Policy same-origin, Origin: null CSRF guard, and pending request survives DO hibernation', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const storage = createFakeDoStorage();
+  t.after(() => {
+    try {
+      storage.raw.close();
+    } catch {
+      // Ignore close errors.
+    }
+    cleanup();
+  });
+
+  const env = { APP_PASSWORD: PASSWORD, ASSETS: createFakeAssets() };
+  const ctrl1 = createDashboardController({ storage }, env);
+  const loginRes = await ctrl1.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie = extractCookie(loginRes);
+
+  const enableRes = await ctrl1.fetch(
+    makeReq('/api/mcp/settings', { method: 'POST', cookie, headers: { Origin: ORIGIN }, body: { enabled: true } })
+  );
+  assert.equal(enableRes.status, 200);
+
+  const regRes = await ctrl1.fetch(
+    makeReq('/register', {
+      method: 'POST',
+      body: { client_name: 'CF Hibernate Test', redirect_uris: ['https://claude.ai/api/mcp/callback'] },
+    })
+  );
+  assert.equal(regRes.status, 201);
+  const { client_id: clientId } = await regRes.json();
+
+  const verifier = 'cf-hibernation-pkce-verifier-0123456789abcdef';
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const authRes = await ctrl1.fetch(
+    makeReq(
+      `/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent('https://claude.ai/api/mcp/callback')}&code_challenge=${challenge}&code_challenge_method=S256&state=hib-1`
+    )
+  );
+  assert.equal(authRes.status, 200);
+  assert.equal(authRes.headers.get('referrer-policy'), 'same-origin');
+  const authHtml = await authRes.text();
+  assert.match(authHtml, /<meta name="robots" content="noindex, nofollow">/);
+  const requestId = /name="request_id"\s+value="([^"]+)"/.exec(authHtml)?.[1];
+  assert.ok(requestId);
+
+  // Recreate controller on the same Durable Object SQLite storage (simulates DO hibernation/eviction).
+  const ctrl2 = createDashboardController({ storage }, env);
+
+  // Origin: null without Sec-Fetch-Site or cross-site is rejected with 403.
+  const nullNoHeader = await ctrl2.fetch(
+    makeReq('/authorize/approve', {
+      method: 'POST',
+      headers: { Origin: 'null' },
+      body: new URLSearchParams({ request_id: requestId, passphrase: PASSWORD, decision: 'allow' }).toString(),
+    })
+  );
+  assert.equal(nullNoHeader.status, 403);
+
+  const nullCrossSite = await ctrl2.fetch(
+    makeReq('/authorize/approve', {
+      method: 'POST',
+      headers: { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' },
+      body: new URLSearchParams({ request_id: requestId, passphrase: PASSWORD, decision: 'allow' }).toString(),
+    })
+  );
+  assert.equal(nullCrossSite.status, 403);
+
+  // Origin: null WITH Sec-Fetch-Site: same-origin succeeds on the freshly-woken DO controller!
+  const approveRes = await ctrl2.fetch(
+    makeReq('/authorize/approve', {
+      method: 'POST',
+      headers: { Origin: 'null', 'Sec-Fetch-Site': 'same-origin' },
+      body: new URLSearchParams({ request_id: requestId, passphrase: PASSWORD, decision: 'allow' }).toString(),
+    })
+  );
+  assert.equal(approveRes.status, 302);
+  const cbUrl = new URL(approveRes.headers.get('location'));
+  assert.equal(cbUrl.searchParams.get('state'), 'hib-1');
+  const code = cbUrl.searchParams.get('code');
+  assert.ok(code);
+
+  const tokenRes = await ctrl2.fetch(
+    makeReq('/token', {
+      method: 'POST',
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        code_verifier: verifier,
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/callback',
+      }).toString(),
+    })
+  );
+  assert.equal(tokenRes.status, 200);
+  assert.ok((await tokenRes.json()).access_token);
+});
+
+test('Cloudflare Worker: renaming a bank connection persists across portable backup export and restore', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const storage1 = createFakeDoStorage();
+  const storage2 = createFakeDoStorage();
+  t.after(() => {
+    for (const s of [storage1, storage2]) {
+      try {
+        s.raw.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    cleanup();
+  });
+
+  const env = { APP_PASSWORD: PASSWORD, ASSETS: createFakeAssets() };
+  const ctrl1 = createDashboardController({ storage: storage1 }, env);
+  const login1 = await ctrl1.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie1 = extractCookie(login1);
+
+  const connId = Number(
+    storage1.raw
+      .prepare(
+        `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name)
+         VALUES ('plaid', 'production', 'item-cf-rename-1', 'access-cf-rename-1', 'Chase')`
+      )
+      .run().lastInsertRowid
+  );
+  storage1.raw
+    .prepare(
+      `INSERT INTO accounts (connection_id, provider_account_id, name, type, subtype, kind)
+       VALUES (?, 'acct-cf-rename-1', 'Sapphire Reserve', 'credit', 'credit card', 'liability')`
+    )
+    .run(connId);
+
+  const renameRes = await ctrl1.fetch(
+    makeReq(`/api/connections/${connId}/nickname`, {
+      method: 'POST',
+      cookie: cookie1,
+      headers: { Origin: ORIGIN },
+      body: { nickname: 'Chase — Business' },
+    })
+  );
+  assert.equal(renameRes.status, 200);
+  const renamedBody = await renameRes.json();
+  assert.equal(renamedBody.connections[0].display_name, 'Chase — Business');
+  assert.equal(renamedBody.connections[0].institution_name, 'Chase');
+
+  // Export portable encrypted backup and restore it into a brand-new DO storage.
+  const dlRes = await ctrl1.fetch(
+    makeReq('/api/backups/download', {
+      method: 'POST',
+      cookie: cookie1,
+      headers: { Origin: ORIGIN },
+      body: { currentPassword: PASSWORD, passphrase: 'backup-passphrase-1234', format: 'portable' },
+    })
+  );
+  assert.equal(dlRes.status, 200);
+  const backupBuf = Buffer.from(await dlRes.arrayBuffer());
+
+  const ctrl2 = createDashboardController({ storage: storage2 }, env);
+  const login2 = await ctrl2.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie2 = extractCookie(login2);
+
+  const restoreRes = await ctrl2.fetch(
+    makeReq('/api/backups/restore', {
+      method: 'POST',
+      cookie: cookie2,
+      headers: { Origin: ORIGIN },
+      body: {
+        currentPassword: PASSWORD,
+        passphrase: 'backup-passphrase-1234',
+        dataBase64: backupBuf.toString('base64'),
+        confirm: true,
+      },
+    })
+  );
+  assert.equal(restoreRes.status, 200);
+
+  const status2 = await (await ctrl2.fetch(makeReq('/api/status', { cookie: cookie2 }))).json();
+  assert.equal(status2.connections.length, 1);
+  assert.equal(status2.connections[0].nickname, 'Chase — Business');
+  assert.equal(status2.connections[0].display_name, 'Chase — Business');
+  assert.equal(status2.connections[0].institution_name, 'Chase');
+
+  const meta2 = await (await ctrl2.fetch(makeReq('/api/meta', { cookie: cookie2 }))).json();
+  assert.equal(meta2.accounts[0].institution, 'Chase — Business');
+});
+
 
 

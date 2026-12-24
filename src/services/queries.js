@@ -3,7 +3,7 @@ export function listAccounts(db, environment) {
   return db
     .prepare(
       `SELECT a.id, a.name, a.nickname, a.official_name, a.mask, a.type, a.subtype, a.kind, a.currency,
-              a.connection_id, COALESCE(c.institution_name, a.manual_institution) AS institution_name,
+              a.connection_id, COALESCE(NULLIF(c.nickname, ''), c.institution_name, a.manual_institution) AS institution_name,
               b.as_of_date AS balance_date, b.current_cents, b.available_cents, b.credit_limit_cents
          FROM accounts a
          LEFT JOIN connections c ON c.id = a.connection_id
@@ -35,7 +35,7 @@ export function listTransactions(db, environment, { accountId, from, to, limit =
   if (to) where.push('t.date <= @to');
   return db
     .prepare(
-      `SELECT t.id, t.account_id, a.name AS account_name, COALESCE(c.institution_name, a.manual_institution) AS institution_name, t.date, t.amount_cents,
+      `SELECT t.id, t.account_id, a.name AS account_name, COALESCE(NULLIF(c.nickname, ''), c.institution_name, a.manual_institution) AS institution_name, t.date, t.amount_cents,
               t.currency, t.description, t.merchant_name, t.category_primary, t.category_detailed,
               t.pending, t.source
          FROM transactions t
