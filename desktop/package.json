@@ -1,7 +1,7 @@
 {
   "name": "personal-finance-dashboard-desktop",
   "productName": "Personal Finance Dashboard",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Desktop installer shell for Personal Finance Dashboard (100% local, zero terminal required).",
   "author": "Personal Finance Dashboard Contributors",
