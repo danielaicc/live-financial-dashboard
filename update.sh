@@ -77,7 +77,9 @@ fi
 
 before=$(git rev-parse HEAD)
 if ! git merge --quiet --ff-only "$target" 2>/dev/null; then
-  if ! git merge --quiet --no-edit "$target" 2>/dev/null; then
+  git_name="$(git config user.name 2>/dev/null || true)"
+  git_email="$(git config user.email 2>/dev/null || true)"
+  if ! git -c "user.name=${git_name:-Personal Finance Dashboard}" -c "user.email=${git_email:-dashboard@localhost}" merge --quiet --no-edit "$target" 2>/dev/null; then
     git merge --abort 2>/dev/null || true
     die "This copy has changes of its own that conflict with the update. Your files were left untouched. See 'If you changed the code' in docs/UPDATING.md."
   fi

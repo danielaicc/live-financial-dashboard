@@ -10,6 +10,8 @@ import { createCdpClient, requireChrome } from './cdp-helper.js';
 import { createUpdateActionService, scrubGithubSecret } from '../src/updates/service.js';
 import { applyLocalGitUpdate, inspectLocalGitUpdate } from '../src/updates/localApply.js';
 
+const HAS_GIT = spawnSync('git', ['--version'], { stdio: 'ignore' }).status === 0;
+
 function mkTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -73,7 +75,7 @@ function createUpstreamFixture(t) {
   return { root, upstreamBare };
 }
 
-test('localApply: updates both direct clones and forks directly from parent repo, backs up DB, restarts LaunchAgent, and safely blocks dirty/conflicting copies', async (t) => {
+test('localApply: updates both direct clones and forks directly from parent repo, backs up DB, restarts LaunchAgent, and safely blocks dirty/conflicting copies', { skip: !HAS_GIT && 'git is not installed in this environment' }, async (t) => {
   const { root, upstreamBare } = createUpstreamFixture(t);
 
   // 1. Direct clone on v1.1.0 -> fast-forward update to v1.2.0 with backup + auto-restart hook.
@@ -179,7 +181,7 @@ test('localApply: updates both direct clones and forks directly from parent repo
   assert.equal(dockerInspect.eligible, false);
 });
 
-test('update.sh works on a personal fork by fetching parent releases from package.json', { skip: process.platform === 'win32' }, (t) => {
+test('update.sh works on a personal fork by fetching parent releases from package.json', { skip: process.platform === 'win32' || (!HAS_GIT && 'git is not installed in this environment') }, (t) => {
   const { root, upstreamBare } = createUpstreamFixture(t);
   const forkBare = path.join(root, 'fork-sh.git');
   const forkDir = path.join(root, 'fork-sh');
@@ -193,10 +195,17 @@ test('update.sh works on a personal fork by fetching parent releases from packag
   git(forkDir, ['add', 'update.sh']);
   git(forkDir, ['commit', '-m', 'Add update.sh']);
 
-  const checkOut = execFileSync('bash', [path.join(forkDir, 'update.sh'), '--check'], { encoding: 'utf8' });
+  // Verify update.sh succeeds even on a fresh machine with no git user.name/user.email configured.
+  const cleanEnv = { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  delete cleanEnv.GIT_AUTHOR_NAME;
+  delete cleanEnv.GIT_AUTHOR_EMAIL;
+  delete cleanEnv.GIT_COMMITTER_NAME;
+  delete cleanEnv.GIT_COMMITTER_EMAIL;
+
+  const checkOut = execFileSync('bash', [path.join(forkDir, 'update.sh'), '--check'], { encoding: 'utf8', env: cleanEnv });
   assert.match(checkOut, /An update is available: 1\.2\.0 \(you have 1\.1\.0\)/);
 
-  const applyOut = execFileSync('bash', [path.join(forkDir, 'update.sh')], { encoding: 'utf8' });
+  const applyOut = execFileSync('bash', [path.join(forkDir, 'update.sh')], { encoding: 'utf8', env: cleanEnv });
   assert.match(applyOut, /Downloaded version 1\.2\.0/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(forkDir, 'package.json'), 'utf8')).version, '1.2.0');
 });
