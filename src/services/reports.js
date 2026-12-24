@@ -158,6 +158,17 @@ export function listConnectionsWithLiabilities(db, environment) {
 
 // --- Filters ----------------------------------------------------------------
 
+function parseSearchAmountCents(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  // Match optional leading currency/sign like "$42.50", "-42.50", "1,200", "42"
+  const m = s.match(/^[+\-$€£\s]*(-?[\d,]+(?:\.\d{1,2})?)$/);
+  if (!m) return null;
+  const num = Number(m[1].replace(/,/g, ''));
+  if (!Number.isFinite(num) || num === 0) return null;
+  return Math.round(Math.abs(num) * 100);
+}
+
 function buildFilter(environment, f = {}) {
   assertDate(f.from, 'from');
   assertDate(f.to, 'to');
@@ -168,12 +179,28 @@ function buildFilter(environment, f = {}) {
   if (f.to) where.push('t.date <= @to');
   const catSql = categoryFilterSql(f.category);
   if (catSql) where.push(catSql);
-  if (f.text) where.push(`(t.description LIKE @text ESCAPE '\\' OR t.merchant_name LIKE @text ESCAPE '\\')`);
+  const rawText = f.text ? String(f.text).trim() : '';
+  const textAmountCents = parseSearchAmountCents(rawText);
+  if (rawText) {
+    const clauses = [
+      `t.description LIKE @text ESCAPE '\\'`,
+      `t.merchant_name LIKE @text ESCAPE '\\'`,
+      `a.name LIKE @text ESCAPE '\\'`,
+      `a.nickname LIKE @text ESCAPE '\\'`,
+      `COALESCE(NULLIF(c.nickname, ''), c.institution_name, a.manual_institution, '') LIKE @text ESCAPE '\\'`,
+      `REPLACE(COALESCE(t.category_primary, ''), '_', ' ') LIKE @textWords ESCAPE '\\'`,
+      `REPLACE(COALESCE(t.category_detailed, ''), '_', ' ') LIKE @textWords ESCAPE '\\'`,
+    ];
+    if (textAmountCents != null) clauses.push('ABS(t.amount_cents) = @textAmountCents');
+    where.push(`(${clauses.join(' OR ')})`);
+  }
   if (f.minAmountCents != null) where.push('ABS(t.amount_cents) >= @minAmountCents');
   if (f.maxAmountCents != null) where.push('ABS(t.amount_cents) <= @maxAmountCents');
   if (f.direction === 'in') where.push('t.amount_cents > 0');
   if (f.direction === 'out') where.push('t.amount_cents < 0');
   if (f.pending === false) where.push('t.pending = 0');
+  const escLike = (v) => `%${v.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+  const normalizedWords = rawText.replace(/\s*&\s*/g, ' and ').replace(/\s+/g, ' ');
   return {
     where: where.join(' AND '),
     params: {
@@ -182,7 +209,9 @@ function buildFilter(environment, f = {}) {
       from: f.from ?? null,
       to: f.to ?? null,
       category: f.category ? String(f.category).toUpperCase() : null,
-      text: f.text ? `%${String(f.text).replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : null,
+      text: rawText ? escLike(rawText) : null,
+      textWords: rawText ? escLike(normalizedWords) : null,
+      textAmountCents,
       minAmountCents: f.minAmountCents ?? null,
       maxAmountCents: f.maxAmountCents ?? null,
     },
