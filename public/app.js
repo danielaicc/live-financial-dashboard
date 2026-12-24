@@ -8815,13 +8815,15 @@ function applyVersionInfo(v, { revealBanner = false } = {}) {
 async function checkForUpdatesNow(button = $('check-updates-btn')) {
   const run = async () => {
     try {
-      const res = await fetch('/api/version?refresh=1');
+      const res = await fetch('/api/version?refresh=1', { cache: 'no-store' });
       if (!res.ok) throw new Error('Could not check for updates right now.');
       const v = await res.json();
       await refreshUpdateActionStatus({ rerenderSettings: true });
       applyVersionInfo(v, { revealBanner: true });
       if (v.updateAvailable) {
         showMessage(`Version ${v.latest} is available.`);
+      } else if (v.lastCheckOk === false) {
+        showMessage(v.checkError || 'Could not reach GitHub to check for updates right now. Try again in a moment.', true);
       } else if (v.current) {
         showMessage(`You are up to date (version ${v.current}).`);
       }
@@ -8836,7 +8838,7 @@ if ($('check-updates-btn')) {
   $('check-updates-btn').onclick = (e) => checkForUpdatesNow(e.currentTarget);
 }
 
-fetch('/api/version').then((r) => (r.ok ? r.json() : null)).then((v) => {
+fetch('/api/version', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((v) => {
   if (v) applyVersionInfo(v);
 }).catch(() => {});
 

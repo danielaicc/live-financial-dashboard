@@ -292,3 +292,94 @@ test('browser UI: update banner pops up with platform-specific actions, dismisse
   }
 });
 
+test('update checker falls back to github.com web redirect on 403 rate limit or scoped-token 404, and surfaces check errors without 60s lockout', async () => {
+  let nowMs = 1_760_000_000_000;
+  let apiMode = 'rate_limit'; // 'rate_limit' | 'scoped_404' | 'fail_all'
+  let webMode = 'ok'; // 'ok' | 'fail'
+  const seenUrls = [];
+  let seenAuth = null;
+
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url);
+    seenUrls.push({ method: init.method || 'GET', url: u, redirect: init.redirect || null });
+    if (u.startsWith('https://api.github.com/')) {
+      seenAuth = init.headers?.Authorization || null;
+      if (apiMode === 'rate_limit') {
+        return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), { status: 403 });
+      }
+      if (apiMode === 'scoped_404') {
+        return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+      }
+      throw new Error('network down');
+    }
+    if (u === 'https://github.com/someone/app/releases/latest') {
+      if (webMode === 'ok') {
+        return new Response(null, {
+          status: 302,
+          headers: { Location: 'https://github.com/someone/app/releases/tag/v1.3.0' },
+        });
+      }
+      return new Response('unavailable', { status: 503 });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  // 1. 403 rate limit on api.github.com -> automatically falls back to github.com/releases/latest 302 redirect.
+  const checker = createUpdateChecker({
+    currentVersion: '1.1.0',
+    repo: 'someone/app',
+    fetchImpl,
+    now: () => nowMs,
+  });
+  await checker.refresh({ force: true });
+  const s1 = checker.status();
+  assert.equal(s1.updateAvailable, true);
+  assert.equal(s1.latest, '1.3.0');
+  assert.equal(s1.url, 'https://github.com/someone/app/releases/tag/v1.3.0');
+  assert.equal(s1.lastCheckOk, true);
+  assert.equal(s1.checkError, null);
+  assert.ok(seenUrls.some((c) => c.url === 'https://github.com/someone/app/releases/latest' && c.redirect === 'manual'));
+
+  // 2. Repo-scoped token getting 404 on upstream repo still falls back to public web redirect and never leaks token.
+  apiMode = 'scoped_404';
+  const SECRET_TOK = 'github_pat_NEVER_LEAK_UPDATE_CHECK';
+  const authChecker = createUpdateChecker({
+    currentVersion: '1.1.0',
+    repo: 'someone/app',
+    getGithubToken: () => SECRET_TOK,
+    fetchImpl,
+    now: () => nowMs,
+  });
+  await authChecker.refresh({ force: true });
+  assert.equal(seenAuth, `Bearer ${SECRET_TOK}`);
+  const s2 = authChecker.status();
+  assert.equal(s2.updateAvailable, true);
+  assert.equal(s2.latest, '1.3.0');
+  assert.ok(!JSON.stringify(s2).includes(SECRET_TOK));
+
+  // 3. When both API and web redirect fail, lastCheckOk is false, checkError is set,
+  //    and immediate manual retry (within 60s) is NOT blocked by cooldown.
+  apiMode = 'rate_limit';
+  webMode = 'fail';
+  const failChecker = createUpdateChecker({
+    currentVersion: '1.1.0',
+    repo: 'someone/app',
+    fetchImpl,
+    now: () => nowMs,
+  });
+  await failChecker.refresh({ force: true });
+  const failed = failChecker.status();
+  assert.equal(failed.updateAvailable, false);
+  assert.equal(failed.lastCheckOk, false);
+  assert.match(failed.checkError || '', /rate-limited/i);
+
+  // 2 seconds later, web recovers -> immediate manual retry succeeds without waiting 60s!
+  nowMs += 2_000;
+  webMode = 'ok';
+  await failChecker.refresh({ force: true });
+  const recovered = failChecker.status();
+  assert.equal(recovered.updateAvailable, true);
+  assert.equal(recovered.latest, '1.3.0');
+  assert.equal(recovered.lastCheckOk, true);
+  assert.equal(recovered.checkError, null);
+});
