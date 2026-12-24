@@ -201,6 +201,7 @@ export async function startDesktopRuntime({
   delete runtimeEnv.DATABASE_PATH;
   runtimeEnv.HOST = host;
   runtimeEnv.PORT = String(chosenPort);
+  runtimeEnv.PFD_INSTALL_METHOD = 'desktop';
 
   let createRuntime = createRuntimeImpl;
   if (!createRuntime) {

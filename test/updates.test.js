@@ -105,3 +105,190 @@ test('an existing database is backed up before an update changes it', () => {
   assert.equal(backups().length, 1);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('normalizeGithubRepo strips embedded credentials and resolveInstallContext maps every host', async () => {
+  const { normalizeGithubRepo, resolveInstallContext } = await import('../src/updatesCore.js');
+
+  assert.equal(normalizeGithubRepo('alice/my-fork'), 'alice/my-fork');
+  assert.equal(normalizeGithubRepo('https://x-access-token:ghs_secret123@github.com/alice/my-fork.git'), 'alice/my-fork');
+  assert.equal(normalizeGithubRepo('git@github.com:danielaicc/personal-finance-dashboard.git'), 'danielaicc/personal-finance-dashboard');
+  assert.equal(normalizeGithubRepo('https://evil.example.com/alice/my-fork'), null);
+  assert.equal(normalizeGithubRepo('javascript:alert(1)'), null);
+
+  const cf = resolveInstallContext({
+    cloudHost: 'Cloudflare Workers',
+    upstreamRepo: 'danielaicc/live-financial-dashboard',
+    deployRepo: 'alice/my-finance-fork',
+  });
+  assert.equal(cf.installMethod, 'cloudflare');
+  assert.equal(cf.deployRepoUrl, 'https://github.com/alice/my-finance-fork');
+  assert.equal(cf.syncActionsUrl, 'https://github.com/alice/my-finance-fork/actions');
+  assert.equal(cf.manageUrl, 'https://dash.cloudflare.com/');
+
+  const desktop = resolveInstallContext({ env: { PFD_INSTALL_METHOD: 'desktop' } });
+  assert.equal(desktop.installMethod, 'desktop');
+
+  const docker = resolveInstallContext({ env: { PFD_DOCKER: '1' } });
+  assert.equal(docker.installMethod, 'docker');
+
+  const render = resolveInstallContext({
+    cloudHost: 'Render',
+    env: { RENDER_SERVICE_ID: 'srv-abc123', RENDER_GIT_REPO_SLUG: 'alice/live-financial-dashboard' },
+    upstreamRepo: 'danielaicc/live-financial-dashboard',
+  });
+  assert.equal(render.installMethod, 'render');
+  assert.equal(render.manageUrl, 'https://dashboard.render.com/web/srv-abc123');
+  assert.equal(render.deployRepoUrl, 'https://github.com/alice/live-financial-dashboard');
+
+  const railway = resolveInstallContext({
+    cloudHost: 'Railway',
+    env: { RAILWAY_PROJECT_ID: 'proj_123', RAILWAY_GIT_REPO_OWNER: 'alice', RAILWAY_GIT_REPO_NAME: 'finance' },
+    upstreamRepo: 'danielaicc/live-financial-dashboard',
+  });
+  assert.equal(railway.installMethod, 'railway');
+  assert.equal(railway.manageUrl, 'https://railway.com/project/proj_123');
+  assert.equal(railway.syncActionsUrl, 'https://github.com/alice/finance/actions');
+
+  const fly = resolveInstallContext({ cloudHost: 'Fly.io', env: { FLY_APP_NAME: 'my-fin-app' } });
+  assert.equal(fly.installMethod, 'fly');
+  assert.equal(fly.manageUrl, 'https://fly.io/apps/my-fin-app');
+});
+
+test('GET /api/version?refresh=1 respects manual refresh cooldown and returns updated version', async () => {
+  let nowMs = 1_750_000_000_000;
+  let tag = 'v1.0.0';
+  let calls = 0;
+  const updates = createUpdateChecker({
+    currentVersion: '1.0.0',
+    repo: 'someone/app',
+    now: () => nowMs,
+    fetchImpl: async () => {
+      calls += 1;
+      return { ok: true, json: async () => ({ tag_name: tag }) };
+    },
+  });
+  const app = createApp({ db: openDatabase(':memory:'), plaid: createFakePlaid({ env: 'sandbox' }), updates });
+  const server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const r1 = await (await fetch(`${base}/api/version?refresh=1`)).json();
+    assert.equal(r1.updateAvailable, false);
+    assert.equal(calls, 1);
+
+    // Immediate second refresh within 60s cooldown does not hammer GitHub.
+    tag = 'v1.5.0';
+    nowMs += 5_000;
+    const r2 = await (await fetch(`${base}/api/version?refresh=1`)).json();
+    assert.equal(r2.updateAvailable, false);
+    assert.equal(calls, 1);
+
+    // After cooldown expires, manual refresh fetches and reports the new version.
+    nowMs += 65_000;
+    const r3 = await (await fetch(`${base}/api/version?refresh=1`)).json();
+    assert.equal(r3.updateAvailable, true);
+    assert.equal(r3.latest, '1.5.0');
+    assert.equal(calls, 2);
+  } finally {
+    server.close();
+  }
+});
+
+test('browser UI: update banner pops up with platform-specific actions, dismisses per version, re-checks on demand, and has zero mobile overflow', { timeout: 60_000 }, async (t) => {
+  const { createCdpClient, requireChrome } = await import('./cdp-helper.js');
+  const chromePath = requireChrome(t);
+  if (!chromePath) return;
+
+  let currentPayload = {
+    current: '1.1.0',
+    checking: true,
+    latest: '1.2.0',
+    updateAvailable: true,
+    url: 'https://github.com/danielaicc/live-financial-dashboard/releases/tag/v1.2.0',
+    releasesUrl: 'https://github.com/danielaicc/live-financial-dashboard/releases',
+    cloudHost: 'Cloudflare Workers',
+    installMethod: 'cloudflare',
+    deployRepo: 'alice/personal-finance-dashboard',
+    deployRepoUrl: 'https://github.com/alice/personal-finance-dashboard',
+    syncActionsUrl: 'https://github.com/alice/personal-finance-dashboard/actions',
+    manageUrl: 'https://dash.cloudflare.com/',
+    checkedAt: '2026-12-24T00:00:00.000Z',
+  };
+  let refreshCalls = 0;
+  const updates = {
+    status: () => currentPayload,
+    refresh: async () => { refreshCalls += 1; },
+  };
+
+  const db = openDatabase(':memory:');
+  const app = createApp({ db, plaid: createFakePlaid({ env: 'production', enabled: false }), updates });
+  const server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cdp;
+
+  try {
+    cdp = await createCdpClient(chromePath, { signal: t.signal });
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await cdp.send('Page.navigate', { url: `${base}/#/overview` });
+    await cdp.waitFor(`document.querySelector('#update-banner')?.hidden === false`);
+
+    // 1. Cloudflare banner pops up on Overview and modal shows Sync on GitHub, Actions, Cloudflare, Release notes.
+    await cdp.evalJs(`document.querySelector('#update-banner-open').click()`);
+    await cdp.waitFor(`Boolean(document.querySelector('#update-dlg')?.open)`);
+    const cfModal = await cdp.evalJs(`({
+      title: document.querySelector('#update-dlg-title')?.textContent,
+      links: [...document.querySelectorAll('#update-dlg-actions a')].map((a) => ({ text: a.textContent, href: a.href })),
+    })`);
+    assert.equal(cfModal.title, 'Update to version 1.2.0');
+    assert.deepEqual(
+      cfModal.links.map((l) => l.text),
+      ['Sync on GitHub', 'Open GitHub Actions', 'Open Cloudflare', "See what's new"]
+    );
+    assert.equal(cfModal.links[0].href, 'https://github.com/alice/personal-finance-dashboard');
+    assert.equal(cfModal.links[1].href, 'https://github.com/alice/personal-finance-dashboard/actions');
+
+    // Close modal restores focus to opener.
+    await cdp.evalJs(`document.querySelector('#update-dlg-actions button').click()`);
+    await cdp.waitFor(`!document.querySelector('#update-dlg')?.open`);
+    assert.equal(await cdp.evalJs(`document.activeElement?.id`), 'update-banner-open');
+
+    // Dismissing banner hides it while keeping #update-pill and Banks & sync card visible.
+    await cdp.evalJs(`document.querySelector('#update-banner-dismiss').click()`);
+    assert.equal(await cdp.evalJs(`document.querySelector('#update-banner').hidden`), true);
+    assert.equal(await cdp.evalJs(`document.querySelector('#update-pill').hidden`), false);
+
+    // Go to Banks & sync, switch mock to local install, click Check for updates -> refreshes & re-opens banner with ./update.sh command!
+    currentPayload = {
+      ...currentPayload,
+      cloudHost: null,
+      installMethod: 'local',
+      deployRepo: null,
+      deployRepoUrl: null,
+      syncActionsUrl: null,
+      manageUrl: null,
+    };
+    await cdp.evalJs(`location.hash = '#/settings'`);
+    await cdp.waitFor(`document.querySelector('[data-view="settings"]')?.hidden === false && document.querySelector('#check-updates-btn')?.hidden === false`);
+    await cdp.evalJs(`document.querySelector('#check-updates-btn').click()`);
+    await cdp.waitFor(`document.querySelector('#update-banner')?.hidden === false && document.querySelector('#update-note .update-cmd code')?.textContent === './update.sh'`);
+    assert.equal(refreshCalls, 1);
+
+    // Mobile (390x844 and 320x700): update banner visible with zero horizontal overflow.
+    for (const vp of [{ width: 390, height: 844 }, { width: 320, height: 700 }]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: vp.width, height: vp.height, deviceScaleFactor: 2, mobile: true });
+      await cdp.evalJs(`location.hash = '#/overview'`);
+      await cdp.waitFor(`document.querySelector('[data-view="overview"]')?.hidden === false`);
+      const m = await cdp.evalJs(`({
+        bannerVisible: document.querySelector('#update-banner')?.hidden === false,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      })`);
+      assert.equal(m.bannerVisible, true);
+      assert.ok(m.scrollWidth <= m.innerWidth, `Update banner overflowed at ${vp.width}px (${m.scrollWidth} > ${m.innerWidth})`);
+    }
+  } finally {
+    await cdp?.close();
+    server.close();
+    db.close();
+  }
+});
+

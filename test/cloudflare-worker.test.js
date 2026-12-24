@@ -172,7 +172,7 @@ async function loadBundledControllerFactory() {
         if (a.path === 'cf:config') return { contents: 'export const ROOT_DIR = "";' };
         if (a.path === 'cf:migrations') return { contents: `export default ${JSON.stringify(migrations)};` };
         if (a.path === 'cf:package-info') {
-          return { contents: 'export const APP_VERSION = "1.1.0"; export const APP_REPO = "danielaicc/live-financial-dashboard";' };
+          return { contents: 'export const APP_VERSION = "1.1.0"; export const APP_REPO = "danielaicc/live-financial-dashboard"; export const APP_DEPLOY_REPO = null;' };
         }
         if (a.path === 'cf:mcp-ui') {
           return {
@@ -2191,6 +2191,80 @@ test('Cloudflare Worker: renaming a bank connection persists across portable bac
   const meta2 = await (await ctrl2.fetch(makeReq('/api/meta', { cookie: cookie2 }))).json();
   assert.equal(meta2.accounts[0].institution, 'Chase — Business');
 });
+
+test('Cloudflare Worker: GET /api/version checks GitHub Releases, caches across DO hibernation, and respects DEPLOY_REPO and UPDATE_CHECK=false', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const storage = createFakeDoStorage();
+  t.after(() => {
+    try {
+      storage.raw.close();
+    } catch {
+      // Ignore close errors.
+    }
+    cleanup();
+  });
+
+  let nowMs = 1_750_000_000_000;
+  let githubCalls = 0;
+  let releaseTag = 'v9.4.0';
+  const fakeFetch = async (url) => {
+    if (String(url).includes('api.github.com/repos/')) {
+      githubCalls += 1;
+      return Response.json({ tag_name: releaseTag });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const env = {
+    APP_PASSWORD: PASSWORD,
+    ASSETS: createFakeAssets(),
+    DEPLOY_REPO: 'alice/my-finance-worker',
+  };
+
+  const ctrl1 = createDashboardController({ storage }, env, { fetchImpl: fakeFetch, now: () => nowMs });
+  const loginRes = await ctrl1.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie = extractCookie(loginRes);
+
+  const v1 = await (await ctrl1.fetch(makeReq('/api/version', { cookie }))).json();
+  assert.equal(githubCalls, 1);
+  assert.equal(v1.checking, true);
+  assert.equal(v1.updateAvailable, true);
+  assert.equal(v1.latest, '9.4.0');
+  assert.equal(v1.cloudHost, 'Cloudflare Workers');
+  assert.equal(v1.installMethod, 'cloudflare');
+  assert.equal(v1.deployRepo, 'alice/my-finance-worker');
+  assert.equal(v1.deployRepoUrl, 'https://github.com/alice/my-finance-worker');
+  assert.equal(v1.syncActionsUrl, 'https://github.com/alice/my-finance-worker/actions');
+  assert.equal(v1.manageUrl, 'https://dash.cloudflare.com/');
+
+  // Recreate controller on the same DO storage (simulating DO hibernation): must serve cached result without calling GitHub again.
+  nowMs += 10 * 60 * 1000;
+  const ctrl2 = createDashboardController({ storage }, env, { fetchImpl: fakeFetch, now: () => nowMs });
+  const v2 = await (await ctrl2.fetch(makeReq('/api/version', { cookie }))).json();
+  assert.equal(githubCalls, 1, 'cached update check in cf_settings should survive DO hibernation');
+  assert.equal(v2.updateAvailable, true);
+  assert.equal(v2.latest, '9.4.0');
+
+  // Manual ?refresh=1 after 60s cooldown picks up a newer release.
+  releaseTag = 'v9.5.0';
+  const v3 = await (await ctrl2.fetch(makeReq('/api/version?refresh=1', { cookie }))).json();
+  assert.equal(githubCalls, 2);
+  assert.equal(v3.latest, '9.5.0');
+
+  // UPDATE_CHECK=false disables update checks completely.
+  const ctrlOff = createDashboardController(
+    { storage },
+    { ...env, UPDATE_CHECK: 'false' },
+    { fetchImpl: fakeFetch, now: () => nowMs + 48 * 60 * 60 * 1000 }
+  );
+  const vOff = await (await ctrlOff.fetch(makeReq('/api/version?refresh=1', { cookie }))).json();
+  assert.equal(githubCalls, 2);
+  assert.equal(vOff.checking, false);
+  assert.equal(vOff.updateAvailable, false);
+});
+
 
 
 

@@ -1,0 +1,144 @@
+name: Sync upstream updates (PR)
+
+# Optional update helper for forks and Cloudflare Workers / Railway deployments.
+# Checks danielaicc/live-financial-dashboard weekly (and on manual "Run workflow")
+# and opens a pull request with the new release so you can review and merge in
+# one click. Never runs on the upstream repository itself.
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'What to sync from upstream'
+        required: false
+        default: release
+        type: choice
+        options:
+          - release
+          - main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream-pr
+  cancel-in-progress: false
+
+jobs:
+  sync-pr:
+    if: github.repository != 'danielaicc/live-financial-dashboard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Skip scheduled run if a custom sync-upstream.yml workflow exists
+        id: guard
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] && [ -f ".github/workflows/sync-upstream.yml" ]; then
+            echo "Custom .github/workflows/sync-upstream.yml detected; skipping scheduled PR sync."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node 22
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check upstream for updates
+        id: check
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          TARGET_MODE: ${{ inputs.target || 'release' }}
+        run: |
+          DEFAULT_BRANCH="${{ github.event.repository.default_branch || 'main' }}"
+          echo "base=$DEFAULT_BRANCH" >> "$GITHUB_OUTPUT"
+
+          git remote add upstream https://github.com/danielaicc/live-financial-dashboard.git
+          git remote set-url --push upstream no_push
+          git fetch --tags upstream main
+
+          TARGET_REF="upstream/main"
+          LABEL="latest upstream main"
+          RELEASE_URL="https://github.com/danielaicc/live-financial-dashboard/releases"
+          if [ "$TARGET_MODE" = "release" ]; then
+            NEWEST_TAG=$(git tag --merged upstream/main --list 'v[0-9]*' --sort=-v:refname | head -n1 || true)
+            if [ -n "$NEWEST_TAG" ]; then
+              TARGET_REF="$NEWEST_TAG"
+              LABEL="$NEWEST_TAG"
+              RELEASE_URL="https://github.com/danielaicc/live-financial-dashboard/releases/tag/$NEWEST_TAG"
+            fi
+          fi
+
+          if git merge-base --is-ancestor "$TARGET_REF" HEAD; then
+            echo "Already up to date with $LABEL."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          COUNT=$(git rev-list --count HEAD.."$TARGET_REF")
+          echo "Found $COUNT incoming commit(s) from $LABEL."
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "target_ref=$TARGET_REF" >> "$GITHUB_OUTPUT"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Merge upstream into sync branch and verify Cloudflare build
+        if: steps.guard.outputs.skip != 'true' && steps.check.outputs.changed == 'true'
+        env:
+          TARGET_REF: ${{ steps.check.outputs.target_ref }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B chore/sync-upstream
+          git merge --no-edit "$TARGET_REF"
+          npm ci --no-audit --no-fund
+          npm run cf:build
+
+      - name: Push sync branch and open or update PR
+        if: steps.guard.outputs.skip != 'true' && steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ steps.check.outputs.base }}
+          LABEL: ${{ steps.check.outputs.label }}
+          COUNT: ${{ steps.check.outputs.count }}
+          RELEASE_URL: ${{ steps.check.outputs.release_url }}
+        run: |
+          git fetch origin chore/sync-upstream 2>/dev/null || true
+          git push --force-with-lease origin chore/sync-upstream
+
+          TITLE="Update dashboard from upstream ($LABEL)"
+          BODY="$(cat <<EOF
+          Syncs **$COUNT** commit(s) from upstream \`danielaicc/live-financial-dashboard\` (**$LABEL**).
+
+          - Release notes: $RELEASE_URL
+          - Verified \`npm run cf:build\` passes cleanly.
+          - Merging this pull request automatically triggers your connected Cloudflare Workers or Railway deploy while keeping your database and settings intact.
+          EOF
+          )"
+
+          EXISTING=$(gh pr list --head chore/sync-upstream --state open --json number --jq '.[0].number' 2>/dev/null || true)
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "$TITLE" --body "$BODY"
+          elif ! gh pr create --base "$BASE_BRANCH" --head chore/sync-upstream --title "$TITLE" --body "$BODY"; then
+            COMPARE_URL="https://github.com/${{ github.repository }}/compare/${BASE_BRANCH}...chore/sync-upstream?expand=1"
+            echo "Branch chore/sync-upstream was pushed, but GitHub Actions does not have permission to open pull requests on this repository."
+            echo "Open the PR in one click: $COMPARE_URL"
+            {
+              echo "### Upstream update ready ($LABEL)"
+              echo "GitHub Actions pushed \`chore/sync-upstream\` with **$COUNT** commit(s), but opening PRs from Actions is disabled in repository settings."
+              echo ""
+              echo "- [Create Pull Request on GitHub]($COMPARE_URL)"
+              echo "- To allow automatic PR creation next time: **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

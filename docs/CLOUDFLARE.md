@@ -150,11 +150,18 @@ If you want an email one-time code, Google SSO, or passkey prompt *in front of* 
 
 ## Updating to a newer version
 
-Because the **Deploy to Cloudflare** button creates a fork in your GitHub account:
+Your Worker checks GitHub Releases at most once a day (cached inside your Durable Object's SQLite storage so it survives restarts without repeating requests) and pops up an **Update available** banner inside the dashboard whenever a new release ships. You can also click **Check for updates** at the bottom of **Banks & sync** anytime.
 
-1. Open your fork on GitHub.
-2. Click **Sync fork → Update branch**.
-3. Cloudflare automatically rebuilds (`npm run cf:build`) and redeploys your Worker while keeping all your data inside `FinanceDashboardDO` intact.
+Because the **Deploy to Cloudflare** button creates a fork in your GitHub account, you have two easy ways to apply updates:
+
+1. **One-click GitHub Sync fork:**
+   - Click **Sync on GitHub** from the in-app update popup (or open your fork on GitHub).
+   - Click **Sync fork → Update branch**.
+   - Cloudflare automatically rebuilds (`npm run cf:build`) and redeploys your Worker while keeping all your data inside `FinanceDashboardDO` intact.
+2. **Automatic weekly Sync PR (built-in GitHub Action):**
+   - Your fork includes `.github/workflows/sync-upstream-pr.yml` (**Sync upstream updates (PR)**).
+   - In your fork's **Actions** tab, enable workflows (and under **Settings → Actions → General**, allow GitHub Actions to create pull requests).
+   - Every Monday — or whenever you click **Run workflow** — it checks upstream, verifies `npm run cf:build`, and opens a Pull Request ready for 1-click merge.
 
 New database migrations in `src/db/migrations/` run automatically on the first request after deploy.
 
@@ -167,6 +174,8 @@ New database migrations in `src/db/migrations/` run automatically on the first r
 | `APP_PASSWORD` | Secret | *(required)* | Dashboard & MCP OAuth password (min 12 chars) |
 | `ALLOWED_HOSTS` | Variable | *(auto)* | Extra comma-separated hostnames (e.g. custom domain) |
 | `PUBLIC_URL` | Variable | *(auto)* | Override public HTTPS origin for Hosted Link & MCP |
+| `UPDATE_CHECK` | Variable | `true` | Set to `false` to disable in-app GitHub release update checks |
+| `DEPLOY_REPO` | Variable | *(auto)* | Override your GitHub `owner/repo` linked from the in-app update popup |
 | `PLAID_CLIENT_ID` | Secret | — | Optional env-managed Plaid client ID |
 | `PLAID_SECRET` | Secret | — | Optional env-managed Plaid secret |
 | `PLAID_ENV` | Variable | `production` | `production` or `sandbox` |

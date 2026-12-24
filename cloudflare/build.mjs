@@ -1,9 +1,11 @@
 // Bundles `cloudflare/worker.js` into `cloudflare/dist/worker.js` for Cloudflare Workers.
 // Run with: npm run cf:build
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { normalizeGithubRepo } from '../src/updatesCore.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(here);
@@ -12,7 +14,23 @@ const outfile = path.join(outDir, 'worker.js');
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const repoUrl = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url || '';
-const repoName = /github\.com[/:]([^/]+\/[^/.]+)/.exec(repoUrl)?.[1] ?? null;
+const repoName = normalizeGithubRepo(repoUrl);
+
+function detectDeployRepo() {
+  const fromEnv = normalizeGithubRepo(process.env.DEPLOY_REPO || process.env.DEPLOY_REPO_URL || '');
+  if (fromEnv) return fromEnv;
+  try {
+    const origin = execFileSync('git', ['config', '--get', 'remote.origin.url'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return normalizeGithubRepo(origin);
+  } catch {
+    return null;
+  }
+}
+const deployRepoName = detectDeployRepo();
 
 function buildDashboardUiHtml() {
   const templatePath = path.join(root, 'src/mcp/ui/dashboard.html');
@@ -89,7 +107,7 @@ const swaps = {
       }
       if (a.path === 'cf:package-info') {
         return {
-          contents: `export const APP_VERSION = ${JSON.stringify(pkg.version)};\nexport const APP_REPO = ${JSON.stringify(repoName)};`,
+          contents: `export const APP_VERSION = ${JSON.stringify(pkg.version)};\nexport const APP_REPO = ${JSON.stringify(repoName)};\nexport const APP_DEPLOY_REPO = ${JSON.stringify(deployRepoName)};`,
         };
       }
       if (a.path === 'cf:mcp-ui') {

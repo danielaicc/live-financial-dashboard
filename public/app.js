@@ -6112,6 +6112,7 @@ function paletteSource() {
   report('Income this year', { range: 'ytd', type: 'income' });
   add('Actions', 'Sync now', 'sync', () => syncNow());
   add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid connect' });
+  if (versionInfo?.checking) add('Actions', 'Check for updates', 'info', () => checkForUpdatesNow(), { keywords: 'version release upgrade' });
   add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });
   add('Actions', 'Add a loan or gift', 'loans', () => { go('loans'); setTimeout(() => { $('me-form-wrap').open = true; }, 50); });
   add('Actions', 'Customize the overview', 'edit', () => { go('overview'); setTimeout(() => setEditing(true), 50); });
@@ -7285,24 +7286,252 @@ fetch('/api/session').then((r) => r.json()).then(({ remote }) => {
   }
 }).catch(() => {});
 
-// Show the installed version, and say so when a newer release is out.
-fetch('/api/version').then((r) => r.json()).then((v) => {
-  if (!v.current) return;
-  $('version-line').textContent = v.updateAvailable
-    ? `Version ${v.current} installed.`
-    : `Version ${v.current}${v.checking ? '. You will see a note here when a newer one is out.' : ''}`;
-  if (!v.updateAvailable) return;
-  $('update-pill').hidden = false;
+// Show the installed version, pop up an update banner when a newer release is
+// out, and give platform-specific update actions for however this copy runs.
+const DISMISSED_UPDATE_KEY = 'pfdDismissedUpdate';
+let versionInfo = null;
+let updateDialogOpener = null;
+
+function safeHttpsButton(url, label, className = 'button') {
+  if (typeof url !== 'string' || !url.startsWith('https://')) return null;
+  return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: className, text: label });
+}
+
+function buildUpdateGuide(v) {
+  const method = v.installMethod || (v.cloudHost ? 'cloud' : 'local');
+  const releaseUrl = v.url || v.releasesUrl;
+  const links = [];
+  let summary = '';
+  let steps = '';
+  let command = null;
+
+  if (method === 'cloudflare') {
+    summary = 'Sync your GitHub repo so Cloudflare Workers rebuilds and deploys the update.';
+    steps = v.deployRepo
+      ? `Your Cloudflare Worker deploys from ${v.deployRepo}. Open your repo on GitHub and click Sync fork → Update branch (or run its Sync upstream workflow under Actions). Cloudflare rebuilds automatically while keeping your database intact.`
+      : 'Open your fork of this repository on GitHub and click Sync fork → Update branch (or run its Sync upstream workflow under Actions). Cloudflare Workers rebuilds automatically while keeping your database intact.';
+    if (v.deployRepoUrl) links.push({ url: v.deployRepoUrl, label: 'Sync on GitHub', primary: true });
+    if (v.syncActionsUrl) links.push({ url: v.syncActionsUrl, label: 'Open GitHub Actions', primary: !v.deployRepoUrl });
+    if (v.manageUrl) links.push({ url: v.manageUrl, label: 'Open Cloudflare', primary: links.length === 0 });
+  } else if (method === 'desktop') {
+    summary = 'Download the latest installer from GitHub Releases to update the desktop app.';
+    steps = 'Download the newest installer for your computer and install it over this copy. Your private data folder and settings stay untouched.';
+    if (releaseUrl) links.push({ url: releaseUrl, label: `Download v${v.latest}`, primary: true });
+  } else if (method === 'render') {
+    summary = 'Redeploy from your Render dashboard to pick up the new release.';
+    steps = 'Open your service on Render and click Manual Deploy → Deploy latest commit. Your saved disk and settings stay intact.';
+    if (v.manageUrl) links.push({ url: v.manageUrl, label: 'Open Render', primary: true });
+    if (v.deployRepoUrl) links.push({ url: v.deployRepoUrl, label: 'Open GitHub repo', primary: false });
+  } else if (method === 'railway') {
+    summary = 'Sync your GitHub fork so Railway rebuilds with the new release.';
+    steps = v.deployRepo
+      ? `Open ${v.deployRepo} on GitHub and click Sync fork → Update branch (or run its Sync upstream workflow under Actions). Railway rebuilds automatically while keeping your /app/data volume.`
+      : 'Open your fork on GitHub and click Sync fork → Update branch. Railway rebuilds automatically while keeping your /app/data volume.';
+    if (v.deployRepoUrl) links.push({ url: v.deployRepoUrl, label: 'Sync on GitHub', primary: true });
+    if (v.syncActionsUrl) links.push({ url: v.syncActionsUrl, label: 'Open GitHub Actions', primary: false });
+    if (v.manageUrl) links.push({ url: v.manageUrl, label: 'Open Railway', primary: links.length === 0 });
+  } else if (method === 'fly') {
+    summary = 'Pull the new release and redeploy to Fly.io.';
+    steps = 'In a terminal inside the app folder, pull the newest release and run fly deploy. Your Fly volume stays untouched.';
+    command = 'git pull && fly deploy';
+    if (v.manageUrl) links.push({ url: v.manageUrl, label: 'Open Fly.io', primary: false });
+  } else if (method === 'docker') {
+    summary = 'Run ./update.sh in the app folder to rebuild and restart Docker.';
+    steps = 'In a terminal inside the app folder on your computer or server, run ./update.sh (or git pull && docker compose up -d --build). Your Docker volume and .env stay untouched.';
+    command = './update.sh';
+  } else if (v.cloudHost) {
+    summary = `Redeploy the app from your ${v.cloudHost} dashboard.`;
+    steps = `Open your ${v.cloudHost} dashboard to redeploy the newest release. Your data and settings are kept.`;
+    if (v.manageUrl) links.push({ url: v.manageUrl, label: `Open ${v.cloudHost}`, primary: true });
+  } else {
+    summary = 'Run ./update.sh in the app folder to install the update.';
+    steps = 'Open a terminal in the app folder and run ./update.sh. It downloads the release, updates dependencies, saves a database backup before any schema change, and restarts the background service if installed.';
+    command = './update.sh';
+  }
+
+  return { summary, steps, command, links, releaseUrl };
+}
+
+function buildCommandRow(command) {
+  const copyBtn = h('button', {
+    type: 'button',
+    class: 'small',
+    text: 'Copy command',
+    onclick: async () => {
+      const ok = await copyText(command);
+      showMessage(ok ? `Copied "${command}" to clipboard.` : 'Could not copy automatically — select the command and copy it.', !ok);
+    },
+  });
+  return h('div', { class: 'update-cmd' }, h('code', { text: command }), copyBtn);
+}
+
+function closeUpdateDialog() {
+  const dlg = $('update-dlg');
+  if (dlg?.open) dlg.close();
+  const opener = updateDialogOpener;
+  updateDialogOpener = null;
+  if (opener && opener.isConnected && typeof opener.focus === 'function') {
+    opener.focus();
+  }
+}
+
+function openUpdateDialog(v = versionInfo, openerEl = null) {
+  if (!v?.updateAvailable) return;
+  const dlg = $('update-dlg');
+  if (!dlg) return;
+  if (openerEl && !dlg.contains(openerEl)) {
+    updateDialogOpener = openerEl;
+  } else if (document.activeElement && document.activeElement !== document.body && !dlg.contains(document.activeElement)) {
+    updateDialogOpener = document.activeElement;
+  }
+  const guide = buildUpdateGuide(v);
+  $('update-dlg-title').textContent = `Update to version ${v.latest}`;
+
+  const bodyNodes = [
+    h('p', { class: 'muted', text: `Installed: v${v.current} → Latest: v${v.latest}. Your data and settings are kept, and a backup is saved before any database change.` }),
+    h('p', { text: guide.steps }),
+  ];
+  if (guide.command) bodyNodes.push(buildCommandRow(guide.command));
+  $('update-dlg-body').replaceChildren(...bodyNodes);
+
+  const actionNodes = [];
+  for (const item of guide.links) {
+    const btn = safeHttpsButton(item.url, item.label, item.primary ? 'button primary' : 'button');
+    if (btn) actionNodes.push(btn);
+  }
+  const notesAlreadyLinked = guide.links.some((item) => item.url === guide.releaseUrl);
+  if (guide.releaseUrl && !notesAlreadyLinked) {
+    const notesBtn = safeHttpsButton(guide.releaseUrl, 'See what\'s new', 'button');
+    if (notesBtn) actionNodes.push(notesBtn);
+  }
+  actionNodes.push(h('button', { type: 'button', class: 'ghost', text: 'Close', onclick: () => closeUpdateDialog() }));
+  $('update-dlg-actions').replaceChildren(...actionNodes);
+
+  if (!dlg.open) dlg.showModal();
+  (dlg.querySelector('.actions a.primary, .actions button.primary, .update-cmd button, .actions a, .actions button'))?.focus();
+}
+
+$('update-dlg')?.addEventListener('cancel', (e) => {
+  e.preventDefault();
+  closeUpdateDialog();
+});
+
+function applyVersionInfo(v, { revealBanner = false } = {}) {
+  versionInfo = v;
+  const versionLine = $('version-line');
+  const checkBtn = $('check-updates-btn');
+  const pill = $('update-pill');
+  const pill2 = $('update-pill-2');
+  const banner = $('update-banner');
   const note = $('update-note');
-  note.replaceChildren(
-    h('strong', { text: `Version ${v.latest} is available. ` }),
-    ...(v.cloudHost
-      ? [`To update, redeploy the app from your ${v.cloudHost} dashboard (see docs/CLOUD.md). `]
-      : ['To update, open a terminal in the app\'s folder and run ', h('code', { text: './update.sh' }), '. ']),
-    'Your data and settings are kept, and a backup is saved first. ',
-    h('a', { href: v.url, target: '_blank', rel: 'noopener', text: 'See what\'s new' }),
-  );
-  note.hidden = false;
+
+  if (!v?.current) {
+    if (checkBtn) checkBtn.hidden = true;
+    return;
+  }
+
+  if (versionLine) {
+    versionLine.textContent = v.updateAvailable
+      ? `Version ${v.current} installed (version ${v.latest} available).`
+      : `Version ${v.current}${v.checking ? ' installed.' : ''}`;
+  }
+  if (checkBtn) {
+    checkBtn.hidden = !v.checking;
+  }
+
+  if (!v.updateAvailable) {
+    if (pill) pill.hidden = true;
+    if (pill2) pill2.hidden = true;
+    if (banner) banner.hidden = true;
+    if (note) note.hidden = true;
+    return;
+  }
+
+  const guide = buildUpdateGuide(v);
+  for (const badge of [pill, pill2]) {
+    if (!badge) continue;
+    badge.hidden = false;
+    badge.textContent = `Update v${v.latest}`;
+    badge.onclick = (e) => {
+      e.preventDefault();
+      $('more-sheet')?.hidePopover?.();
+      openUpdateDialog(v, e.currentTarget);
+    };
+  }
+
+  let dismissedVersion = null;
+  try { dismissedVersion = localStorage.getItem(DISMISSED_UPDATE_KEY); } catch { dismissedVersion = null; }
+  if (revealBanner) {
+    try { localStorage.removeItem(DISMISSED_UPDATE_KEY); } catch { /* ignore */ }
+    dismissedVersion = null;
+  }
+
+  if (banner) {
+    $('update-banner-msg').replaceChildren(
+      h('strong', { text: `Version ${v.latest} is available. ` }),
+      guide.summary
+    );
+    const openBtn = $('update-banner-open');
+    openBtn.onclick = (e) => openUpdateDialog(v, e.currentTarget);
+    const dismissBtn = $('update-banner-dismiss');
+    dismissBtn.setAttribute('aria-label', `Dismiss update notice for version ${v.latest}`);
+    dismissBtn.onclick = () => {
+      try { localStorage.setItem(DISMISSED_UPDATE_KEY, String(v.latest)); } catch { /* ignore */ }
+      banner.hidden = true;
+    };
+    banner.hidden = dismissedVersion === String(v.latest);
+  }
+
+  if (note) {
+    const cardNodes = [
+      h('div', {},
+        h('strong', { text: `Version ${v.latest} is available. ` }),
+        guide.steps,
+        ' Your data and settings are kept, and a backup is saved first.'
+      ),
+    ];
+    if (guide.command) cardNodes.push(buildCommandRow(guide.command));
+    const cardActions = [];
+    for (const item of guide.links) {
+      const btn = safeHttpsButton(item.url, item.label, item.primary ? 'button primary small' : 'button small');
+      if (btn) cardActions.push(btn);
+    }
+    const notesAlreadyLinked = guide.links.some((item) => item.url === guide.releaseUrl);
+    if (guide.releaseUrl && !notesAlreadyLinked) {
+      const link = safeHttpsButton(guide.releaseUrl, 'See what\'s new', 'button small');
+      if (link) cardActions.push(link);
+    }
+    if (cardActions.length) cardNodes.push(h('div', { class: 'update-card-actions' }, ...cardActions));
+    note.replaceChildren(...cardNodes);
+    note.hidden = false;
+  }
+}
+
+async function checkForUpdatesNow(button = $('check-updates-btn')) {
+  const run = async () => {
+    try {
+      const res = await fetch('/api/version?refresh=1');
+      if (!res.ok) throw new Error('Could not check for updates right now.');
+      const v = await res.json();
+      applyVersionInfo(v, { revealBanner: true });
+      if (v.updateAvailable) {
+        showMessage(`Version ${v.latest} is available.`);
+      } else if (v.current) {
+        showMessage(`You are up to date (version ${v.current}).`);
+      }
+    } catch (err) {
+      showMessage(err.message || 'Could not check for updates right now.', true);
+    }
+  };
+  return button ? busy(button, run) : run();
+}
+
+if ($('check-updates-btn')) {
+  $('check-updates-btn').onclick = (e) => checkForUpdatesNow(e.currentTarget);
+}
+
+fetch('/api/version').then((r) => (r.ok ? r.json() : null)).then((v) => {
+  if (v) applyVersionInfo(v);
 }).catch(() => {});
 
 window.addEventListener('hashchange', () => route());

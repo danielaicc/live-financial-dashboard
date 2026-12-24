@@ -115,6 +115,16 @@
         </div>
         <button id="practice-back-btn" type="button" class="primary small">Back to my real data</button>
       </div>
+      <div id="update-banner" class="update-banner" role="region" aria-label="Update available" hidden>
+        <div class="update-banner-text">
+          <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+          <span id="update-banner-msg"></span>
+        </div>
+        <div class="update-banner-actions">
+          <button id="update-banner-open" type="button" class="primary small">How to update</button>
+          <button id="update-banner-dismiss" type="button" class="ghost small" aria-label="Dismiss update notice">Later</button>
+        </div>
+      </div>
       <p id="env-note" class="note" hidden></p>
 
       <!-- OVERVIEW -->
@@ -707,7 +717,7 @@
             <button id="link-btn" type="button" class="primary"><svg class="icon"><use href="#i-plus"/></svg>Add account</button>
           </div>
         </div>
-        <p id="update-note" class="note update" hidden></p>
+        <div id="update-note" class="note update update-card" hidden></div>
         <p id="plaid-off" class="note" hidden>Automatic bank linking is not turned on here. Until then, add transactions on the <a href="#/import">Import</a> page.</p>
         <p id="plaid-usage" class="note" hidden></p>
         <section class="panel" id="plaid-wizard-section" hidden>
@@ -746,7 +756,10 @@
           <span>APR details, file import, and diagnostics are in Advanced view.</span>
           <button type="button" class="link-btn" data-switch-mode="advanced">Switch to Advanced</button>
         </div>
-        <p id="version-line" class="muted version-line"></p>
+        <div class="version-bar">
+          <p id="version-line" class="muted version-line"></p>
+          <button id="check-updates-btn" type="button" class="ghost small" hidden>Check for updates</button>
+        </div>
       </div>
 
       <!-- DIAGNOSTICS -->
@@ -836,7 +849,7 @@
         <button type="button" role="radio" data-theme-set="dark" aria-label="Dark"><svg class="icon"><use href="#i-moon"/></svg></button>
       </div>
     </div>
-    <div class="sheet-row"><span id="env-badge-2" class="badge"></span><button type="button" class="ghost" id="signout-btn-2" hidden><svg class="icon"><use href="#i-logout"/></svg>Sign out</button></div>
+    <div class="sheet-row"><a id="update-pill-2" class="badge update" href="#/settings" hidden>Update available</a><span id="env-badge-2" class="badge"></span><button type="button" class="ghost" id="signout-btn-2" hidden><svg class="icon"><use href="#i-logout"/></svg>Sign out</button></div>
   </div>
 
   <!-- Jump-to palette -->
@@ -868,6 +881,15 @@
       <h2 id="link-dlg-title"></h2>
       <div id="link-dlg-body" class="link-dlg-body"></div>
       <div id="link-dlg-actions" class="actions"></div>
+    </div>
+  </dialog>
+
+  <!-- Update instructions dialog, filled in by app.js -->
+  <dialog id="update-dlg" class="ask update-dlg" aria-labelledby="update-dlg-title">
+    <div class="link-dlg-wrap">
+      <h2 id="update-dlg-title"></h2>
+      <div id="update-dlg-body" class="link-dlg-body"></div>
+      <div id="update-dlg-actions" class="actions"></div>
     </div>
   </dialog>
 

@@ -118,13 +118,13 @@ button, .button {
 }
 button:hover, .button:hover { background: var(--surface-2); }
 button:active:not(:disabled), .button:active { transform: scale(0.97); }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.primary:hover, .button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 button.ghost { background: transparent; border-color: transparent; color: var(--text); }
 button.ghost:hover { background: var(--surface-2); }
 button.danger { color: var(--neg); }
 button:disabled { opacity: 0.45; cursor: default; }
-button.small { height: 30px; padding: 0 10px; font-size: 13px; }
+button.small, .button.small { height: 30px; padding: 0 10px; font-size: 13px; }
 button.block { width: 100%; margin-top: 12px; }
 button.busy { position: relative; color: transparent !important; pointer-events: none; }
 button.busy::after { content: ""; position: absolute; width: 16px; height: 16px; border-radius: 50%; border: 2px solid currentColor; border-color: var(--on-accent) transparent var(--on-accent) var(--on-accent); animation: spin 0.7s linear infinite; }
@@ -681,6 +681,24 @@ table.stack td > .tag { align-self: flex-start; }
 .practice-banner-text { display: flex; align-items: flex-start; gap: 9px; flex: 1 1 260px; }
 .practice-banner-text .icon { flex: 0 0 auto; color: var(--accent-text); margin-top: 2px; }
 .practice-banner code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; padding: 1px 5px; border-radius: 5px; background: var(--surface); border: 1px solid var(--line); }
+
+.update-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 11px 16px; margin-bottom: 16px; border-radius: var(--r-sm, 10px); border: 1px solid color-mix(in oklch, var(--accent) 45%, var(--line)); background: var(--accent-soft); color: var(--text); font-size: 13.5px; line-height: 1.45; }
+.update-banner[hidden] { display: none; }
+.update-banner-text { display: flex; align-items: flex-start; gap: 9px; flex: 1 1 240px; min-width: 0; }
+.update-banner-text .icon { flex: 0 0 auto; color: var(--accent-text); margin-top: 2px; }
+.update-banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.update-card { display: grid; gap: 10px; color: var(--text); border: 1px solid color-mix(in oklch, var(--accent) 45%, var(--line)); }
+.update-card[hidden] { display: none; }
+.update-card-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.update-cmd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--line); }
+.update-cmd code { flex: 1 1 180px; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; overflow-x: auto; white-space: nowrap; }
+.version-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.version-bar .version-line { margin-top: 0; }
+.update-dlg .link-dlg-body { display: grid; gap: 12px; font-size: 14px; line-height: 1.5; }
+.update-dlg .link-dlg-body p { margin: 0; }
+@media (max-width: 600px) {
+  .update-banner-actions button, .update-card-actions .button, .update-card-actions button, #check-updates-btn { min-height: 44px; }
+}
 
 .wizard-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .wizard-head h2 { margin: 0; }

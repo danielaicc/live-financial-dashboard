@@ -7,6 +7,7 @@
  * environment.
  */
 import path from 'node:path';
+import { resolveInstallContext } from '../updatesCore.js';
 
 const VALID_ENVS = ['sandbox', 'production'];
 const VALID_MODES = ['real', 'sandbox'];
@@ -200,6 +201,7 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
     },
     // Set when a known cloud host runs the app (docs/CLOUD.md); updating differs there.
     cloudHost,
+    installContext: resolveInstallContext({ env, cloudHost }),
     // Look for a newer release once a day (UPDATE_CHECK=false turns it off).
     updateCheck: !/^(0|false|no|off)$/i.test((env.UPDATE_CHECK || '').trim()),
     port: Number(env.PORT || 3000),
