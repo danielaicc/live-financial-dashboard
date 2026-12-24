@@ -110,9 +110,7 @@ matter with real banks.
 
 ## Hand scripts
 
-The project has no browser test runner, so screen behaviour is checked by
-hand with these. Each is recorded as pass or fail with the date, the
-browser and the system.
+Automated headless Chrome tests (`test/screens.test.js` plus per-feature browser tests) now run in CI on Linux, macOS, and Windows covering every menu screen at desktop and phone widths, zero console errors, CSV import/undo, adding accounts by hand, Reports date ranges and CSV export, password sign-in/sign-out, and the built live demo (with screenshots uploaded on each PR). Hand scripts below remain only for what requires a person: clean OS machines, real phones, and real Plaid connections. Each is recorded as pass or fail with the date, the browser and the system.
 
 ### Front door (PR-01 to PR-03, PR-15)
 

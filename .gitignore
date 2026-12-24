@@ -23,3 +23,6 @@ cloudflare/dist/
 desktop/dist/
 desktop/node_modules/
 desktop/app-bundle/
+# Optional browser test screenshots (SAVE_SCREENSHOTS=1)
+test-screenshots/
+
