@@ -25,6 +25,7 @@ VOLUME /app/data
 # Inside a container the app must listen on every interface; the password is
 # then required on every page. docker-compose.yml decides what is published.
 ENV HOST=0.0.0.0
+ENV PFD_DOCKER=1
 EXPOSE 3000 3200 3100
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

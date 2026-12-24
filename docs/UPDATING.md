@@ -5,14 +5,20 @@ settings (`.env`) or your data (`data/`, or the Docker volume).
 
 ## How you find out
 
-The dashboard tells you. When a newer release is out, an **Update available**
-note appears in the sidebar and on the **Banks & sync** page, with a link to
-what changed. Your installed version is shown at the bottom of that page.
+The dashboard tells you on every install type (local Mac/PC, Desktop app,
+Docker, Cloudflare Workers, Render, Railway, and Fly.io). When a newer release
+is out, a dismissible **Version X.Y.Z is available** banner pops up at the top
+of the app with tailored update steps and direct links for however your copy
+runs, alongside an **Update** badge in the sidebar (and mobile **More** sheet)
+and a full card at the top of **Banks & sync**. Your installed version and a
+**Check for updates** button sit at the bottom of **Banks & sync**.
 
-To know this, the app asks GitHub once a day for this project's newest
-release number. That request contains nothing about you or your data, and
-nothing is ever downloaded or installed by itself. To turn it off, add
-`UPDATE_CHECK=false` to `.env` and restart.
+To know this, the app asks GitHub at most once a day for this project's newest
+release number (on Cloudflare Workers, the result is cached inside SQLite so
+restarts do not repeat the check). That request contains nothing about you or
+your data, and nothing is ever downloaded or installed by itself. To turn it
+off, set `UPDATE_CHECK=false` in `.env` (or as a Cloudflare Worker variable)
+and restart.
 
 ## Update with one command
 
@@ -37,11 +43,28 @@ Other options:
 ./update.sh --latest    # the very latest code, even if not released yet
 ```
 
-## On a cloud host
+## Desktop app
 
-`./update.sh` is for copies on your own computer or server. On Render,
-Railway or Fly.io you update from the host instead; each one's steps are in
-[CLOUD.md](CLOUD.md). The update note in the dashboard tells you the same.
+If you installed the standalone Desktop app (`.dmg`, `.exe`, or `.AppImage`),
+click **How to update** on the in-app banner (or **Check for Updates** from the
+menu bar / tray) to download the latest installer from GitHub Releases and
+install it over your current copy. Your private data folder stays untouched.
+
+## On a cloud host (Cloudflare Workers, Render, Railway, Fly.io)
+
+`./update.sh` is for copies on your own computer or server. On a cloud host,
+the in-app update popup points you directly to where your copy updates:
+
+- **Cloudflare Workers & Railway forks:** click **Sync on GitHub** (to use
+  GitHub's **Sync fork → Update branch** button), or run the built-in
+  **Sync upstream updates (PR)** workflow under **GitHub → Actions** (which
+  also checks weekly and opens a 1-click merge PR for you). Your host rebuilds
+  automatically while keeping your database intact.
+- **Render:** click **Open Render**, then **Manual Deploy → Deploy latest
+  commit**.
+- **Fly.io:** run `git pull && fly deploy` from your copy's folder.
+
+Full host steps are in [CLOUDFLARE.md](CLOUDFLARE.md) and [CLOUD.md](CLOUD.md).
 
 ## Your data is backed up first
 

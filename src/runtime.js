@@ -409,13 +409,17 @@ export function createRuntime({
 
   function getUpdateChecker(config) {
     if (updatesOverride !== undefined) return updatesOverride;
-    const key = `${config.updateCheck}:${config.cloudHost ?? ''}`;
+    const ic = config.installContext || {};
+    const key = `${config.updateCheck}:${config.cloudHost ?? ''}:${ic.installMethod ?? ''}:${ic.deployRepo ?? ''}:${ic.manageUrl ?? ''}`;
     if (!cachedUpdates || cachedUpdatesKey !== key) {
       cachedUpdates = createUpdateChecker({
         currentVersion: pkg.version,
         repo: pkg.repo,
         enabled: config.updateCheck,
         cloudHost: config.cloudHost,
+        installMethod: ic.installMethod ?? null,
+        deployRepo: ic.deployRepo ?? null,
+        manageUrl: ic.manageUrl ?? null,
       });
       cachedUpdatesKey = key;
     }

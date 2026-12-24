@@ -314,8 +314,33 @@ export function createApp({
   });
 
   // Which version is installed, and whether a newer release is out.
-  app.get('/api/version', (req, res) => {
-    res.json(updates ? updates.status() : { current: null, checking: false, latest: null, updateAvailable: false, url: null, cloudHost: null });
+  app.get('/api/version', async (req, res) => {
+    if (!updates) {
+      return res.json({
+        current: null,
+        checking: false,
+        latest: null,
+        updateAvailable: false,
+        url: null,
+        releasesUrl: null,
+        cloudHost: null,
+        installMethod: null,
+        deployRepo: null,
+        deployRepoUrl: null,
+        syncActionsUrl: null,
+        manageUrl: null,
+        checkedAt: null,
+      });
+    }
+    const wantRefresh = req.query?.refresh === '1' || req.query?.refresh === 'true';
+    if (typeof updates.refresh === 'function') {
+      if (wantRefresh) {
+        await updates.refresh({ force: true });
+      } else if (updates.awaitRefresh && typeof updates.needsRefresh === 'function' && updates.needsRefresh()) {
+        await updates.refresh();
+      }
+    }
+    res.json(updates.status());
   });
 
   app.post('/api/sync', async (req, res, next) => {

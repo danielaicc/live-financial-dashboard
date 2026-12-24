@@ -28,7 +28,8 @@ import {
   revokeClient,
   secretsEqual,
 } from './mcp-handler.js';
-import { APP_VERSION } from './stubs/package-info.js';
+import { createUpdateChecker, normalizeGithubRepo } from '../src/updatesCore.js';
+import { APP_DEPLOY_REPO, APP_REPO, APP_VERSION } from './stubs/package-info.js';
 import MIGRATIONS from 'cf:migrations';
 
 export const MIN_PASSWORD_LENGTH = 12;
@@ -269,6 +270,35 @@ export function createDashboardController(
   const store = createDoSettingsStore(db);
   const rateLimiter = createLoginRateLimiter({ now });
   const addressSuggester = createAddressSuggester({ fetchImpl, now });
+  const updateCheckEnabled = parseBoolEnv(env.UPDATE_CHECK) !== false;
+  const effectiveDeployRepo =
+    normalizeGithubRepo(env.DEPLOY_REPO) ||
+    normalizeGithubRepo(env.DEPLOY_REPO_URL) ||
+    normalizeGithubRepo(APP_DEPLOY_REPO) ||
+    null;
+  const updates = createUpdateChecker({
+    currentVersion: APP_VERSION,
+    repo: APP_REPO,
+    enabled: updateCheckEnabled,
+    cloudHost: 'Cloudflare Workers',
+    installMethod: 'cloudflare',
+    deployRepo: effectiveDeployRepo,
+    awaitRefresh: true,
+    timeoutMs: 4000,
+    readCache: () => {
+      const row = db.prepare("SELECT value FROM cf_settings WHERE key = 'update_check'").get();
+      return row?.value ? JSON.parse(row.value) : null;
+    },
+    writeCache: (value) => {
+      db.prepare(
+        `INSERT INTO cf_settings (key, value, updated_at)
+         VALUES ('update_check', ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+      ).run(JSON.stringify(value));
+    },
+    fetchImpl,
+    now,
+  });
 
   let knownPublicUrl = null;
   let activeState = null;
@@ -808,6 +838,7 @@ export function createDashboardController(
       getProductionConnectionsUsed: () => getProductionUsed(cfg),
       refreshProperty: (id, opts) => rentcastService.refreshProperty(db, cfg.plaidEnv, id, opts),
       addressSuggest: (q, opts) => addressSuggester.suggest(q, opts),
+      updates,
       version: APP_VERSION,
       preAuthRoutes: [(targetApp) => targetApp.use(mcpMiddleware)],
       routes: [
