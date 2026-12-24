@@ -7,11 +7,14 @@
   <meta name="theme-color" content="#f7f5f0" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#14161d" media="(prefers-color-scheme: dark)">
   <meta name="color-scheme" content="light dark">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Finances">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>Finances</title>
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png">
   <link rel="preload" href="/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/styles.css">
@@ -123,6 +126,16 @@
         <div class="update-banner-actions">
           <button id="update-banner-open" type="button" class="primary small">How to update</button>
           <button id="update-banner-dismiss" type="button" class="ghost small" aria-label="Dismiss update notice">Later</button>
+        </div>
+      </div>
+      <div id="phone-install-banner" class="phone-install-banner" role="region" aria-label="Put it on your phone" hidden>
+        <div class="phone-install-text">
+          <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+          <span><strong>Put it on your phone:</strong> open Finances full-screen from your home screen.</span>
+        </div>
+        <div class="phone-install-actions">
+          <button id="phone-install-open" type="button" class="primary small">Show steps</button>
+          <button id="phone-install-dismiss" type="button" class="ghost small" aria-label="Dismiss phone install guide">Not now</button>
         </div>
       </div>
       <p id="env-note" class="note" hidden></p>
@@ -948,6 +961,40 @@
       <div id="tx-dlg-summary" class="tx-dlg-summary"></div>
       <dl id="tx-dlg-fields" class="tx-details"></dl>
       <div id="tx-dlg-actions" class="tx-dlg-actions"></div>
+    </div>
+  </dialog>
+
+  <!-- Put it on your phone guide dialog (Issue #29) -->
+  <dialog id="phone-guide-dlg" class="ask phone-guide-dlg" aria-labelledby="phone-guide-title">
+    <div class="link-dlg-wrap">
+      <div class="tx-dlg-head">
+        <h2 id="phone-guide-title">Put Finances on your phone</h2>
+        <button type="button" id="phone-guide-close" class="icon-btn" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+      </div>
+      <p class="muted">Add an icon to your home screen so the dashboard opens full-screen without the browser's bars.</p>
+      <div class="phone-guide-steps">
+        <div class="phone-guide-card">
+          <h3>iPhone (Safari)</h3>
+          <ol>
+            <li>Tap the <strong>Share</strong> button at the bottom of Safari.</li>
+            <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
+            <li>Tap <strong>Add</strong>.</li>
+          </ol>
+        </div>
+        <div class="phone-guide-card">
+          <h3>Android (Chrome)</h3>
+          <ol>
+            <li>Tap the menu (<strong>⋮</strong>) in the top right of Chrome.</li>
+            <li>Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>.</li>
+            <li>Tap <strong>Add</strong> or <strong>Install</strong>.</li>
+          </ol>
+        </div>
+      </div>
+      <p class="phone-guide-privacy">Nothing financial is stored on your phone for offline use. Signing in and staying signed in work the same way as in your browser.</p>
+      <div class="actions">
+        <button type="button" id="phone-guide-install-btn" class="primary" hidden>Install app</button>
+        <button type="button" id="phone-guide-ok" class="primary">Got it</button>
+      </div>
     </div>
   </dialog>
 

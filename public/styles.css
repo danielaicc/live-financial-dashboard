@@ -1180,6 +1180,35 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   .payoff-cards { grid-template-columns: 1fr; }
 }
 
+/* ---------- Phone app install banner & guide (Issue #29) ---------- */
+.phone-install-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in oklch, var(--accent) 32%, var(--line));
+  background: color-mix(in oklch, var(--accent-soft) 55%, var(--surface));
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.phone-install-banner[hidden] { display: none; }
+.phone-install-text { display: flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 0; }
+.phone-install-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.phone-guide-dlg { width: min(460px, calc(100vw - 24px)); }
+.phone-guide-steps { display: grid; gap: 12px; margin: 4px 0; }
+.phone-guide-card { padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line); display: grid; gap: 6px; }
+.phone-guide-card h3 { margin: 0; font-size: 14px; font-weight: 620; }
+.phone-guide-card ol { margin: 0; padding-left: 20px; font-size: 13.5px; color: var(--muted); display: grid; gap: 4px; }
+.phone-guide-privacy { font-size: 13px; color: var(--muted); margin: 2px 0 0; }
+@media (max-width: 959px) and (max-height: 500px) {
+  .phone-install-banner { display: none; }
+}
+
+
 
 
 

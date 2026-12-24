@@ -8457,6 +8457,96 @@ window.addEventListener('resize', () => {
   }, 300);
 });
 
+// ---------------------------------------------------------------------------
+// Phone PWA support: shell-only service worker + "Put it on your phone" guide
+
+const PHONE_GUIDE_DISMISSED_KEY = 'pfd-phone-guide-dismissed';
+let deferredInstallPrompt = null;
+
+function isStandaloneApp() {
+  return Boolean(
+    window.matchMedia?.('(display-mode: standalone)')?.matches ||
+    window.matchMedia?.('(display-mode: fullscreen)')?.matches ||
+    window.navigator?.standalone === true
+  );
+}
+
+function initPhonePwa() {
+  if (window.__demo) return;
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+
+  const banner = $('phone-install-banner');
+  const openBtn = $('phone-install-open');
+  const dismissBtn = $('phone-install-dismiss');
+  const dlg = $('phone-guide-dlg');
+  const closeBtn = $('phone-guide-close');
+  const okBtn = $('phone-guide-ok');
+  const nativeBtn = $('phone-guide-install-btn');
+  if (!banner || !dlg) return;
+
+  const updateVisibility = () => {
+    let dismissed = false;
+    try { dismissed = localStorage.getItem(PHONE_GUIDE_DISMISSED_KEY) === '1'; } catch { /* ignore */ }
+    const isPhoneWidth = window.matchMedia?.('(max-width: 720px)')?.matches;
+    banner.hidden = dismissed || isStandaloneApp() || !isPhoneWidth;
+  };
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (nativeBtn) nativeBtn.hidden = false;
+    updateVisibility();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    if (nativeBtn) nativeBtn.hidden = true;
+    banner.hidden = true;
+  });
+
+  let guideOpener = null;
+  const closeGuide = () => {
+    if (dlg.open) dlg.close();
+    const target = guideOpener;
+    guideOpener = null;
+    if (target && target.isConnected && !target.closest('[hidden]')) target.focus();
+  };
+  openBtn?.addEventListener('click', (e) => {
+    guideOpener = e.currentTarget;
+    if (nativeBtn) nativeBtn.hidden = !deferredInstallPrompt;
+    dlg.showModal();
+    (nativeBtn && !nativeBtn.hidden ? nativeBtn : okBtn || closeBtn)?.focus();
+  });
+  closeBtn?.addEventListener('click', closeGuide);
+  okBtn?.addEventListener('click', closeGuide);
+  dlg.addEventListener('close', () => {
+    const target = guideOpener;
+    guideOpener = null;
+    if (target && target.isConnected && !target.closest('[hidden]')) target.focus();
+  });
+  nativeBtn?.addEventListener('click', async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    try { await deferredInstallPrompt.userChoice; } catch { /* ignore */ }
+    deferredInstallPrompt = null;
+    nativeBtn.hidden = true;
+    closeGuide();
+  });
+  dismissBtn?.addEventListener('click', () => {
+    try { localStorage.setItem(PHONE_GUIDE_DISMISSED_KEY, '1'); } catch { /* ignore */ }
+    banner.hidden = true;
+  });
+
+  window.matchMedia?.('(max-width: 720px)')?.addEventListener?.('change', updateVisibility);
+  window.matchMedia?.('(display-mode: standalone)')?.addEventListener?.('change', updateVisibility);
+  updateVisibility();
+}
+
+initPhonePwa();
+
 (async () => {
   try {
     await Promise.all([loadStatus(), loadMeta(), loadExperienceMode().then(() => loadLayout())]);
