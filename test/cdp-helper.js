@@ -285,6 +285,7 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
   }
 
   let nextId = 1;
+  const consoleErrors = [];
   browserWs.addEventListener('message', (ev) => {
     const msg = JSON.parse(String(ev.data));
     if (msg.id && pending.has(msg.id)) {
@@ -292,6 +293,17 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
       pending.delete(msg.id);
       if (msg.error) reject(new Error(msg.error.message));
       else resolve(msg.result);
+      return;
+    }
+    if (msg.method === 'Runtime.exceptionThrown') {
+      const details = msg.params?.exceptionDetails;
+      const text = details?.exception?.description || details?.text || 'Uncaught exception';
+      consoleErrors.push({ kind: 'exception', text });
+    } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+      const text = (msg.params?.args || [])
+        .map((a) => (a.value !== undefined ? String(a.value) : a.description || a.type || ''))
+        .join(' ');
+      consoleErrors.push({ kind: 'console.error', text });
     }
   });
   browserWs.addEventListener('close', () => {
@@ -493,5 +505,25 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
     removeProfile();
   };
 
-  return { send: (m, p) => send(m, p, sessionId), evalJs, pressKey, typeText, waitFor, close };
+  const getConsoleErrors = () => [...consoleErrors];
+  const clearConsoleErrors = () => {
+    consoleErrors.length = 0;
+  };
+  const screenshot = async (filePath) => {
+    const { data } = await send('Page.captureScreenshot', { format: 'png', fromSurface: true }, sessionId);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, Buffer.from(data, 'base64'));
+  };
+
+  return {
+    send: (m, p) => send(m, p, sessionId),
+    evalJs,
+    pressKey,
+    typeText,
+    waitFor,
+    getConsoleErrors,
+    clearConsoleErrors,
+    screenshot,
+    close,
+  };
 }

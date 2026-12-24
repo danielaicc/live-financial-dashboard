@@ -34,6 +34,15 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+        env:
+          SAVE_SCREENSHOTS: ${{ matrix.name == 'test (22)' && '1' || '' }}
+      - if: always() && matrix.name == 'test (22)'
+        uses: actions/upload-artifact@v7
+        with:
+          name: screen-screenshots
+          path: test-screenshots/
+          if-no-files-found: warn
+          retention-days: 14
       - if: matrix.name == 'test (22)'
         run: npm run demo:build
       - if: matrix.name == 'test (22)'
