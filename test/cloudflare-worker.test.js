@@ -22,6 +22,7 @@ import { PORTABLE_TABLES, decryptBackupEnvelope } from '../src/services/backupPo
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(HERE);
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const ORIGIN = 'https://my-dashboard.example.workers.dev';
 const PASSWORD = 'correct-horse-battery-staple';
 
@@ -172,7 +173,7 @@ async function loadBundledControllerFactory() {
         if (a.path === 'cf:config') return { contents: 'export const ROOT_DIR = "";' };
         if (a.path === 'cf:migrations') return { contents: `export default ${JSON.stringify(migrations)};` };
         if (a.path === 'cf:package-info') {
-          return { contents: 'export const APP_VERSION = "1.1.0"; export const APP_REPO = "danielaicc/live-financial-dashboard"; export const APP_DEPLOY_REPO = null;' };
+          return { contents: `export const APP_VERSION = ${JSON.stringify(PKG_VERSION)}; export const APP_REPO = "danielaicc/live-financial-dashboard"; export const APP_DEPLOY_REPO = null;` };
         }
         if (a.path === 'cf:mcp-ui') {
           return {
@@ -1127,7 +1128,7 @@ test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CL
   // 1. Export portable backup via src/services/backups.js
   const localSvc = createBackupsService({
     getActiveDbInfo: () => ({ db: localDb, databasePath: localDbPath, mode: 'real' }),
-    getCurrentVersion: () => '1.1.0',
+    getCurrentVersion: () => PKG_VERSION,
     executeRestore: async () => ({ mode: 'real' }),
   });
   const svcExport = await localSvc.download({}, { format: 'portable', passphrase: pass });
@@ -1162,7 +1163,7 @@ test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CL
 
   // Also create a v1 SQLite backup to verify Cloudflare rejects it cleanly.
   const v1SqliteBytes = await encryptBackupBuffer(fs.readFileSync(localDbPath), pass, {
-    appVersion: '1.1.0',
+    appVersion: PKG_VERSION,
     mode: 'real',
   });
   localDb.close();
@@ -1585,7 +1586,7 @@ test('Cloudflare Free-plan clientEncrypt download -> WebCrypto encrypt/decrypt -
   assert.equal(dlRes.headers.get('x-backup-client-encrypt'), 'true');
   assert.equal(dlRes.headers.get('x-backup-encrypted'), 'false');
   assert.equal(dlRes.headers.get('x-backup-mode'), 'real');
-  assert.equal(dlRes.headers.get('x-backup-app-version'), '1.1.0');
+  assert.equal(dlRes.headers.get('x-backup-app-version'), PKG_VERSION);
   const rawGzip = new Uint8Array(await dlRes.arrayBuffer());
 
   // 2. Encrypt & decrypt locally with WebCrypto PBKDF2-SHA256 (600,000 iterations) + AES-256-GCM
