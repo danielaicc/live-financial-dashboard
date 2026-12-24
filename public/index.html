@@ -271,7 +271,7 @@
               <label>Accounts <select id="rp-scope" class="scope-select"></select></label>
               <label>Show <select id="rp-type"></select></label>
               <label>Category <select id="rp-category"><option value="">All categories</option></select></label>
-              <label class="wide-2">Search <input type="search" id="rp-text" placeholder="Merchant or description"></label>
+              <label class="wide-2">Search <input type="search" id="rp-text" placeholder="Merchant, description, account, category, or amount"></label>
               <label>Min $ <input id="rp-min" inputmode="decimal" placeholder="0"></label>
               <label>Max $ <input id="rp-max" inputmode="decimal" placeholder="Any"></label>
               <label>Direction <select id="rp-direction"><option value="">In and out</option><option value="out">Money out</option><option value="in">Money in</option></select></label>
@@ -866,7 +866,7 @@
   <dialog id="palette" class="palette" aria-label="Jump to">
     <div class="palette-input">
       <svg class="icon"><use href="#i-search"/></svg>
-      <input id="palette-q" type="text" placeholder="Jump to a card, month, report or action…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list">
+      <input id="palette-q" type="text" placeholder="Jump to a page, account, transaction, or action…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list">
       <kbd>esc</kbd>
     </div>
     <ul id="palette-list" role="listbox"></ul>
@@ -901,6 +901,19 @@
       <h2 id="update-dlg-title"></h2>
       <div id="update-dlg-body" class="link-dlg-body"></div>
       <div id="update-dlg-actions" class="actions"></div>
+    </div>
+  </dialog>
+
+  <!-- Transaction detail sheet (Issue #37) -->
+  <dialog id="tx-dlg" class="ask tx-dlg" aria-labelledby="tx-dlg-title">
+    <div class="link-dlg-wrap">
+      <div class="tx-dlg-head">
+        <h2 id="tx-dlg-title"></h2>
+        <button type="button" id="tx-dlg-close" class="icon-btn" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+      </div>
+      <div id="tx-dlg-summary" class="tx-dlg-summary"></div>
+      <dl id="tx-dlg-fields" class="tx-details"></dl>
+      <div id="tx-dlg-actions" class="tx-dlg-actions"></div>
     </div>
   </dialog>
 

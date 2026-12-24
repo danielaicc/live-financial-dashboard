@@ -500,15 +500,17 @@ export function createApp({
 
   // --- Importing older history from bank files (CSV, QFX/OFX) ---------------
   const prepareImport = (body) => {
-    const { filename = '', content = '', accountId } = body ?? {};
+    const { filename = '', content = '', accountId, includeSyncedOverlap = false } = body ?? {};
     const accounts = accountsDetailed(db, env);
     const guessed = readFile({ filename, content });
     const isCard = accounts.find((a) => a.id === Number(accountId))?.is_card ?? null;
     const parsed = guessed.format === 'generic_csv' && isCard != null ? readFile({ filename, content }, { isCard }) : guessed;
-    if (!parsed.rows.length) throw new ImportError('No transactions found in this file.');
+    if (!parsed.rows.length) {
+      throw new ImportError('No transactions found in this file (check that dates use YYYY-MM-DD, MM/DD/YYYY, or DD/MM/YYYY and amounts are numeric).');
+    }
     const guess = guessAccount(accounts, { filename, parsed });
     const chosen = accountId != null && accountId !== '' ? Number(accountId) : guess.account_id;
-    const plan = chosen != null ? planImport(db, { accountId: chosen, parsed }) : null;
+    const plan = chosen != null ? planImport(db, { accountId: chosen, parsed, includeSyncedOverlap: Boolean(includeSyncedOverlap) }) : null;
     return { filename, content, parsed, guess, plan };
   };
   const describePlan = ({ parsed, guess, plan }) => ({
@@ -522,9 +524,11 @@ export function createApp({
     first_date: plan?.first_date ?? null,
     last_date: plan?.last_date ?? null,
     plaid_history_starts: plan?.plaid_history_starts ?? null,
+    include_synced_overlap: plan?.include_synced_overlap ?? false,
     new_count: plan?.new.length ?? null,
     already_imported: plan?.already_imported ?? null,
     already_synced: plan?.already_synced ?? null,
+    synced_range_unmatched: plan?.synced_range_unmatched ?? null,
     sample: (plan?.new ?? []).slice(0, 15).map(({ key, fitid, ...r }) => r),
   });
 

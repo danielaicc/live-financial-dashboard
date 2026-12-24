@@ -37,13 +37,46 @@ const BOUNDARY_DAYS = 3;
 // ---------------------------------------------------------------------------
 // Reading files
 
-/** RFC 4180 CSV: quoted fields, doubled quotes, commas and newlines inside quotes. */
-export function parseCsv(text) {
+/** Picks `;` when a CSV consistently separates columns with semicolons outside quotes, otherwise `,`. */
+export function detectCsvDelimiter(text) {
+  const s = String(text ?? '').replace(/^\uFEFF/, '');
+  const lines = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < s.length && lines.length < 12; i++) {
+    const c = s[i];
+    if (quoted) {
+      if (c === '"' && s[i + 1] === '"') i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && s[i + 1] === '\n') i++;
+      if (cur.trim()) lines.push(cur);
+      cur = '';
+    } else {
+      cur += c;
+    }
+  }
+  if (cur.trim() && lines.length < 12) lines.push(cur);
+  let commas = 0;
+  let semis = 0;
+  for (const line of lines) {
+    for (const ch of line) {
+      if (ch === ',') commas++;
+      else if (ch === ';') semis++;
+    }
+  }
+  return semis >= 2 && semis > commas ? ';' : ',';
+}
+
+/** RFC 4180 CSV: quoted fields, doubled quotes, commas or semicolons, and newlines inside quotes. */
+export function parseCsv(text, { delimiter } = {}) {
+  const s = String(text ?? '').replace(/^\uFEFF/, '');
+  const sep = delimiter || detectCsvDelimiter(s);
   const rows = [];
   let row = [];
   let field = '';
   let quoted = false;
-  const s = text.replace(/^﻿/, '');
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (quoted) {
@@ -53,7 +86,7 @@ export function parseCsv(text) {
       } else if (c === '"') quoted = false;
       else field += c;
     } else if (c === '"') quoted = true;
-    else if (c === ',') {
+    else if (c === sep) {
       row.push(field);
       field = '';
     } else if (c === '\n' || c === '\r') {
@@ -71,25 +104,65 @@ export function parseCsv(text) {
 
 const norm = (h) => h.toLowerCase().replace(/[^a-z#]/g, '');
 
-/** "11/05/2024", "2024-11-05", "20241105", "11/5/24" -> "2024-11-05". */
-export function parseDate(value) {
+/**
+ * Parses common bank dates:
+ *   "2024-11-05", "2024/11/05", "20241105",
+ *   "11/05/2024" (MM/DD/YYYY by default, or DD/MM/YYYY when `dayFirst` is true or first part > 12),
+ *   "05.11.2024" (dot-separated defaults to day-first),
+ *   "05-11-2024" (dash-separated with 2- or 4-digit trailing year).
+ */
+export function parseDate(value, { dayFirst = false } = {}) {
   const v = String(value ?? '').trim();
-  let m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  let m = v.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
   if (m) return iso(m[1], m[2], m[3]);
-  m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
-  if (m) return iso(m[3].length === 2 ? `20${m[3]}` : m[3], m[1], m[2]);
+  m = v.match(/^(\d{1,2})([/.-])(\d{1,2})\2(\d{2}|\d{4})$/);
+  if (m) {
+    const a = Number(m[1]);
+    const sep = m[2];
+    const b = Number(m[3]);
+    const y = m[4].length === 2 ? `20${m[4]}` : m[4];
+    const preferDayFirst = dayFirst || sep === '.';
+    if (preferDayFirst) {
+      if (b <= 12) return iso(y, b, a);
+      return a <= 12 ? iso(y, a, b) : null;
+    }
+    if (a > 12 && b <= 12) return iso(y, b, a);
+    return iso(y, a, b);
+  }
   m = v.match(/^(\d{4})(\d{2})(\d{2})/);
   if (m) return iso(m[1], m[2], m[3]);
   return null;
 }
+
+/** Scans all date strings in a CSV to detect file-wide DD/MM/YYYY or DD.MM.YYYY order. */
+function detectDayFirst(values) {
+  let dayFirstEvidence = 0;
+  let monthFirstEvidence = 0;
+  let dotCount = 0;
+  let slashOrDashCount = 0;
+  for (const raw of values) {
+    const m = String(raw ?? '').trim().match(/^(\d{1,2})([/.-])(\d{1,2})\2(\d{2}|\d{4})$/);
+    if (!m) continue;
+    const a = Number(m[1]);
+    const b = Number(m[3]);
+    if (m[2] === '.') dotCount++;
+    else slashOrDashCount++;
+    if (a > 12 && b <= 12) dayFirstEvidence++;
+    else if (b > 12 && a <= 12) monthFirstEvidence++;
+  }
+  if (dayFirstEvidence > 0 && monthFirstEvidence === 0) return true;
+  if (monthFirstEvidence > 0 && dayFirstEvidence === 0) return false;
+  return dotCount > 0 && slashOrDashCount === 0;
+}
+
 function iso(y, mo, d) {
   const date = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   const t = new Date(`${date}T00:00:00Z`);
   return Number.isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== date ? null : date;
 }
 
-/** "$1,234.56", "(12.00)", "-12", "12.00-" -> cents (signed), or null when empty. */
-export function parseAmount(value) {
+/** "$1,234.56", "(12.00)", "-12", "12.00-", "-1.234,56" -> cents (signed), or null when empty. */
+export function parseAmount(value, { decimalComma = false } = {}) {
   let v = String(value ?? '').trim();
   if (!v) return null;
   let negative = false;
@@ -101,11 +174,21 @@ export function parseAmount(value) {
     negative = true;
     v = v.slice(0, -1);
   }
-  v = v.replace(/[$,\s]/g, '');
+  v = v.replace(/[$€£¥\s]/g, '');
   if (v.startsWith('-')) {
     negative = !negative;
     v = v.slice(1);
   } else if (v.startsWith('+')) v = v.slice(1);
+
+  const looksEuroDecimal =
+    /^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(v) ||
+    (decimalComma && /^\d+,\d{1,2}$/.test(v)) ||
+    (!v.includes('.') && /^\d+,\d{2}$/.test(v) && decimalComma);
+  if (looksEuroDecimal) {
+    v = v.replace(/\./g, '').replace(',', '.');
+  } else {
+    v = v.replace(/,/g, '');
+  }
   if (!/^\d+(\.\d+)?$/.test(v)) return undefined;
   const cents = Math.round(Number(v) * 100);
   return negative ? -cents : cents;
@@ -153,17 +236,20 @@ const last4 = (value) => String(value ?? '').replace(/\D/g, '').slice(-4) || nul
  * don't recognize (most banks show card purchases as negative; some as positive).
  */
 export function readCsv(text, { isCard = null } = {}) {
-  const table = parseCsv(text);
+  const delimiter = detectCsvDelimiter(text);
+  const decimalComma = delimiter === ';';
+  const table = parseCsv(text, { delimiter });
   if (table.length > MAX_ROWS + 50) throw new ImportError(`This file has more than ${MAX_ROWS} rows; split it into smaller date ranges.`);
 
   // Wells Fargo files have no header row: date, amount, "*", check number, description.
   const first = table[0] ?? [];
-  if (first.length >= 5 && parseDate(first[0]) && Number.isInteger(parseAmount(first[1])) && first[2].trim() === '*') {
+  if (first.length >= 5 && parseDate(first[0]) && Number.isInteger(parseAmount(first[1], { decimalComma })) && first[2].trim() === '*') {
+    const dayFirst = detectDayFirst(table.map((r) => r[0]));
     const rows = [];
     const problems = [];
     table.forEach((r, n) => {
-      const date = parseDate(r[0]);
-      const amount = parseAmount(r[1]);
+      const date = parseDate(r[0], { dayFirst });
+      const amount = parseAmount(r[1], { decimalComma });
       const description = String(r[4] ?? '').replace(/\s+/g, ' ').trim();
       if (!date || !Number.isInteger(amount) || !description) return problems.push(n + 1);
       rows.push({ date, amount_cents: amount, description, bank_category: null, bank_type: null });
@@ -176,7 +262,9 @@ export function readCsv(text, { isCard = null } = {}) {
     const h = r.map(norm);
     return h.some((x) => /date/.test(x)) && h.some((x) => /description|payee|merchant|name|details/.test(x));
   });
-  if (headerIndex < 0) throw new ImportError('This file does not look like a bank CSV (no Date and Description columns found).');
+  if (headerIndex < 0) {
+    throw new ImportError('This file does not look like a bank CSV (expected comma- or semicolon-separated columns with Date, Description, and Amount or Debit/Credit).');
+  }
   const header = table[headerIndex].map(norm);
   const col = (...names) => {
     for (const n of names) {
@@ -198,26 +286,27 @@ export function readCsv(text, { isCard = null } = {}) {
   const iType = format === 'chase_bank_csv' ? col('type') : col('type', 'transactiontype', 'transaction', 'creditdebit', 'debitcredit');
   const iStatus = col('status');
   if (iDate < 0 || iDesc < 0 || (iAmount < 0 && iDebit < 0 && iCredit < 0)) {
-    throw new ImportError('Could not find the date, description and amount columns in this CSV.');
+    throw new ImportError('Could not find the Date, Description, and Amount (or Debit/Credit) columns in this CSV.');
   }
 
   const rows = [];
   const problems = [];
   const body = table.slice(headerIndex + 1);
   if (body.length > MAX_ROWS) throw new ImportError(`This file has more than ${MAX_ROWS} rows; split it into smaller date ranges.`);
+  const dayFirst = detectDayFirst(body.map((r) => r[iDate]));
   body.forEach((r, n) => {
-    const date = parseDate(r[iDate]);
+    const date = parseDate(r[iDate], { dayFirst });
     const description = String(r[iDesc] ?? '').replace(/\s+/g, ' ').trim();
     // Balance lines in the middle of the file (Bank of America) are not transactions.
     if (/^(beginning|ending) balance/i.test(description)) return;
     let amount;
     if (iAmount >= 0 && String(r[iAmount] ?? '').trim() !== '') {
-      amount = parseAmount(r[iAmount]);
+      amount = parseAmount(r[iAmount], { decimalComma });
     } else {
       // Debit/credit columns: debit is money out, credit is money in. Some
       // banks show credits (payments) as negative numbers, so use the size.
-      const debit = iDebit >= 0 ? parseAmount(r[iDebit]) : null;
-      const credit = iCredit >= 0 ? parseAmount(r[iCredit]) : null;
+      const debit = iDebit >= 0 ? parseAmount(r[iDebit], { decimalComma }) : null;
+      const credit = iCredit >= 0 ? parseAmount(r[iCredit], { decimalComma }) : null;
       if (debit === undefined || credit === undefined) amount = undefined;
       else if (debit) amount = -Math.abs(debit);
       else if (credit) amount = Math.abs(credit);
@@ -516,10 +605,10 @@ const addDays = (date, n) => {
 
 /**
  * Works out what importing a file into an account would do, without saving:
- * which rows are new, already imported, already synced from the bank, or
- * duplicated inside the file.
+ * which rows are new, already imported, inside the bank link's date range
+ * (or matched to a synced bank row), or duplicated inside the file.
  */
-export function planImport(db, { accountId, parsed }) {
+export function planImport(db, { accountId, parsed, includeSyncedOverlap = false }) {
   const account = db.prepare('SELECT id, type, kind, name, mask FROM accounts WHERE id = ?').get(Number(accountId));
   if (!account) throw new ImportError('Pick which account this file belongs to.');
   const isCard = account.type === 'credit';
@@ -531,20 +620,16 @@ export function planImport(db, { accountId, parsed }) {
     .pluck()
     .get(account.id);
   const existingKey = db.prepare(`SELECT 1 FROM transactions WHERE source = 'import' AND provider_transaction_id = ?`);
-  // Near the start of Plaid's history, look for the same amount within a few days.
+  // Look for a synced transaction with the same amount within a few days.
   const nearPlaid = db.prepare(
     `SELECT id FROM transactions WHERE account_id = ? AND source = 'plaid' AND amount_cents = ? AND date BETWEEN ? AND ?`
   );
   const usedPlaidMatches = new Set();
 
-  const plan = { new: [], already_imported: 0, already_synced: 0 };
+  const plan = { new: [], already_imported: 0, already_synced: 0, synced_range_unmatched: 0 };
   for (const r of rows) {
     if (existingKey.get(r.key)) {
       plan.already_imported++;
-      continue;
-    }
-    if (plaidStart && r.date >= addDays(plaidStart, BOUNDARY_DAYS)) {
-      plan.already_synced++;
       continue;
     }
     if (plaidStart && r.date >= addDays(plaidStart, -BOUNDARY_DAYS)) {
@@ -556,6 +641,13 @@ export function planImport(db, { accountId, parsed }) {
         plan.already_synced++;
         continue;
       }
+      if (r.date >= addDays(plaidStart, BOUNDARY_DAYS)) {
+        if (!includeSyncedOverlap) {
+          plan.already_synced++;
+          plan.synced_range_unmatched++;
+          continue;
+        }
+      }
     }
     const cat = categorize(r, { isCard, learned });
     plan.new.push({ ...r, category_primary: cat.primary, category_detailed: cat.detailed });
@@ -564,6 +656,7 @@ export function planImport(db, { accountId, parsed }) {
   return {
     account,
     plaid_history_starts: plaidStart,
+    include_synced_overlap: Boolean(includeSyncedOverlap),
     rows_in_file: parsed.rows.length,
     first_date: dates[0] ?? null,
     last_date: dates.at(-1) ?? null,

@@ -687,7 +687,7 @@ const DEFAULT_LAYOUT = [
   { id: 'merchants', size: 'half' },
   { id: 'cards', size: 'full' },
   { id: 'credit', size: 'half' },
-  { id: 'upcoming', size: 'half', hidden: true },
+  { id: 'upcoming', size: 'half' },
   { id: 'loans', size: 'half', hidden: true },
   { id: 'recent', size: 'full' },
 ];
@@ -761,7 +761,7 @@ function applyLayout() {
     const el = widgetEl(w.id);
     if (!el) continue;
     el.dataset.size = w.size;
-    el.hidden = w.hidden || (w.id === 'cards' && el.dataset.empty === 'true' && !editing);
+    el.hidden = w.hidden || ((w.id === 'cards' || w.id === 'upcoming') && el.dataset.empty === 'true' && !editing);
     grid.append(el);
   }
   renderTray();
@@ -1118,6 +1118,8 @@ async function renderOverview(params) {
 
   // Upcoming payments
   const upcoming = o.upcoming_payments ?? [];
+  const upcomingWidget = widgetEl('upcoming');
+  if (upcomingWidget) upcomingWidget.dataset.empty = String(!upcoming.length);
   $('ov-upcoming').replaceChildren(...(upcoming.length ? upcoming.map((p) => {
     const d = new Date(`${p.due_date}T12:00:00`);
     const soon = daysUntil(p.due_date) <= 7;
@@ -1126,6 +1128,9 @@ async function renderOverview(params) {
       h('span', {}, h('strong', { text: p.display_name }), h('div', { class: 'muted', style: 'font-size:12.5px', text: `Due ${dueText(p.due_date)}${p.statement_balance_cents ? ` · statement ${money0(p.statement_balance_cents)}` : ''}` })),
       h('strong', { class: 'num', text: `${money(p.minimum_payment_cents)} min` }));
   }) : [h('li', { class: 'muted', text: 'No card payments due. Nice.' })]));
+  if (!editing && upcomingWidget) {
+    upcomingWidget.hidden = layout.find((w) => w.id === 'upcoming')?.hidden || !upcoming.length;
+  }
 
   // Credit summary card (compact on Overview in Simple and Advanced modes)
   if (!layout.find((w) => w.id === 'credit')?.hidden) {
@@ -1170,6 +1175,85 @@ async function renderOverview(params) {
   }
 }
 
+let txDlgOpener = null;
+const txDlg = $('tx-dlg');
+if (txDlg) {
+  const restoreTxDlgFocus = () => {
+    const opener = txDlgOpener;
+    txDlgOpener = null;
+    if (opener?.isConnected && typeof opener.focus === 'function') opener.focus();
+  };
+  const closeTxDlg = () => {
+    if (txDlg.open) txDlg.close();
+    restoreTxDlgFocus();
+  };
+  $('tx-dlg-close').onclick = closeTxDlg;
+  txDlg.addEventListener('click', (e) => { if (e.target === txDlg) closeTxDlg(); });
+  txDlg.addEventListener('close', restoreTxDlgFocus);
+}
+
+function openTransactionSheet(t, triggerEl = null) {
+  if (!txDlg || !t) return;
+  txDlgOpener = triggerEl || document.activeElement;
+  const title = t.merchant_name || t.description || 'Transaction';
+  const isIn = t.amount_cents > 0;
+  const fullDate = t.date
+    ? new Date(`${t.date}T12:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+    : '—';
+  const kindLabels = { spending: 'Spending', income: 'Income', interest: 'Interest charge', fee: 'Bank fee', transfer: 'Transfer / payment' };
+  const primaryCat = t.kind === 'interest' ? 'Interest'
+    : t.kind === 'fee' ? `Fee · ${category((t.category_detailed || '').replace('BANK_FEES_', ''))}`
+      : category(t.category_primary);
+  const detailedCat = t.category_detailed ? category(t.category_detailed) : '';
+  const catDisplay = detailedCat && detailedCat.toLowerCase() !== primaryCat.toLowerCase()
+    ? `${primaryCat} · ${detailedCat}` : primaryCat;
+  const acctText = t.institution_name && t.account_name && !t.account_name.toLowerCase().includes(t.institution_name.toLowerCase())
+    ? `${t.account_name} (${t.institution_name})` : (t.account_name || accountName(t.account_id));
+
+  $('tx-dlg-title').textContent = title;
+  $('tx-dlg-summary').replaceChildren(
+    h('span', { class: `tx-dlg-amount${isIn ? ' pos' : ''}`, text: `${isIn ? '+' : ''}${money(t.amount_cents, t.currency)}` }),
+    h('span', { class: 'tx-dlg-meta' },
+      h('span', { text: fullDate }),
+      t.pending ? h('span', { class: 'pending-tag', text: 'Pending' }) : null)
+  );
+
+  const rows = [
+    ['Description', t.description || '—'],
+    ['Date', t.date ? `${fullDate} (${t.date})` : '—'],
+    ['Account', acctText || '—'],
+    ['Category', catDisplay || 'Uncategorized'],
+    ['Type', kindLabels[t.kind] || 'Transaction'],
+    ['Status', t.pending ? 'Pending (may still change)' : 'Posted'],
+    ['Source', t.source === 'import' ? 'Imported from bank file' : 'Synced from bank'],
+  ];
+  const dl = $('tx-dlg-fields');
+  dl.replaceChildren(...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]));
+
+  const searchTerm = (t.merchant_name || t.description || '').trim();
+  const actions = [];
+  if (searchTerm) {
+    actions.push(h('button', {
+      type: 'button',
+      class: 'ghost tx-action-link',
+      text: `See all from ${searchTerm.length > 26 ? `${searchTerm.slice(0, 25)}…` : searchTerm}`,
+      onclick: () => { txDlg.close(); go('reports', { range: 'all', text: searchTerm }); },
+    }));
+  }
+  if (t.category_primary) {
+    actions.push(h('button', {
+      type: 'button',
+      class: 'ghost',
+      text: `See ${category(t.category_primary)}`,
+      onclick: () => { txDlg.close(); go('reports', { range: 'all', category: t.category_primary }); },
+    }));
+  }
+  actions.push(h('button', { type: 'button', class: 'primary', text: 'Close', onclick: () => txDlg.close() }));
+  $('tx-dlg-actions').replaceChildren(...actions);
+  if (!txDlg.open) txDlg.showModal();
+  $('tx-dlg-close')?.focus();
+}
+
 function renderTxRows(tbody, transactions, cols, emptyText, { append = false } = {}) {
   if (!transactions.length && !append) return emptyRow(tbody, cols, emptyText);
   const rows = transactions.map((t) => {
@@ -1177,9 +1261,18 @@ function renderTxRows(tbody, transactions, cols, emptyText, { append = false } =
       : t.kind === 'fee' ? `Fee · ${category((t.category_detailed || '').replace('BANK_FEES_', ''))}`
         : category(t.category_primary);
     const isIn = t.amount_cents > 0;
-    const tr = h('tr', { class: t.pending ? 'pending' : '' },
+    const btn = h('button', {
+      type: 'button',
+      class: 'row-link merchant',
+      text: t.merchant_name || t.description,
+      onclick: () => openTransactionSheet(t, btn),
+    });
+    const tr = h('tr', {
+      class: `clickable${t.pending ? ' pending' : ''}`,
+      onclick: (e) => { if (!e.target.closest('button, a')) openTransactionSheet(t, btn); },
+    },
       cell(shortDate(t.date)),
-      cell(h('span', {}, h('span', { class: 'merchant', text: t.merchant_name || t.description }), t.pending ? h('span', { class: 'pending-tag', text: 'Pending' }) : null), 'desc'),
+      cell(h('span', {}, btn, t.pending ? h('span', { class: 'pending-tag', text: 'Pending' }) : null), 'desc'),
       cell(h('span', { class: 'cat', style: `--cat-color:${t.kind === 'interest' || t.kind === 'fee' ? 'var(--c-interest)' : catColor(t.category_primary)}`, text: kind })),
       cell(t.account_name),
       cell(`${isIn ? '+' : ''}${money(t.amount_cents, t.currency)}`, isIn ? 'num pos' : 'num'));
@@ -1509,9 +1602,20 @@ async function renderInterest(params) {
 
   if (!r.charges.length) emptyRow($('in-charges'), 5, 'No interest or fees in this period. That\'s the goal.');
   else {
-    $('in-charges').replaceChildren(...r.charges.map((t) => h('tr', {},
-      cell(shortDate(t.date)), cell(t.description, 'desc'), cell(t.kind === 'interest' ? 'Interest' : 'Fee'), cell(t.account_name),
-      cell(money(t.amount_cents), t.amount_cents < 0 ? 'num neg' : 'num pos'))));
+    $('in-charges').replaceChildren(...r.charges.map((t) => {
+      const btn = h('button', {
+        type: 'button',
+        class: 'row-link',
+        text: t.description,
+        onclick: () => openTransactionSheet(t, btn),
+      });
+      return h('tr', {
+        class: 'clickable',
+        onclick: (e) => { if (!e.target.closest('button, a')) openTransactionSheet(t, btn); },
+      },
+      cell(shortDate(t.date)), cell(btn, 'desc'), cell(t.kind === 'interest' ? 'Interest' : 'Fee'), cell(t.account_name),
+      cell(money(t.amount_cents), t.amount_cents < 0 ? 'num neg' : 'num pos'));
+    }));
   }
 }
 
@@ -2202,17 +2306,29 @@ function renderOwnAccounts() {
     event.preventDefault();
     const form = event.target;
     try {
-      await api('/api/accounts', Object.fromEntries(new FormData(form)));
-      showMessage('Account added. Now drop its bank file above.');
+      const created = await api('/api/accounts', Object.fromEntries(new FormData(form)));
       form.reset();
       $('im-account-wrap').open = false;
       await loadMeta();
       renderOwnAccounts();
-      $('im-account-wrap').querySelector('summary')?.focus();
+      const refreshed = refreshOpenImportPreviews(created?.id ?? null);
+      showMessage(refreshed ? 'Account added and ready for your file above.' : 'Account added. Now drop its bank file above.');
+      if (!refreshed) $('im-account-wrap').querySelector('summary')?.focus();
     } catch (err) {
       showMessage(err.message, true);
     }
   };
+}
+
+function refreshOpenImportPreviews(newAccountId = null) {
+  let count = 0;
+  for (const card of $('im-previews').querySelectorAll('.import-card')) {
+    if (typeof card._refreshPreview === 'function') {
+      card._refreshPreview(newAccountId);
+      count++;
+    }
+  }
+  return count;
 }
 
 async function renderImport() {
@@ -2255,6 +2371,7 @@ async function previewFile(file) {
   const box = h('div', { class: 'import-card' }, h('strong', { text: file.name }), h('div', { class: 'skel' }), h('div', { class: 'skel', style: 'width:60%' }));
   $('im-previews').prepend(box);
   const removeBox = () => {
+    delete box._refreshPreview;
     box.remove();
     ($('im-previews').querySelector('button:not(:disabled)') || $('im-file'))?.focus();
   };
@@ -2267,24 +2384,99 @@ async function previewFile(file) {
     return;
   }
   const content = await file.text();
+  let currentAccountId = null;
+  let includeSyncedOverlap = false;
+  let inlineAddOpen = false;
+
   const show = async (accountId) => {
     try {
-      const p = await api('/api/import/preview', { filename: file.name, content, accountId });
+      const p = await api('/api/import/preview', { filename: file.name, content, accountId, includeSyncedOverlap });
+      currentAccountId = p.account_id != null ? String(p.account_id) : null;
       const select = h('select', { 'aria-label': 'Account' },
         h('option', { value: '', text: 'Pick the account…' }),
         meta.accounts.map((a) => h('option', { value: String(a.id), text: a.display_name })));
-      select.value = p.account_id != null ? String(p.account_id) : '';
-      select.onchange = () => show(select.value || null);
+      select.value = currentAccountId ?? '';
+      select.onchange = () => {
+        includeSyncedOverlap = false;
+        show(select.value || null);
+      };
+
+      const addToggleBtn = h('button', {
+        type: 'button',
+        class: p.account_id == null ? 'small' : 'small ghost',
+        onclick: () => {
+          inlineAddOpen = !inlineAddOpen;
+          show(select.value || null);
+        },
+      }, icon('plus'), inlineAddOpen ? 'Cancel' : 'Add account');
+
+      let inlineAddForm = null;
+      if (inlineAddOpen) {
+        const kinds = meta.account_kinds ?? [];
+        const nameIn = h('input', { name: 'name', required: true, maxlength: 80, placeholder: 'e.g. Everyday checking' });
+        const bankIn = h('input', { name: 'institution', maxlength: 80, placeholder: p.bank || 'e.g. Chase (optional)' });
+        const kindSel = h('select', { name: 'kind' }, kinds.map((k) => h('option', { value: k.value, text: k.label })));
+        const maskIn = h('input', { name: 'mask', maxlength: 4, inputmode: 'numeric', placeholder: 'Last 4 (optional)' });
+        const saveBtn = h('button', { type: 'submit', class: 'primary small', text: 'Save account' });
+        inlineAddForm = h('form', {
+          class: 'import-inline-add',
+          onsubmit: async (ev) => {
+            ev.preventDefault();
+            await busy(saveBtn, async () => {
+              try {
+                const created = await api('/api/accounts', Object.fromEntries(new FormData(ev.target)));
+                inlineAddOpen = false;
+                await loadMeta();
+                renderOwnAccounts();
+                showMessage('Account added.');
+                await show(String(created.id));
+                for (const other of $('im-previews').querySelectorAll('.import-card')) {
+                  if (other !== box && typeof other._refreshPreview === 'function') other._refreshPreview(null);
+                }
+              } catch (err) {
+                showMessage(err.message, true);
+              }
+            });
+          },
+        },
+        h('div', { class: 'import-inline-add-grid' },
+          h('label', {}, 'Account name', nameIn),
+          h('label', {}, 'Bank', bankIn),
+          h('label', {}, 'Type', kindSel),
+          h('label', {}, 'Last 4 digits', maskIn)),
+        h('div', { class: 'actions' }, saveBtn));
+      }
+
       const lines = [];
       lines.push(`${FORMAT_NAMES[p.format] || p.format}${p.bank && p.format === 'ofx' ? ` from ${p.bank}` : ''} · ${plural(p.rows_in_file, 'transaction')}` +
         (p.first_date ? ` from ${shortDate(p.first_date)} to ${shortDate(p.last_date)}` : ''));
       if (p.account_id != null && p.suggested_account_id === p.account_id) lines.push(`Matched to this account by ${p.suggestion_reason}.`);
-      else if (p.account_id == null && !meta.accounts.length) lines.push('Add the account this file belongs to first, under "Your own accounts" below, then drop the file again.');
-      else if (p.account_id == null) lines.push(`Which account is this? (${p.suggestion_reason}) If it is not in the list, add it under "Your own accounts" below.`);
+      else if (p.account_id == null && !meta.accounts.length) lines.push('Add the account this file belongs to right here—your file stays ready.');
+      else if (p.account_id == null) lines.push(`Which account is this? (${p.suggestion_reason}) Pick one or click Add account.`);
+
+      const syncLabel = includeSyncedOverlap
+        ? ` matched to existing bank-synced rows${p.plaid_history_starts ? ` (bank link starts ${shortDate(p.plaid_history_starts)})` : ''}`
+        : ` inside the dates your bank link covers${p.plaid_history_starts ? ` (bank link starts ${shortDate(p.plaid_history_starts)})` : ''}`;
       const counts = p.account_id == null ? null : h('ul', { class: 'import-counts' },
         h('li', {}, h('strong', { text: String(p.new_count) }), ' new, will be added'),
-        h('li', {}, h('strong', { text: String(p.already_synced) }), ` already synced from the bank${p.plaid_history_starts ? ` (bank history starts ${shortDate(p.plaid_history_starts)})` : ''}`),
+        h('li', {}, h('strong', { text: String(p.already_synced) }), syncLabel),
         h('li', {}, h('strong', { text: String(p.already_imported) }), ' already imported before'));
+
+      let overlapToggle = null;
+      if (p.account_id != null && p.plaid_history_starts && (p.synced_range_unmatched > 0 || includeSyncedOverlap)) {
+        const cb = h('input', {
+          type: 'checkbox',
+          checked: includeSyncedOverlap,
+          onchange: () => {
+            includeSyncedOverlap = cb.checked;
+            show(select.value || null);
+          },
+        });
+        overlapToggle = h('label', { class: 'switch import-overlap-opt' },
+          cb,
+          'Import anyway (adds rows inside the bank-link dates that are missing from synced history)');
+      }
+
       const sample = p.sample?.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tx' },
         h('thead', {}, h('tr', {}, h('th', { text: 'Date' }), h('th', { text: 'Description' }), h('th', { text: 'Category' }), h('th', { text: '' }), h('th', { class: 'num', text: 'Amount' }))),
         h('tbody', {}, p.sample.map((r) => h('tr', {}, cell(shortDate(r.date)), cell(r.description, 'desc'),
@@ -2297,7 +2489,8 @@ async function previewFile(file) {
         disabled: !p.new_count || p.account_id == null,
         onclick: () => busy(goBtn, async () => {
           try {
-            const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value });
+            const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value, includeSyncedOverlap });
+            delete box._refreshPreview;
             box.replaceChildren(h('strong', { text: file.name }),
               h('p', { class: 'paid-off' }, icon('check'), `Added ${plural(r.added, 'transaction')} to ${accountName(r.account_id)}.`));
             await renderImport();
@@ -2306,14 +2499,26 @@ async function previewFile(file) {
             showMessage(err.message, true);
           }
         }) });
-      box.replaceChildren(...[h('strong', { text: file.name }), ...lines.map((t) => h('p', { class: 'muted', text: t })),
-        h('label', { class: 'picker' }, 'Account ', select), counts, sample,
+      box.replaceChildren(...[
+        h('strong', { text: file.name }),
+        ...lines.map((t) => h('p', { class: 'muted', text: t })),
+        h('div', { class: 'import-account-row' }, h('label', { class: 'picker' }, 'Account ', select), addToggleBtn),
+        inlineAddForm,
+        counts,
+        overlapToggle,
+        sample,
         p.skipped_lines?.length ? h('p', { class: 'muted', text: `Skipped unreadable lines: ${p.skipped_lines.join(', ')}` }) : null,
-        h('div', { class: 'actions' }, goBtn, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: removeBox }))].filter(Boolean));
+        h('div', { class: 'actions' }, goBtn, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: removeBox })),
+      ].filter(Boolean));
+      if (inlineAddForm) inlineAddForm.querySelector('input[name="name"]')?.focus();
     } catch (err) {
       box.replaceChildren(h('strong', { text: file.name }), h('p', { class: 'error', text: err.message }),
         h('div', {}, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: removeBox })));
     }
+  };
+  box._refreshPreview = (newAccountId) => {
+    const target = currentAccountId || (newAccountId != null ? String(newAccountId) : null);
+    show(target);
   };
   show(null);
 }
@@ -6240,14 +6445,40 @@ async function startEmbeddedLink(session, { receivedRedirectUri } = {}) {
 const palette = $('palette');
 let paletteItems = [];
 let paletteIndex = 0;
+let paletteSearchTimer = null;
+let paletteSearchSeq = 0;
+let paletteTxResults = { query: '', transactions: [], total: 0 };
+
+const VIEW_KEYWORDS = {
+  overview: 'home dashboard summary balance net worth',
+  reports: 'transactions search history filter spending budget export csv download',
+  interest: 'apr fees charges finance credit card',
+  cards: 'accounts groups nickname limits credit cards',
+  assets: 'home real estate house property equity valuation',
+  credit: 'score fico utilization bureau report',
+  loans: 'gifts debt owed family repayments',
+  import: 'csv qfx ofx upload file statement',
+  settings: 'settings banks sync plaid password backup restore mcp ai connect',
+  diagnostics: 'health logs support debug',
+};
+
+function triggerCsvDownload() {
+  const url = currentView === 'reports' && $('rp-csv')?.getAttribute('href')?.startsWith('/api/report.csv')
+    ? $('rp-csv').getAttribute('href')
+    : '/api/report.csv';
+  const a = h('a', { href: url, download: 'finances-report.csv', hidden: true });
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
 
 function paletteSource() {
   const items = [];
   const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
     if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
-    add('Go to', title, { overview: 'overview', reports: 'reports', interest: 'interest', cards: 'cards', credit: 'credit', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view],
-      () => go(view), { warm: view === 'overview' ? overviewUrl('all', today().slice(0, 7)) : view === 'credit' ? '/api/credit-profile' : null });
+    add('Go to', title, { overview: 'overview', reports: 'reports', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
+      () => go(view), { keywords: VIEW_KEYWORDS[view] || '', warm: view === 'overview' ? overviewUrl('all', today().slice(0, 7)) : view === 'credit' ? '/api/credit-profile' : null });
   }
   const month = parseHash().view === 'overview' ? (parseHash().params.get('month') || today().slice(0, 7)) : today().slice(0, 7);
   for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`, month) });
@@ -6259,15 +6490,17 @@ function paletteSource() {
     const m = shiftMonth(today().slice(0, 7), -i);
     add('Months', monthLabel(m, true), 'calendar', () => go('overview', { month: m }), { hint: i === 0 ? 'This month' : null, warm: overviewUrl('all', m) });
   }
-  const report = (label, params) => add('Reports', label, 'reports', () => go('reports', params), { warm: reportUrl(new URLSearchParams(params)) });
-  report('Spending last month', { range: 'last_month', type: 'spending' });
-  report('Spending this year', { range: 'ytd', type: 'spending' });
+  const report = (label, params, extra = {}) => add('Reports', label, 'reports', () => go('reports', params), { warm: reportUrl(new URLSearchParams(params)), ...extra });
+  report('Monthly spending breakdown', { range: 'this_month', type: 'spending' }, { keywords: 'budget spending categories breakdown' });
+  report('Spending last month', { range: 'last_month', type: 'spending' }, { keywords: 'budget' });
+  report('Spending this year', { range: 'ytd', type: 'spending' }, { keywords: 'budget' });
   report('Last 12 months', { range: 'last_12m' });
   report('Every interest charge and fee', { range: 'last_12m', type: 'interest_fees' });
   report('Income this year', { range: 'ytd', type: 'income' });
   if (status?.plaidEnabled && status?.connections?.length) {
     add('Actions', 'Sync now', 'sync', () => syncNow());
   }
+  add('Actions', 'Export transactions (CSV)', 'download', () => triggerCsvDownload(), { keywords: 'export csv download spreadsheet transactions report' });
   add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid connect' });
   if (versionInfo?.checking) add('Actions', 'Check for updates', 'info', () => checkForUpdatesNow(), { keywords: 'version release upgrade' });
   add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });
@@ -6283,8 +6516,32 @@ function paletteSource() {
   return items;
 }
 
-function renderPalette() {
-  const q = $('palette-q').value.trim().toLowerCase();
+function schedulePaletteTxSearch(rawQuery) {
+  clearTimeout(paletteSearchTimer);
+  const q = rawQuery.trim();
+  const qLower = q.toLowerCase();
+  if (q.length < 2) {
+    paletteTxResults = { query: '', transactions: [], total: 0 };
+    return;
+  }
+  if (paletteTxResults.query === qLower) return;
+  const seq = ++paletteSearchSeq;
+  paletteSearchTimer = setTimeout(async () => {
+    try {
+      const r = await api(`/api/report?${new URLSearchParams({ text: q, limit: '5' })}`);
+      if (seq !== paletteSearchSeq || !palette.open) return;
+      if ($('palette-q').value.trim().toLowerCase() !== qLower) return;
+      paletteTxResults = { query: qLower, transactions: r.transactions || [], total: r.page?.total || 0 };
+      renderPalette({ skipFetch: true });
+    } catch {
+      // Non-fatal: static navigation items still work.
+    }
+  }, 140);
+}
+
+function renderPalette({ skipFetch = false } = {}) {
+  const raw = $('palette-q').value.trim();
+  const q = raw.toLowerCase();
   const words = q.split(/\s+/).filter(Boolean);
   const all = paletteSource();
   paletteItems = all.filter((it) => {
@@ -6292,6 +6549,32 @@ function renderPalette() {
     return words.every((w) => hay.includes(w));
   });
   if (!q) paletteItems = paletteItems.filter((it) => it.group !== 'Months' || it.hint).slice(0, 30);
+
+  if (q.length >= 2 && paletteTxResults.query === q) {
+    for (const tx of paletteTxResults.transactions) {
+      const isIn = tx.amount_cents > 0;
+      paletteItems.push({
+        group: 'Transactions',
+        label: tx.merchant_name || tx.description,
+        icon: 'reports',
+        hint: `${shortDate(tx.date)} · ${tx.account_name}`,
+        amount: `${isIn ? '+' : ''}${money(tx.amount_cents, tx.currency)}`,
+        amountClass: isIn ? 'palette-tx-amt pos' : 'palette-tx-amt',
+        run: () => openTransactionSheet(tx),
+      });
+    }
+    if (paletteTxResults.total > 0) {
+      paletteItems.push({
+        group: 'Transactions',
+        label: `See all ${plural(paletteTxResults.total, 'matching transaction')} in Reports`,
+        icon: 'search',
+        run: () => go('reports', { range: 'all', text: raw }),
+      });
+    }
+  } else if (q.length >= 2 && !skipFetch) {
+    schedulePaletteTxSearch(raw);
+  }
+
   paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
   const list = $('palette-list');
   const out = [];
@@ -6302,12 +6585,15 @@ function renderPalette() {
       out.push(h('li', { class: 'group', role: 'presentation', text: group }));
     }
     const li = h('li', { role: 'option', id: `pal-${i}`, 'aria-selected': String(i === paletteIndex) },
-      icon(it.icon), h('span', { text: it.label }), it.hint ? h('small', { text: it.hint }) : null);
+      icon(it.icon),
+      h('span', { text: it.label }),
+      it.hint ? h('small', { text: it.hint }) : null,
+      it.amount ? h('span', { class: it.amountClass || 'palette-tx-amt', text: it.amount }) : null);
     li.onclick = () => runPalette(i);
     li.onpointermove = () => { if (paletteIndex !== i) { paletteIndex = i; highlight(); } };
     out.push(li);
   });
-  if (!paletteItems.length) out.push(h('li', { class: 'none', text: `Nothing matches "${q}".` }));
+  if (!paletteItems.length) out.push(h('li', { class: 'none', text: `Nothing matches "${raw}".` }));
   list.replaceChildren(...out);
   highlight();
 }
@@ -6331,6 +6617,9 @@ function runPalette(i) {
 
 function openPalette() {
   if (palette.open) return;
+  clearTimeout(paletteSearchTimer);
+  paletteSearchSeq++;
+  paletteTxResults = { query: '', transactions: [], total: 0 };
   $('palette-q').value = '';
   paletteIndex = 0;
   renderPalette();

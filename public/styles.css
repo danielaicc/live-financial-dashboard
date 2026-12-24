@@ -476,6 +476,7 @@ tr.clickable:hover td, tr.clickable:has(.row-link:focus-visible) td { background
 .row-link {
   background: transparent; border: 0; padding: 2px 4px; margin: -2px -4px; border-radius: 6px;
   font: inherit; font-weight: 500; color: inherit; text-align: left; cursor: pointer; height: auto;
+  white-space: normal; max-width: 100%;
 }
 .row-link:hover { color: var(--accent-text); text-decoration: underline; }
 .row-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; color: var(--accent-text); }
@@ -1075,9 +1076,10 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   }
 
   /* Touch target floor >= 44x44px (WCAG 2.5.5) */
-  button, .button, button.small, .button.small, .chip, .tray button, .range-pills button {
+  button:not(.row-link), .button, button.small, .button.small, .chip, .tray button, .range-pills button {
     min-height: 44px;
   }
+  table.tx .row-link { min-height: 0; padding: 0; margin: 0; display: inline-block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; vertical-align: bottom; }
   button.small, .button.small { padding: 0 12px; }
   .icon-btn { min-width: 44px; min-height: 44px; width: 44px; height: 44px; }
   .link-arrow { min-height: 44px; padding: 0 4px; }
@@ -1108,4 +1110,32 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   .tabbar .icon { width: 18px; height: 18px; }
   main { padding-top: 10px; }
 }
+
+/* ---------- Walkthrough friction improvements (Issue #37) ---------- */
+.tx-dlg { width: min(500px, calc(100vw - 24px)); }
+.tx-dlg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.tx-dlg-head h2 { margin: 0; font-size: 1.15rem; line-height: 1.3; word-break: break-word; }
+.tx-dlg-summary { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line); }
+.tx-dlg-amount { font-size: 1.55rem; font-weight: 660; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.tx-dlg-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.tx-details { display: grid; grid-template-columns: minmax(96px, auto) minmax(0, 1fr); gap: 8px 14px; margin: 0; font-size: 14px; }
+.tx-details dt { color: var(--muted); font-weight: 500; }
+.tx-details dd { margin: 0; min-width: 0; word-break: break-word; }
+.tx-dlg-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.tx-dlg-actions .tx-action-link { margin-right: auto; }
+@media (max-width: 520px) {
+  .tx-details { grid-template-columns: 1fr; gap: 2px; }
+  .tx-details dt { margin-top: 8px; font-size: 12.5px; }
+  .tx-details dt:first-child { margin-top: 0; }
+  .tx-dlg-actions { flex-direction: column; align-items: stretch; }
+  .tx-dlg-actions .tx-action-link { margin-right: 0; }
+}
+
+.import-account-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.import-inline-add { display: grid; gap: 10px; padding: 12px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line); }
+.import-inline-add-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.import-inline-add-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); min-width: 0; }
+.import-overlap-opt { margin-top: 2px; }
+.palette-tx-amt { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 550; }
+
 
