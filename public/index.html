@@ -369,8 +369,16 @@
           <h2>Short names</h2>
           <p class="muted lead">Give each card or account a short name. It's used everywhere: the dashboard, reports and your AI apps.</p>
           <div class="table-wrap"><table class="stack">
-            <thead><tr><th>Bank</th><th>Account</th><th>Short name</th><th class="num">Balance</th><th class="num">Limit</th><th>Groups</th></tr></thead>
+            <thead><tr><th>Bank</th><th>Account</th><th>Short name</th><th class="num">Balance</th><th class="num">Limit</th><th>Groups</th><th><span class="sr-only">Actions</span></th></tr></thead>
             <tbody id="cd-accounts"></tbody>
+          </table></div>
+        </section>
+        <section class="panel" id="cd-hidden-section" hidden>
+          <h2>Hidden accounts</h2>
+          <p class="muted lead">Hidden accounts are left out of totals, charts, reports and AI assistants, and keep syncing in the background.</p>
+          <div class="table-wrap"><table class="stack">
+            <thead><tr><th>Bank</th><th>Account</th><th class="num">Balance</th><th><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody id="cd-hidden"></tbody>
           </table></div>
         </section>
         <section class="panel">

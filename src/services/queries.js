@@ -1,15 +1,16 @@
 /** Accounts with their most recent balance. */
-export function listAccounts(db, environment) {
+export function listAccounts(db, environment, { includeHidden = false } = {}) {
+  const hiddenClause = includeHidden ? '' : 'a.is_hidden = 0 AND ';
   return db
     .prepare(
       `SELECT a.id, a.name, a.nickname, a.official_name, a.mask, a.type, a.subtype, a.kind, a.currency,
-              a.connection_id, COALESCE(NULLIF(c.nickname, ''), c.institution_name, a.manual_institution) AS institution_name,
+              a.connection_id, a.is_hidden, COALESCE(NULLIF(c.nickname, ''), c.institution_name, a.manual_institution) AS institution_name,
               b.as_of_date AS balance_date, b.current_cents, b.available_cents, b.credit_limit_cents
          FROM accounts a
          LEFT JOIN connections c ON c.id = a.connection_id
          LEFT JOIN balance_snapshots b ON b.account_id = a.id
               AND b.as_of_date = (SELECT MAX(as_of_date) FROM balance_snapshots WHERE account_id = a.id)
-        WHERE a.is_hidden = 0 AND (a.connection_id IS NULL OR c.environment = ?)
+        WHERE ${hiddenClause}(a.connection_id IS NULL OR c.environment = ?)
         ORDER BY institution_name, a.kind, a.name`
     )
     .all(environment);
@@ -29,7 +30,7 @@ export function cashSummary(accounts) {
 
 /** Transactions, newest first, with optional filters. */
 export function listTransactions(db, environment, { accountId, from, to, limit = 100, offset = 0 } = {}) {
-  const where = ['(a.connection_id IS NULL OR c.environment = @environment)'];
+  const where = ['a.is_hidden = 0', '(a.connection_id IS NULL OR c.environment = @environment)'];
   if (accountId) where.push('t.account_id = @accountId');
   if (from) where.push('t.date >= @from');
   if (to) where.push('t.date <= @to');

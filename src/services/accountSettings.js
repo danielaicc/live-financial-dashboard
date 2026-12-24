@@ -33,6 +33,16 @@ export function setNickname(db, accountId, nickname) {
   return res.changes > 0;
 }
 
+export function setAccountHidden(db, accountId, hidden) {
+  if (typeof hidden !== 'boolean') {
+    throw new SettingsError('Specify whether to hide or show this account (hidden must be true or false).');
+  }
+  const res = db
+    .prepare(`UPDATE accounts SET is_hidden = ?, updated_at = datetime('now') WHERE id = ?`)
+    .run(hidden ? 1 : 0, Number(accountId));
+  return res.changes > 0;
+}
+
 export function listGroups(db) {
   const groups = db.prepare('SELECT id, name FROM account_groups ORDER BY name COLLATE NOCASE').all();
   const members = db.prepare('SELECT group_id, account_id FROM account_group_members').all();
@@ -104,7 +114,7 @@ export function resolveAccountIds(db, { accounts, group, scope } = {}) {
     if (!g) throw new SettingsError(`No group "${group}".`);
     add(g.account_ids);
   }
-  if (scope === 'cards') add(db.prepare("SELECT id FROM accounts WHERE type = 'credit'").pluck().all());
-  if (scope === 'cash') add(db.prepare("SELECT id FROM accounts WHERE type = 'depository'").pluck().all());
+  if (scope === 'cards') add(db.prepare("SELECT id FROM accounts WHERE type = 'credit' AND is_hidden = 0").pluck().all());
+  if (scope === 'cash') add(db.prepare("SELECT id FROM accounts WHERE type = 'depository' AND is_hidden = 0").pluck().all());
   return ids;
 }

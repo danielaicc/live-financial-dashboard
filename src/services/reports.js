@@ -85,11 +85,11 @@ const withSums = (r) => ({
 // --- Accounts ---------------------------------------------------------------
 
 /** Accounts with balance, nickname, display name, groups and card details. */
-export function accountsDetailed(db, environment) {
+export function accountsDetailed(db, environment, { includeHidden = false } = {}) {
   const groups = listGroups(db);
   const details = new Map(db.prepare('SELECT * FROM credit_card_details').all().map((d) => [d.account_id, d]));
   const conns = new Map(listConnectionsWithLiabilities(db, environment).map((c) => [c.id, c]));
-  return listAccounts(db, environment).map((a) => {
+  return listAccounts(db, environment, { includeHidden }).map((a) => {
     const d = details.get(a.id);
     const conn = conns.get(a.connection_id);
     const isCard = a.type === 'credit';
@@ -101,6 +101,7 @@ export function accountsDetailed(db, environment) {
       display_name: displayName(a),
       institution: a.institution_name ?? 'Your own account',
       connection_id: a.connection_id,
+      is_hidden: Boolean(a.is_hidden),
       mask: a.mask,
       type: a.type,
       subtype: a.subtype,

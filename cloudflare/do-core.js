@@ -836,6 +836,12 @@ export function createDashboardController(
       linkMode: cfg.linkMode,
       clientFingerprint: cfg.fingerprint,
       getProductionConnectionsUsed: () => getProductionUsed(cfg),
+      onBeforeConnectionRemoved: (conn, { usedFp } = {}) => {
+        if (conn?.environment === 'production') {
+          const targetFp = conn.plaid_client || cfg.fingerprint;
+          if (targetFp) raiseProductionCounter(targetFp, Math.max(usedFp || 0, getProductionUsed(cfg)));
+        }
+      },
       refreshProperty: (id, opts) => rentcastService.refreshProperty(db, cfg.plaidEnv, id, opts),
       addressSuggest: (q, opts) => addressSuggester.suggest(q, opts),
       updates,

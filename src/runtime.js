@@ -1734,6 +1734,14 @@ export function createRuntime({
         clientFingerprint: fp,
         connectionLimit: config.plaid.connectionLimit,
         getProductionConnectionsUsed: () => getProductionConnectionsUsedFor(config, db),
+        onBeforeConnectionRemoved: (conn, { usedFp } = {}) => {
+          if (conn?.environment === 'production') {
+            const targetFp = conn.plaid_client || fp;
+            if (targetFp) {
+              raiseProductionCounterSafe(targetFp, Math.max(usedFp || 0, getProductionConnectionsUsedFor(config, db)));
+            }
+          }
+        },
         refreshProperty: (id, opts) => rentcastService.refreshProperty(db, config.plaid.env, id, opts),
         addressSuggest: addressSuggester ? (q, opts) => addressSuggester.suggest(q, opts) : undefined,
         allowedHosts: config.allowedHosts,
