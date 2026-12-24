@@ -314,8 +314,8 @@ export function createLinkSessionsService({
             AND kind = 'new'
             AND status = 'failed'
             AND finished_at IS NOT NULL
-            AND finished_at >= ?
-          ORDER BY finished_at DESC`
+            AND julianday(finished_at) >= julianday(?)
+          ORDER BY julianday(finished_at) DESC`
       )
       .all(env, cutoffIso);
     return rows.map((r) => ({
