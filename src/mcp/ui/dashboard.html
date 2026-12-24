@@ -140,7 +140,9 @@
     const change = m.spending_change;
     const changeText =
       m.last_month_spending > 0
-        ? `<span class="${change > 0 ? 'up' : 'down'}">${change > 0 ? '▲' : '▼'} ${fmt(Math.abs(change))}</span> vs last month`
+        ? change === 0
+          ? `<span class="muted">Unchanged</span> vs last month`
+          : `<span class="${change > 0 ? 'up' : 'down'}">${change > 0 ? '▲' : '▼'} ${fmt(Math.abs(change))}</span> vs last month`
         : 'No spending last month';
 
     const debtParts = [

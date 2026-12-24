@@ -103,7 +103,7 @@ If you prefer managing AI access in `.env` instead of the UI:
 
 Tools that take `account` accept a card's short name, last 4 digits, bank
 name or id; `group` takes a group name. Set short names and groups in the web
-app's **Cards & groups** page.
+app's **Accounts & groups** page.
 
 How the numbers work:
 

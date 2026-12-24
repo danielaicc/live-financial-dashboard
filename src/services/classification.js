@@ -131,10 +131,51 @@ export function categoryFilterSql(category) {
   return `(t.category_primary = @category OR t.category_detailed = @category) AND NOT ${IS_INTEREST}`;
 }
 
-/** "FOOD_AND_DRINK_RESTAURANT" -> "Food and drink restaurant". */
-export function categoryLabel(category) {
-  if (!category) return 'Uncategorized';
-  if (category === INTEREST_CATEGORY) return 'Card interest';
-  const words = category.toLowerCase().replace(/_/g, ' ');
+const PRIMARY_CATEGORY_PREFIXES = [
+  'GOVERNMENT_AND_NON_PROFIT',
+  'GENERAL_MERCHANDISE',
+  'RENT_AND_UTILITIES',
+  'GENERAL_SERVICES',
+  'HOME_IMPROVEMENT',
+  'FOOD_AND_DRINK',
+  'TRANSPORTATION',
+  'ENTERTAINMENT',
+  'LOAN_PAYMENTS',
+  'PERSONAL_CARE',
+  'TRANSFER_OUT',
+  'TRANSFER_IN',
+  'BANK_FEES',
+  'MEDICAL',
+  'TRAVEL',
+  'INCOME',
+];
+
+function formatCategoryWords(raw) {
+  const words = raw.toLowerCase().replace(/_/g, ' ').replace(/\batm\b/g, 'ATM');
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * Human-readable category label. Strips redundant Plaid primary prefixes from
+ * detailed codes (e.g. "FOOD_AND_DRINK_GROCERIES" -> "Groceries"). When
+ * `primary` is supplied (for nested sub-items under a primary heading),
+ * "OTHER_<PRIMARY>" simplifies to "Other".
+ */
+export function categoryLabel(category, primary = null) {
+  if (!category) return 'Uncategorized';
+  const upper = String(category).toUpperCase();
+  if (upper === INTEREST_CATEGORY) return 'Card interest';
+  const primaryUpper = primary ? String(primary).toUpperCase() : null;
+  if (primaryUpper && upper.startsWith(`${primaryUpper}_`)) {
+    const rest = upper.slice(primaryUpper.length + 1);
+    if (rest === `OTHER_${primaryUpper}`) return 'Other';
+    if (rest) return formatCategoryWords(rest);
+  }
+  for (const prefix of PRIMARY_CATEGORY_PREFIXES) {
+    if (upper.startsWith(`${prefix}_`)) {
+      const rest = upper.slice(prefix.length + 1);
+      if (rest) return formatCategoryWords(rest);
+    }
+  }
+  return formatCategoryWords(upper);
 }

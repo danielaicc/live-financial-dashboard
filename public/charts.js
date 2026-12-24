@@ -11,17 +11,29 @@
     if (text != null) e.textContent = text;
     return e;
   };
+  const trimZeros = (s) => s.replace(/\.0+$|(\.\d*[1-9])0+$/, '$1');
   const compact = (cents) => {
     const d = Math.abs(cents) / 100;
-    const s = d >= 1e6 ? `${(d / 1e6).toFixed(1)}M` : d >= 1e3 ? `${(d / 1e3).toFixed(d >= 1e4 ? 0 : 1)}k` : d.toFixed(0);
+    let s;
+    if (d >= 1e6) s = `${trimZeros((d / 1e6).toFixed(2))}M`;
+    else if (d >= 1e3) s = `${trimZeros((d / 1e3).toFixed(d >= 1e4 ? 1 : 2))}k`;
+    else if (d > 0 && d < 1) s = d.toFixed(2);
+    else s = Math.round(d).toString();
     return `${cents < 0 ? '-' : ''}$${s}`;
   };
   const full = (cents) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
-  const niceMax = (v) => {
-    if (v <= 0) return 100;
-    const p = 10 ** Math.floor(Math.log10(v));
-    for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
-    return 10 * p;
+  const niceAxis = (rawMax) => {
+    if (rawMax <= 0) return { max: 100, ticks: [0] };
+    const p = 10 ** Math.floor(Math.log10(rawMax));
+    const candidates = [[1, 4], [2, 4], [2.5, 5], [4, 4], [5, 5], [10, 5]];
+    let max = 10 * p;
+    let steps = 5;
+    for (const [m, s] of candidates) {
+      if (m * p >= rawMax) { max = m * p; steps = s; break; }
+    }
+    const ticks = [];
+    for (let g = 0; g <= steps; g++) ticks.push((max / steps) * g);
+    return { max, ticks };
   };
   const easeOut = (t) => 1 - (1 - t) ** 4;
 
@@ -69,16 +81,17 @@
     }
     const W = Math.max(300, container.clientWidth || 640);
     const H = height;
-    const pad = { l: 44, r: 4, t: 8, b: 26 };
+    const pad = { l: 48, r: 4, t: 8, b: 26 };
     const stacks = [...new Set(series.map((s) => s.stack ?? s.name))];
     const totals = labels.map((_, i) => stacks.map((k) =>
       series.filter((s) => (s.stack ?? s.name) === k).reduce((sum, s) => sum + Math.max(0, s.values[i] || 0), 0)));
-    const max = niceMax(Math.max(...totals.flat(), 1));
+    const rawMax = Math.max(...totals.flat(), 0);
+    const { max, ticks } = niceAxis(rawMax);
     const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', height: H, role: 'group', 'aria-label': ariaLabel });
     const y = (v) => pad.t + (H - pad.t - pad.b) * (1 - v / max);
 
-    for (let g = 0; g <= 4; g++) {
-      const v = (max / 4) * g;
+    for (let g = 0; g < ticks.length; g++) {
+      const v = ticks[g];
       svg.append(el('line', { x1: pad.l, x2: W - pad.r, y1: y(v), y2: y(v), class: g === 0 ? 'grid zero' : 'grid' }));
       svg.append(el('text', { x: pad.l - 8, y: y(v) + 4, 'text-anchor': 'end', class: 'axis' }, format(v)));
     }
@@ -168,7 +181,7 @@
   }
 
   /** Horizontal bars as HTML rows: [{ label, value, compare, onClick, note, tone }]. */
-  function hbars(container, rows, { format = compact, compareLabel = 'last month' } = {}) {
+  function hbars(container, rows, { format = full, compareLabel = 'last month' } = {}) {
     const prev = memory.get(container) ?? new Map();
     const next = new Map();
     container.replaceChildren();

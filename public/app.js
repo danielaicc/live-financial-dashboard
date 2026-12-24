@@ -27,9 +27,10 @@ const shortDate = (d) => {
   return date.toLocaleDateString('en-US', sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
 };
 const daysUntil = (d) => Math.round((new Date(`${d}T12:00:00`) - new Date(`${today()}T12:00:00`)) / 86400000);
+const plural = (n, singular, pluralForm = `${singular}s`) => `${n.toLocaleString()} ${n === 1 ? singular : pluralForm}`;
 const dueText = (d) => {
   const n = daysUntil(d);
-  return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 0 ? `${-n} days ago` : `in ${n} days`;
+  return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 0 ? `${plural(-n, 'day')} ago` : `in ${plural(n, 'day')}`;
 };
 
 function today() {
@@ -127,9 +128,16 @@ function stat(key, label, cents, sub, className = '', fmt = money0) {
 
 function change(cur, prev) {
   if (!prev) return null;
-  const c = (cur - prev) / Math.abs(prev);
+  const diff = cur - prev;
+  const c = diff / Math.abs(prev);
   if (!Number.isFinite(c)) return null;
-  return { text: `${c > 0 ? '↑' : '↓'} ${Math.abs(Math.round(c * 100))}%`, bad: c > 0 };
+  if (Math.abs(prev) < 5000 || Math.abs(c) >= 3) {
+    if (Math.abs(diff) < 50) return { text: 'Unchanged', neutral: true, bad: false };
+    return { text: `${diff > 0 ? '+' : '−'}${money0(Math.abs(diff))}`, bad: diff > 0, neutral: false };
+  }
+  const pctVal = Math.round(c * 100);
+  if (pctVal === 0) return { text: 'Unchanged', neutral: true, bad: false };
+  return { text: `${pctVal > 0 ? '↑' : '↓'} ${Math.abs(pctVal)}%`, bad: pctVal > 0, neutral: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -272,16 +280,21 @@ window.addEventListener('keyup', (e) => {
 }, true);
 window.addEventListener('blur', () => heldConfirmKeys.clear());
 
-function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
+function ask({ title, text = '', fields = [], ok = 'OK', danger = false, onSubmit = null }) {
   activeAskCleanup?.();
   const dlg = $('ask');
+  const form = dlg.querySelector('form');
+  const errEl = $('ask-error');
+  const okBtn = $('ask-ok');
   const opener = document.activeElement;
   const waitingForRelease = new Set(heldConfirmKeys);
   $('ask-title').textContent = title;
   $('ask-text').textContent = text;
   $('ask-text').hidden = !text;
-  $('ask-ok').textContent = ok;
-  $('ask-ok').className = danger ? 'primary danger-fill' : 'primary';
+  if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+  okBtn.textContent = ok;
+  okBtn.disabled = false;
+  okBtn.className = danger ? 'primary danger-fill' : 'primary';
   $('ask-fields').replaceChildren(...fields.map((f) => h('label', { class: 'field' }, f.label,
     h('input', {
       name: f.name,
@@ -294,8 +307,35 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
     }))));
   dlg.returnValue = '';
   dlg.showModal();
-  (dlg.querySelector('#ask-fields input') || $('ask-ok')).focus();
+  (dlg.querySelector('#ask-fields input') || okBtn).focus();
   return new Promise((resolve) => {
+    let submittedResult;
+    let submitting = false;
+    const readValues = () => (!fields.length ? true : Object.fromEntries(fields.map((f) => [f.name, dlg.querySelector(`[name="${f.name}"]`).value])));
+    const onFormSubmit = async (e) => {
+      if (!onSubmit) return;
+      e.preventDefault();
+      if (submitting) return;
+      submitting = true;
+      if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+      okBtn.disabled = true;
+      okBtn.classList.add('busy');
+      try {
+        const values = readValues();
+        submittedResult = await onSubmit(values);
+        dlg.close('ok');
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err?.message || 'Could not save.';
+          errEl.hidden = false;
+        }
+        (dlg.querySelector('#ask-fields input') || okBtn).focus();
+      } finally {
+        submitting = false;
+        okBtn.disabled = false;
+        okBtn.classList.remove('busy');
+      }
+    };
     const onKeyDown = (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
       if (e.target === $('ask-cancel')) return;
@@ -311,6 +351,7 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
       waitingForRelease.clear();
     };
     const detach = () => {
+      form?.removeEventListener('submit', onFormSubmit);
       dlg.removeEventListener('close', onClose);
       dlg.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
@@ -330,14 +371,15 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false }) {
         opener.focus();
       }
       if (dlg.returnValue !== 'ok') return resolve(null);
-      if (!fields.length) return resolve(true);
-      resolve(Object.fromEntries(fields.map((f) => [f.name, dlg.querySelector(`[name="${f.name}"]`).value])));
+      if (onSubmit) return resolve(submittedResult === undefined ? true : submittedResult);
+      resolve(readValues());
     };
     const cleanup = () => {
       detach();
       resolve(null);
     };
     activeAskCleanup = cleanup;
+    form?.addEventListener('submit', onFormSubmit);
     dlg.addEventListener('close', onClose);
     dlg.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
@@ -515,7 +557,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 // Routing
 
 const VIEW_TITLES = {
-  overview: 'Overview', reports: 'Reports', interest: 'Interest & fees', cards: 'Cards & groups',
+  overview: 'Overview', reports: 'Reports', interest: 'Interest & fees', cards: 'Accounts & groups',
   assets: 'Assets & home', credit: 'Credit profile', loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
@@ -628,7 +670,7 @@ new MutationObserver((mutations) => {
 // Overview: a grid of panels you can reorder, resize, hide and add back.
 
 const WIDGETS = {
-  balance: 'Balances', insights: 'Heads-up', month: 'This month', networth: 'Net worth over time',
+  balance: 'Balances', insights: 'Heads-up', month: 'Month summary', networth: 'Net worth over time',
   trend: 'Last 12 months', categories: 'Spending by category', merchants: 'Top merchants', cards: 'Cards',
   credit: 'Credit', upcoming: 'Upcoming payments', loans: 'Loans & gifts', recent: 'Recent transactions',
 };
@@ -905,16 +947,23 @@ const overviewUrl = (scope, month) => {
   return `/api/overview?${q}`;
 };
 
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 async function renderOverview(params) {
   const scope = params.get('scope') || 'all';
-  const month = params.get('month') || today().slice(0, 7);
-  const isCurrent = month === today().slice(0, 7);
+  const curMonth = today().slice(0, 7);
+  const rawMonth = params.get('month');
+  const month = rawMonth && MONTH_RE.test(rawMonth) && rawMonth <= curMonth ? rawMonth : curMonth;
+  if (rawMonth && month !== rawMonth) {
+    history.replaceState(null, '', hashFor('overview', { scope: scope === 'all' ? null : scope, month: month === curMonth ? null : month }));
+  }
+  const isCurrent = month === curMonth;
   fillScopeSelect($('ov-scope'), scope);
-  $('ov-scope').onchange = (e) => go('overview', { scope: e.target.value, month: params.get('month') });
+  $('ov-scope').onchange = (e) => go('overview', { scope: e.target.value, month: isCurrent ? null : month });
   $('ov-month').textContent = monthLabel(month, true);
   $('ov-prev').onclick = () => go('overview', { scope, month: shiftMonth(month, -1) });
   $('ov-next').disabled = isCurrent;
-  $('ov-next').onclick = () => go('overview', { scope, month: shiftMonth(month, 1) });
+  $('ov-next').onclick = () => { if (!isCurrent) go('overview', { scope, month: shiftMonth(month, 1) }); };
 
   // First run: nothing to show yet, so say how to get data in.
   $('ov-welcome').hidden = meta.accounts.length > 0;
@@ -928,7 +977,7 @@ async function renderOverview(params) {
   ];
   $('ov-chips').replaceChildren(...chips.map(([value, label]) => {
     const b = h('button', { type: 'button', class: `chip${value === scope ? ' active' : ''}`, text: label, 'aria-pressed': String(value === scope),
-      onclick: () => go('overview', { scope: value, month: params.get('month') }) });
+      onclick: () => go('overview', { scope: value, month: isCurrent ? null : month }) });
     const warm = () => prefetch(overviewUrl(value, month));
     b.addEventListener('pointerenter', warm);
     b.addEventListener('focus', warm);
@@ -948,6 +997,7 @@ async function renderOverview(params) {
   const bs = o.balance_sheet;
   const sel = o.selection;
   const balance = $('ov-balance');
+  const asOfSuffix = isCurrent ? '' : ' · as of today';
   if (scope === 'all') {
     const figure = h('div', { class: 'balance-figure' });
     rollNumber(figure, k('net'), bs.net_worth_cents);
@@ -972,7 +1022,7 @@ async function renderOverview(params) {
     }));
     const paidOff = sel.cards > 0 && sel.card_debt_cents === 0;
     balance.replaceChildren(...[
-      h('div', {}, h('div', { class: 'balance-label', text: 'Net worth' }), figure),
+      h('div', {}, h('div', { class: 'balance-label', text: `Net worth${asOfSuffix}` }), figure),
       bar, legend,
       bs.real_estate_cents > 0 ? h('div', { class: 'balance-sub' },
         'Includes real estate. ', h('a', { href: '#/assets', text: 'View home equity & estimates' })) : null,
@@ -988,7 +1038,7 @@ async function renderOverview(params) {
     rollNumber(figure, k(`sel:${isCards}`), isCards ? sel.card_debt_cents : sel.cash_cents);
     const util = sel.utilization;
     balance.replaceChildren(...[
-      h('div', {}, h('div', { class: 'balance-label', text: `${scopeLabel(scope)} · ${isCards ? 'owed on cards' : 'cash'}` }), figure),
+      h('div', {}, h('div', { class: 'balance-label', text: `${scopeLabel(scope)} · ${isCards ? 'owed on cards' : 'cash'}${asOfSuffix}` }), figure),
       isCards && util != null ? h('div', { class: 'util-wrap' },
         h('div', { class: 'util' }, h('div', { class: `util-fill${util >= 0.9 ? ' bad' : util >= 0.3 ? ' warn' : ''}`, style: `transform:scaleX(${Math.min(1, util)})` })),
         `${pct(util)} of ${money0(sel.credit_limit_cents)} limit`) : null,
@@ -1002,17 +1052,19 @@ async function renderOverview(params) {
     ? o.insights.map((i) => h('li', { class: `insight ${i.level}` }, icon(insightIcon[i.level] || 'info'), h('span', { text: i.text })))
     : [h('li', { class: 'insight empty', text: 'Nothing needs your attention right now.' })]));
 
-  // This month
+  // Monthly summary tiles
   const spendChange = change(tm.spending_cents, cmp.spending_cents);
-  $('ov-tiles').replaceChildren(
+  const showIncome = !(scopeIsCardsOnly(scope) && tm.income_cents === 0);
+  const deltaClass = spendChange ? (spendChange.neutral ? 'delta muted' : `delta ${spendChange.bad ? 'bad' : 'good'}`) : '';
+  $('ov-tiles').replaceChildren(...[
     stat(k('spent'), isCurrent ? 'Spent so far' : 'Spent', tm.spending_cents,
-      spendChange ? [h('span', { class: `delta ${spendChange.bad ? 'bad' : 'good'}`, text: spendChange.text }), ` vs ${isCurrent ? 'this point last month' : 'last month'}`]
+      spendChange ? [h('span', { class: deltaClass, text: spendChange.text }), ` vs ${isCurrent ? 'this point last month' : 'last month'}`]
         : `Last month ${money0(tm.last_month.spending_cents)}`),
-    stat(k('income'), 'Income', tm.income_cents, null),
-    stat(k('netflow'), 'Left over', tm.net_cents, null, tm.net_cents < 0 ? 'bad' : ''),
+    showIncome ? stat(k('income'), 'Income', tm.income_cents, null) : null,
+    showIncome ? stat(k('netflow'), 'Left over', tm.net_cents, null, tm.net_cents < 0 ? 'bad' : '') : null,
     stat(k('interest'), 'Interest & fees', tm.interest_and_fees_cents,
       `${money0(o.last_12_months.interest_and_fees_cents)} in 12 months`, tm.interest_and_fees_cents > 0 ? 'bad' : ''),
-  );
+  ].filter(Boolean));
 
   // Trend
   const selIndex = o.months.findIndex((m) => m.month === month);
@@ -1033,7 +1085,7 @@ async function renderOverview(params) {
     onClick: () => go('reports', { range: 'custom', from: `${month}-01`, to: monthEnd(month), scope, category: c.category, type: 'spending' }),
   })));
   Charts.hbars($('ov-merchants'), o.top_merchants.filter((m) => m.spending_cents > 0).map((m) => ({
-    label: m.merchant, value: m.spending_cents, note: `${m.transaction_count} transaction${m.transaction_count === 1 ? '' : 's'}`,
+    label: m.merchant, value: m.spending_cents, note: plural(m.transaction_count, 'transaction'),
     onClick: () => go('reports', { range: 'custom', from: `${month}-01`, to: monthEnd(month), scope, text: m.merchant }),
   })));
 
@@ -1045,7 +1097,7 @@ async function renderOverview(params) {
     const u = c.utilization;
     const due = d.next_payment_due_date;
     const paid = c.balance_cents === 0;
-    return h('button', { type: 'button', class: 'card-row', onclick: () => go('overview', { scope: `acct:${c.id}`, month: params.get('month') }),
+    return h('button', { type: 'button', class: 'card-row', onclick: () => go('overview', { scope: `acct:${c.id}`, month: isCurrent ? null : month }),
       'aria-label': `${c.display_name}, balance ${money(c.balance_cents)}. Focus on this card.` },
     h('span', { class: 'name' }, c.display_name,
       h('small', { text: [d.purchase_apr != null ? `${d.purchase_apr.toFixed(2)}% APR` : null, c.interest_12m_cents > 0 ? `${money0(c.interest_12m_cents)} interest in 12 mo` : null].filter(Boolean).join(' · ') || ' ' })),
@@ -1107,7 +1159,7 @@ async function renderOverview(params) {
     }).catch(() => {});
   }
 
-  renderTxRows($('ov-recent'), o.recent_transactions, 5, 'No transactions this month yet.');
+  renderTxRows($('ov-recent'), o.recent_transactions, 5, isCurrent ? 'No transactions this month yet.' : `No transactions in ${monthLabel(month, true)}.`);
   $('ov-see-all').href = `#/reports?${new URLSearchParams({ range: 'custom', from: `${month}-01`, to: monthEnd(month), scope })}`;
 
   if (!layout.find((w) => w.id === 'networth')?.hidden) {
@@ -1247,6 +1299,28 @@ function setupReportControls(s) {
   };
 }
 
+function scopeIsCardsOnly(scope) {
+  if (scope === 'cards') return true;
+  if (scope?.startsWith('acct:')) {
+    const a = meta.accounts.find((x) => String(x.id) === scope.slice(5));
+    return Boolean(a?.is_card);
+  }
+  if (scope?.startsWith('group:')) {
+    const g = meta.groups.find((x) => String(x.id) === scope.slice(6));
+    if (!g || !g.account_ids?.length) return false;
+    return g.account_ids.every((id) => meta.accounts.find((x) => x.id === id)?.is_card);
+  }
+  return false;
+}
+
+function selectionCanHaveIncome({ scope, type, category: cat, direction, text }, incomeCents) {
+  if (type && type !== 'all' && type !== 'income') return false;
+  if (direction === 'out') return false;
+  if (cat && cat !== 'INCOME') return false;
+  if ((scopeIsCardsOnly(scope) || text) && incomeCents === 0) return false;
+  return true;
+}
+
 async function renderReports(params) {
   const seq = ++reportRenderSeq;
   const s = reportState(params);
@@ -1256,17 +1330,25 @@ async function renderReports(params) {
   if (seq !== reportRenderSeq) return;
   $('rp-csv').href = `/api/report.csv?${reportQuery(s)}`;
   const sum = r.summary;
+  const csvNote = $('rp-csv-note');
+  if (csvNote) {
+    const capped = sum.transaction_count > 5000;
+    csvNote.hidden = !capped;
+    csvNote.textContent = capped ? `CSV includes first 5,000 of ${sum.transaction_count.toLocaleString()} rows` : '';
+  }
   const typeName = meta.report_types[s.type] || 'Transactions';
   const k = (n) => `rp:${n}`;
-  $('rp-tiles').replaceChildren(
-    stat(k('spend'), 'Spending', sum.spending_cents, sum.months ? `${money0(sum.avg_monthly_spending_cents)} a month on average` : null),
-    stat(k('income'), 'Income', sum.income_cents),
-    stat(k('net'), 'Left over', sum.net_cents, null, sum.net_cents < 0 ? 'bad' : 'good'),
+  const showIncome = selectionCanHaveIncome(s, sum.income_cents);
+  const avgSub = sum.show_monthly_average ? `${money0(sum.avg_monthly_spending_cents)} a month on average` : null;
+  $('rp-tiles').replaceChildren(...[
+    stat(k('spend'), 'Spending', sum.spending_cents, avgSub),
+    showIncome ? stat(k('income'), 'Income', sum.income_cents) : null,
+    showIncome ? stat(k('net'), 'Left over', sum.net_cents, null, sum.net_cents < 0 ? 'bad' : 'good') : null,
     stat(k('interest'), 'Interest', sum.interest_cents, null, sum.interest_cents > 0 ? 'bad' : ''),
     stat(k('fees'), 'Fees', sum.fees_cents, null, sum.fees_cents > 0 ? 'bad' : ''),
     stat(k('count'), 'Transactions', sum.transaction_count,
       sum.first_date ? `${shortDate(sum.first_date)} – ${shortDate(sum.last_date)}` : 'None match', '', (n) => n.toLocaleString()),
-  );
+  ].filter(Boolean));
 
   Charts.bars($('rp-months'), {
     labels: r.by_month.map((m) => monthLabel(m.month) + (r.by_month.length > 12 ? ` ’${m.month.slice(2, 4)}` : '')),
@@ -1281,7 +1363,7 @@ async function renderReports(params) {
 
   Charts.hbars($('rp-categories'), r.by_category.filter((c) => c.spending_cents > 0).map((c) => ({
     label: c.label, value: c.spending_cents, tone: c.category === 'CARD_INTEREST' ? 'interest' : null,
-    note: `${Math.round(c.share * 100)}% · ${c.transaction_count} transactions`,
+    note: `${Math.round(c.share * 100)}% · ${plural(c.transaction_count, 'transaction')}`,
     onClick: () => go('reports', { ...s, category: c.category }),
   })));
 
@@ -1303,7 +1385,7 @@ async function renderReports(params) {
   }
 
   Charts.hbars($('rp-merchants'), r.top_merchants.filter((m) => m.spending_cents > 0).map((m) => ({
-    label: m.merchant, value: m.spending_cents, note: `${m.transaction_count} transactions`,
+    label: m.merchant, value: m.spending_cents, note: plural(m.transaction_count, 'transaction'),
     onClick: () => go('reports', { ...s, text: m.merchant }),
   })));
 
@@ -1397,8 +1479,15 @@ async function renderInterest(params) {
 
 async function renderCards() {
   await loadMeta();
-  if (!meta.accounts.length) emptyRow($('cd-accounts'), 6, 'No accounts yet. Add a bank in Banks & sync.');
-  else {
+  if (!meta.accounts.length) {
+    const td = h('td', { class: 'empty', colSpan: 6 },
+      'No accounts yet. ',
+      status?.plaidEnabled
+        ? [h('a', { href: '#/settings', text: 'Link a bank in Banks & sync' }), ' or ', h('a', { href: '#/import', text: 'add an account in Import' }), '.']
+        : [h('a', { href: '#/import', text: 'Add an account in Import' }), ' to bring in bank files, or ', h('a', { href: '#/settings', text: 'set up Plaid in Banks & sync' }), '.']
+    );
+    $('cd-accounts').replaceChildren(h('tr', {}, td));
+  } else {
     $('cd-accounts').replaceChildren(...meta.accounts.map((a) => {
       const input = h('input', { value: a.nickname ?? '', placeholder: a.display_name, maxlength: 40, class: 'nickname', 'aria-label': `Short name for ${a.name}` });
       input.onchange = async () => {
@@ -1907,8 +1996,11 @@ async function renderManualEntries(netCashCents) {
       actions.append(h('button', { type: 'button', class: 'small', 'data-focus-key': `repay-${e.id}`, text: 'Record repayment', onclick: () => recordRepayment(e) }));
     }
     actions.append(h('button', { type: 'button', class: 'small ghost danger', text: 'Delete', onclick: () => deleteEntry(e) }));
+    const descCell = h('td', {},
+      h('div', { text: `${e.counterparty} · ${e.description}` }),
+      e.notes ? h('div', { class: 'muted entry-note', text: e.notes }) : null);
     return h('tr', {},
-      cell(`${e.counterparty} · ${e.description}`),
+      descCell,
       cell(shortDate(e.date)),
       h('td', {}, h('span', { class: `tag ${e.type}`, text: e.type === 'loan' ? 'Loan' : 'Gift' })),
       cell(e.category ? category(e.category) : '—'),
@@ -1919,24 +2011,20 @@ async function renderManualEntries(netCashCents) {
 }
 
 async function recordRepayment(entry) {
-  const v = await ask({
+  const saved = await ask({
     title: `Repayment to ${entry.counterparty}`,
     text: `Still owed: ${money(entry.outstanding_cents)}`,
     fields: [
-      { name: 'amount', label: 'Amount ($)', inputmode: 'decimal', placeholder: '500' },
+      { name: 'amount', label: 'Amount ($)', inputmode: 'decimal', placeholder: (entry.outstanding_cents / 100).toFixed(2) },
       { name: 'date', label: 'Date', type: 'date', value: today() },
     ],
     ok: 'Save repayment',
+    onSubmit: (v) => api(`/api/manual-entries/${entry.id}/repayments`, v),
   });
-  if (!v) return;
-  try {
-    await api(`/api/manual-entries/${entry.id}/repayments`, v);
-    showMessage('Repayment saved.');
-    await renderLoans();
-    (document.querySelector(`[data-focus-key="repay-${entry.id}"]`) || $('me-form-wrap')?.querySelector('summary'))?.focus();
-  } catch (err) {
-    showMessage(err.message, true);
-  }
+  if (!saved) return;
+  showMessage('Repayment saved.');
+  await renderLoans();
+  (document.querySelector(`[data-focus-key="repay-${entry.id}"]`) || $('me-form-wrap')?.querySelector('summary'))?.focus();
 }
 
 async function deleteEntry(entry) {
@@ -1957,6 +2045,25 @@ $('me-form').onsubmit = async (event) => {
   event.preventDefault();
   const form = event.target;
   const body = Object.fromEntries(new FormData(form));
+  const parsedAmount = Number(String(body.amount || '').replace(/[$,\s]/g, ''));
+  const warnings = [];
+  if (Number.isFinite(parsedAmount) && parsedAmount > 1_000_000) {
+    warnings.push(`the amount is ${money(Math.round(parsedAmount * 100))}`);
+  }
+  const curDate = today();
+  if (body.date && body.date > curDate) {
+    warnings.push(`the date (${shortDate(body.date)}) is in the future`);
+  } else if (body.date && Number(body.date.slice(0, 4)) < Number(curDate.slice(0, 4)) - 50) {
+    warnings.push(`the date (${shortDate(body.date)}) is more than 50 years ago`);
+  }
+  if (warnings.length) {
+    const ok = await ask({
+      title: 'Are you sure?',
+      text: `Please double-check this entry: ${warnings.join(' and ')}. Save it anyway?`,
+      ok: 'Yes, save it',
+    });
+    if (!ok) return;
+  }
   await busy(form.querySelector('[type=submit]'), async () => {
     try {
       await api('/api/manual-entries', body);
@@ -2025,7 +2132,7 @@ function renderOwnAccounts() {
           const v = await ask({
             title: `Balance today for ${a.display_name}`,
             text: a.kind === 'liability' ? 'For a card, enter what you owe.' : '',
-            fields: [{ name: 'balance', label: 'Balance ($)', inputmode: 'decimal', placeholder: '0.00' }],
+            fields: [{ name: 'balance', label: 'Balance ($)', value: a.balance_cents != null ? (a.balance_cents / 100).toFixed(2) : '', inputmode: 'decimal', placeholder: '0.00' }],
             ok: 'Save',
           });
           if (!v?.balance) return;
@@ -2041,7 +2148,7 @@ function renderOwnAccounts() {
           if (!ok) return;
           try {
             const r = await api(`/api/accounts/${a.id}/delete`, {});
-            showMessage(`Deleted, along with ${r.transactions} transactions.`);
+            showMessage(`Deleted, along with ${plural(r.transactions, 'transaction')}.`);
             await loadMeta();
             await renderImport();
             $('im-account-wrap')?.querySelector('summary')?.focus();
@@ -2091,11 +2198,11 @@ async function renderImport() {
       cell(b.first_date ? `${shortDate(b.first_date)} – ${shortDate(b.last_date)}` : '—'),
       cell(String(b.still_present), 'num'),
       h('td', { class: 'row-actions' }, h('button', { type: 'button', class: 'small ghost', onclick: async () => {
-        const ok = await ask({ title: 'Undo this import?', text: `Removes the ${b.still_present} transactions added from "${b.filename}".`, ok: 'Undo import', danger: true });
+        const ok = await ask({ title: 'Undo this import?', text: `Removes ${plural(b.still_present, 'transaction')} added from "${b.filename}".`, ok: 'Undo import', danger: true });
         if (!ok) return;
         try {
           const r = await api(`/api/imports/${b.id}/undo`, {});
-          showMessage(`Removed ${r.removed} transactions.`);
+          showMessage(`Removed ${plural(r.removed, 'transaction')}.`);
           await renderImport();
           ($('im-history').querySelector('button') || $('im-file'))?.focus();
         } catch (err) { showMessage(err.message, true); }
@@ -2106,15 +2213,19 @@ async function renderImport() {
 async function previewFile(file) {
   const box = h('div', { class: 'import-card' }, h('strong', { text: file.name }), h('div', { class: 'skel' }), h('div', { class: 'skel', style: 'width:60%' }));
   $('im-previews').prepend(box);
-  if (file.size > 12 * 1024 * 1024) {
-    box.replaceChildren(h('strong', { text: file.name }), h('p', { class: 'error', text: 'That file is too big. Download a shorter date range.' }));
-    return;
-  }
-  const content = await file.text();
   const removeBox = () => {
     box.remove();
     ($('im-previews').querySelector('button:not(:disabled)') || $('im-file'))?.focus();
   };
+  if (file.size > 12 * 1024 * 1024) {
+    box.replaceChildren(
+      h('strong', { text: file.name }),
+      h('p', { class: 'error', text: 'That file is too big. Download a shorter date range.' }),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: removeBox }))
+    );
+    return;
+  }
+  const content = await file.text();
   const show = async (accountId) => {
     try {
       const p = await api('/api/import/preview', { filename: file.name, content, accountId });
@@ -2124,7 +2235,7 @@ async function previewFile(file) {
       select.value = p.account_id != null ? String(p.account_id) : '';
       select.onchange = () => show(select.value || null);
       const lines = [];
-      lines.push(`${FORMAT_NAMES[p.format] || p.format}${p.bank && p.format === 'ofx' ? ` from ${p.bank}` : ''} · ${p.rows_in_file} transactions` +
+      lines.push(`${FORMAT_NAMES[p.format] || p.format}${p.bank && p.format === 'ofx' ? ` from ${p.bank}` : ''} · ${plural(p.rows_in_file, 'transaction')}` +
         (p.first_date ? ` from ${shortDate(p.first_date)} to ${shortDate(p.last_date)}` : ''));
       if (p.account_id != null && p.suggested_account_id === p.account_id) lines.push(`Matched to this account by ${p.suggestion_reason}.`);
       else if (p.account_id == null && !meta.accounts.length) lines.push('Add the account this file belongs to first, under "Your own accounts" below, then drop the file again.');
@@ -2138,13 +2249,16 @@ async function previewFile(file) {
         h('tbody', {}, p.sample.map((r) => h('tr', {}, cell(shortDate(r.date)), cell(r.description, 'desc'),
           cell(r.category_detailed === 'BANK_FEES_INTEREST_CHARGE' ? 'Interest' : category(r.category_primary)), cell(''),
           cell(money(r.amount_cents), r.amount_cents > 0 ? 'num pos' : 'num')))))) : null;
-      const goBtn = h('button', { type: 'button', class: 'primary', text: p.new_count ? `Import ${p.new_count} transactions` : 'Nothing new to import',
+      const goLabel = p.account_id == null
+        ? 'Choose an account first'
+        : p.new_count ? `Import ${plural(p.new_count, 'transaction')}` : 'Nothing new to import';
+      const goBtn = h('button', { type: 'button', class: 'primary', text: goLabel,
         disabled: !p.new_count || p.account_id == null,
         onclick: () => busy(goBtn, async () => {
           try {
             const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value });
             box.replaceChildren(h('strong', { text: file.name }),
-              h('p', { class: 'paid-off' }, icon('check'), `Added ${r.added} transactions to ${accountName(r.account_id)}.`));
+              h('p', { class: 'paid-off' }, icon('check'), `Added ${plural(r.added, 'transaction')} to ${accountName(r.account_id)}.`));
             await renderImport();
             ($('im-previews').querySelector('button:not(:disabled)') || $('im-history').querySelector('button') || $('im-file'))?.focus();
           } catch (err) {
@@ -3111,7 +3225,7 @@ async function renderSettings() {
     }
   }
 
-  const syncedText = (c) => `${c.account_count} accounts · synced ${c.last_synced_at ? new Date(`${c.last_synced_at}Z`).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}`;
+  const syncedText = (c) => `${plural(c.account_count, 'account')} · synced ${c.last_synced_at ? new Date(`${c.last_synced_at}Z`).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}`;
   $('plaid-off').hidden = status.plaidEnabled || Boolean(plaidSetupStatus);
   $('link-btn').hidden = !status.plaidEnabled;
   $('sync-btn').hidden = !status.plaidEnabled && !status.connections.length;
@@ -5217,8 +5331,8 @@ async function syncNow(button) {
       const failed = results.filter((r) => !r.ok);
       const added = results.reduce((n, r) => n + (r.added || 0), 0);
       showMessage(failed.length
-        ? `${failed.length} connection(s) had a problem; see Banks & sync.`
-        : `Synced. ${added} new transaction${added === 1 ? '' : 's'}.`, failed.length > 0);
+        ? `${plural(failed.length, 'connection')} had a problem; see Banks & sync.`
+        : `Synced. ${plural(added, 'new transaction')}.`, failed.length > 0);
     } catch (err) {
       showMessage(err.message, true);
     } finally {
@@ -5335,7 +5449,7 @@ function formatLinkSuccessMessage(res) {
   if (s) {
     const apr = s.liabilities?.status === 'ok' ? ' Interest rates are on.' : '';
     return s.ok
-      ? `Linked: ${s.accounts} accounts, ${s.added} new transactions.${apr} Older history can take a few minutes; it syncs again on its own.`
+      ? `Linked: ${plural(s.accounts, 'account')}, ${plural(s.added, 'new transaction')}.${apr} Older history can take a few minutes; it syncs again on its own.`
       : `Linked, but the sync failed: ${s.error || 'Try Sync now.'}`;
   }
   return res?.status === 'repaired' ? 'Bank reconnected.' : 'Bank linked.';
@@ -6110,7 +6224,9 @@ function paletteSource() {
   report('Last 12 months', { range: 'last_12m' });
   report('Every interest charge and fee', { range: 'last_12m', type: 'interest_fees' });
   report('Income this year', { range: 'ytd', type: 'income' });
-  add('Actions', 'Sync now', 'sync', () => syncNow());
+  if (status?.plaidEnabled && status?.connections?.length) {
+    add('Actions', 'Sync now', 'sync', () => syncNow());
+  }
   add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid connect' });
   if (versionInfo?.checking) add('Actions', 'Check for updates', 'info', () => checkForUpdatesNow(), { keywords: 'version release upgrade' });
   add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });

@@ -38,7 +38,7 @@ Charts and totals glide to the new numbers, so you can see what changed.
 a panel by its handle to move it (or focus the handle and use the arrow
 keys), pick its width (⅓, ½, ⅔ or full), or hide it with the eye button.
 Hidden panels, plus extra ones like **Upcoming payments** and **Loans &
-gifts**, wait under "Add back". The layout is saved on the Mac, so your phone
+gifts**, wait under "Add back". The layout is saved by the server, so your phone
 and laptop share it. **Reset** puts everything back.
 
 **Jump anywhere.** Press ⌘K (Ctrl K on Windows) or `/`, or tap the search
@@ -62,7 +62,7 @@ transactions for Excel or Numbers.
 the yearly pace if the last 3 full months continue, each card's APR when the
 bank shares it, and every single charge.
 
-**Cards & groups.** Give each card or account a short name ("Travel card",
+**Accounts & groups.** Give each card or account a short name ("Travel card",
 "Joint checking"); it is used everywhere, including your AI apps. Make groups
 like "Business cards" or "Household"; each group then appears in every
 account picker.
