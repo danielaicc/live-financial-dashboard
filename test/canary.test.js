@@ -112,6 +112,9 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       s.plaid.liveSince = '2026-12-04T18:05:00Z';
       s.rentcast.apiKey = CANARIES.rentcastApiKey;
       s.rentcast.verifiedAt = '2026-12-04T18:00:00Z';
+      s.updates.githubToken = CANARIES.githubUpdateToken;
+      s.updates.deployRepo = 'canary-user/personal-finance-dashboard';
+      s.updates.verifiedAt = '2026-12-04T18:00:00Z';
       s.password = {
         algo: 'scrypt',
         N: 32768,
@@ -145,6 +148,17 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       }
       return baseAdapter(reqConfig);
     };
+    const updateFetch = async (url) => {
+      if (String(url).includes('/repos/canary-user/personal-finance-dashboard')) {
+        return Response.json({
+          full_name: 'canary-user/personal-finance-dashboard',
+          default_branch: 'main',
+          fork: true,
+          permissions: { push: true },
+        });
+      }
+      return Response.json({ message: 'Not Found' }, { status: 404 });
+    };
     const runtime = createRuntime({
       env: {
         PORT: '0',
@@ -159,6 +173,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       dataDir: dir,
       plaidFactory: (cfg) => createPlaidClient({ ...cfg, adapter }),
       propertyProvider: createFakePropertyProvider(),
+      updateFetch,
     });
 
     try {
@@ -297,6 +312,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         CANARIES.hostedLinkUrl,
         CANARIES.itemId,
         CANARIES.rentcastApiKey,
+        CANARIES.githubUpdateToken,
         'CANARY_MCP_TOKEN_HASH_77441122',
       ];
 
@@ -663,10 +679,27 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             body: {},
             failParams: { id: 999999 },
           },
+          // In-app 1-click update routes (4)
+          'GET /api/updates/status': { expectedStatus: 200 },
+          'POST /api/updates/github': {
+            expectedStatus: 200,
+            body: { deployRepo: 'canary-user/personal-finance-dashboard', githubToken: CANARIES.githubUpdateToken },
+            failBody: { deployRepo: 'invalid-repo', githubToken: '' },
+          },
+          'POST /api/updates/github/remove': {
+            expectedStatus: 200,
+            body: { confirm: true },
+            failBody: { confirm: false },
+          },
+          'POST /api/updates/apply': {
+            expectedStatus: 200,
+            body: { confirm: true },
+            failBody: { confirm: false },
+          },
         },
       });
 
-      assert.equal(routeCount, 88, `expected all 88 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 92, `expected all 92 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

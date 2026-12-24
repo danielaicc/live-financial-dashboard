@@ -96,7 +96,16 @@ function filterFromQuery(db, q) {
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-const CAPABILITY_NAMES = ['plaidSetup', 'linkSessions', 'password', 'diagnostics', 'backups', 'mcpSetup', 'realEstateSetup'];
+const CAPABILITY_NAMES = [
+  'plaidSetup',
+  'linkSessions',
+  'password',
+  'diagnostics',
+  'backups',
+  'mcpSetup',
+  'realEstateSetup',
+  'inAppUpdates',
+];
 
 /**
  * Checks whether an `Origin` header matches the request's `Host` header
@@ -330,12 +339,14 @@ export function createApp({
         latest: null,
         updateAvailable: false,
         url: null,
+        repo: null,
         releasesUrl: null,
         cloudHost: null,
         installMethod: null,
         deployRepo: null,
         deployRepoUrl: null,
         syncActionsUrl: null,
+        syncWorkflowUrl: null,
         manageUrl: null,
         checkedAt: null,
       });

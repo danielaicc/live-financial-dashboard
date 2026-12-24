@@ -68,6 +68,13 @@ export function defaultSettings() {
       monthlyCap: DEFAULT_RENTCAST_MONTHLY_CAP,
       autoRefresh: false,
     },
+    updates: {
+      githubToken: null,
+      deployRepo: null,
+      verifiedAt: null,
+      lastSyncAt: null,
+      lastSyncVersion: null,
+    },
     password: null,
     web: { publicUrl: null },
     mcp: { enabled: false, publicUrl: null, tokens: [] },
@@ -162,6 +169,8 @@ function normalizeSettings(raw, filePath) {
     throw damagedError(filePath, 'rentcast.autoRefresh must be true or false');
   }
 
+  const upd = expectObjectOrAbsent(raw.updates, 'updates', filePath);
+
   const mcp = expectObjectOrAbsent(raw.mcp, 'mcp', filePath);
   if (!isAbsent(mcp.enabled) && typeof mcp.enabled !== 'boolean') {
     throw damagedError(filePath, 'mcp.enabled must be true or false');
@@ -246,6 +255,13 @@ function normalizeSettings(raw, filePath) {
       monthlyCap: rentcastMonthlyCap,
       autoRefresh: rentcastAutoRefresh,
     },
+    updates: {
+      githubToken: expectStringOrAbsent(upd.githubToken, 'updates.githubToken', filePath),
+      deployRepo: expectStringOrAbsent(upd.deployRepo, 'updates.deployRepo', filePath),
+      verifiedAt: expectStringOrAbsent(upd.verifiedAt, 'updates.verifiedAt', filePath),
+      lastSyncAt: expectStringOrAbsent(upd.lastSyncAt, 'updates.lastSyncAt', filePath),
+      lastSyncVersion: expectStringOrAbsent(upd.lastSyncVersion, 'updates.lastSyncVersion', filePath),
+    },
     password,
     web: {
       publicUrl: expectStringOrAbsent(web.publicUrl, 'web.publicUrl', filePath),
@@ -320,6 +336,13 @@ export function buildPublicView(settings, { monthKey } = {}) {
       callsUsedThisMonth: rcUsed,
       callsRemaining: Math.max(0, rcCap - rcUsed),
       autoRefresh: Boolean(s.rentcast?.autoRefresh),
+    },
+    updates: {
+      githubTokenSaved: Boolean(s.updates?.githubToken),
+      deployRepo: s.updates?.deployRepo ?? null,
+      verifiedAt: s.updates?.verifiedAt ?? null,
+      lastSyncAt: s.updates?.lastSyncAt ?? null,
+      lastSyncVersion: s.updates?.lastSyncVersion ?? null,
     },
     password: {
       set: Boolean(s.password?.hash),

@@ -714,6 +714,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
     redirectHost: 'canary-redirect-6614.example.com',
     allowedHost: 'canary-allowed-7715.example.com',
     renderHost: 'canary-render-8816.onrender.com',
+    githubUpdateToken: CANARIES.githubUpdateToken,
   };
 
   try {
@@ -726,6 +727,9 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       s.plaid.verifiedAt.production = '2026-12-04T18:00:00Z';
       s.plaid.liveSince = '2026-12-04T18:05:00Z';
       s.plaid.redirectUri = `https://${plantedPrivateMarkers.redirectHost}/oauth`;
+      s.updates.githubToken = plantedPrivateMarkers.githubUpdateToken;
+      s.updates.deployRepo = 'canary-user/personal-finance-dashboard';
+      s.updates.verifiedAt = '2026-12-04T18:00:00Z';
       s.password = {
         algo: 'scrypt',
         N: 32768,
@@ -749,6 +753,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       CANARIES.linkToken,
       CANARIES.hostedLinkUrl,
       CANARIES.itemId,
+      CANARIES.githubUpdateToken,
     ];
 
     const { logs } = await captureLogs(async () => {
@@ -772,6 +777,17 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       dataDir: dir,
       createPlaid: (cfg) => createPlaidClient({ ...cfg, adapter: createSucceedingPlaidAdapter() }),
       propertyProvider: createFakePropertyProvider(),
+      updateFetch: async (url) => {
+        if (String(url).includes('/repos/canary-user/personal-finance-dashboard')) {
+          return Response.json({
+            full_name: 'canary-user/personal-finance-dashboard',
+            default_branch: 'main',
+            fork: true,
+            permissions: { push: true },
+          });
+        }
+        return Response.json({ message: 'Not Found' }, { status: 404 });
+      },
       log: (...args) => console.log(...args),
       warn: (...args) => console.warn(...args),
       error: (...args) => console.error(...args),
@@ -1319,9 +1335,26 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             expectedStatus: 200,
             body: {},
           },
+          // In-app 1-click update routes (4)
+          'GET /api/updates/status': { expectedStatus: 200 },
+          'POST /api/updates/github': {
+            expectedStatus: 200,
+            body: { deployRepo: 'canary-user/personal-finance-dashboard', githubToken: CANARIES.githubUpdateToken },
+            failBody: { deployRepo: 'invalid-repo', githubToken: '' },
+          },
+          'POST /api/updates/github/remove': {
+            expectedStatus: 200,
+            body: { confirm: true },
+            failBody: { confirm: false },
+          },
+          'POST /api/updates/apply': {
+            expectedStatus: 200,
+            body: { confirm: true },
+            failBody: { confirm: false },
+          },
         },
       });
-      assert.equal(routeCount, 88, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 92, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

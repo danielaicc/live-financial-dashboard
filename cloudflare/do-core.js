@@ -29,6 +29,7 @@ import {
   secretsEqual,
 } from './mcp-handler.js';
 import { createUpdateChecker, normalizeGithubRepo } from '../src/updatesCore.js';
+import { createUpdateActionRoutes, createUpdateActionService } from '../src/updates/service.js';
 import { APP_DEPLOY_REPO, APP_REPO, APP_VERSION } from './stubs/package-info.js';
 import MIGRATIONS from 'cf:migrations';
 
@@ -112,6 +113,13 @@ function defaultCfSettings() {
       verifiedAt: null,
       monthlyCap: DEFAULT_RENTCAST_MONTHLY_CAP,
       autoRefresh: false,
+    },
+    updates: {
+      githubToken: null,
+      deployRepo: null,
+      verifiedAt: null,
+      lastSyncAt: null,
+      lastSyncVersion: null,
     },
     mcp: {
       enabled: false,
@@ -197,6 +205,7 @@ function createDoSettingsStore(db) {
         },
       },
       rentcast: { ...base.rentcast, ...(raw.rentcast || {}) },
+      updates: { ...base.updates, ...(raw.updates || {}) },
       mcp: {
         ...base.mcp,
         ...(raw.mcp || {}),
@@ -840,6 +849,74 @@ export function createDashboardController(
     const envHosts = parseAllowedHostsEnv(env.ALLOWED_HOSTS);
     const allowedHosts = [...new Set([...(reqHostname ? [reqHostname] : []), ...envHosts])];
 
+    const envGithubUpdateToken =
+      typeof env.GITHUB_UPDATE_TOKEN === 'string' && env.GITHUB_UPDATE_TOKEN.trim()
+        ? env.GITHUB_UPDATE_TOKEN.trim()
+        : null;
+    const updateActionService = createUpdateActionService({
+      now,
+      fetchImpl,
+      getVersionStatus: () => {
+        const base = updates.status();
+        const storedRepo = normalizeGithubRepo(store.read().updates?.deployRepo);
+        if (storedRepo && !base.deployRepo) {
+          const isDistinct = !APP_REPO || storedRepo.toLowerCase() !== APP_REPO.toLowerCase();
+          return {
+            ...base,
+            deployRepo: storedRepo,
+            deployRepoUrl: `https://github.com/${storedRepo}`,
+            syncActionsUrl: isDistinct ? `https://github.com/${storedRepo}/actions` : null,
+            syncWorkflowUrl: isDistinct ? `https://github.com/${storedRepo}/actions/workflows/sync-upstream-pr.yml` : null,
+          };
+        }
+        return base;
+      },
+      refreshVersion: () => updates.refresh({ force: true }),
+      getPublicView() {
+        const s = store.read();
+        return {
+          githubTokenSaved: Boolean(s.updates?.githubToken),
+          deployRepo: s.updates?.deployRepo ?? null,
+          verifiedAt: s.updates?.verifiedAt ?? null,
+          lastSyncAt: s.updates?.lastSyncAt ?? null,
+          lastSyncVersion: s.updates?.lastSyncVersion ?? null,
+        };
+      },
+      readGithubToken() {
+        return envGithubUpdateToken || store.read().updates?.githubToken || null;
+      },
+      isGithubTokenManagedByEnv: () => Boolean(envGithubUpdateToken),
+      getDefaultDeployRepo: () => effectiveDeployRepo,
+      getUpstreamRepo: () => APP_REPO,
+      saveGithubConfig({ githubToken, deployRepo, verifiedAt }) {
+        store.update((s) => {
+          s.updates.githubToken = githubToken;
+          s.updates.deployRepo = deployRepo;
+          s.updates.verifiedAt = verifiedAt;
+        });
+      },
+      removeGithubToken() {
+        store.update((s) => {
+          s.updates.githubToken = null;
+          s.updates.verifiedAt = null;
+        });
+      },
+      recordUpdateTrigger({ version, at }) {
+        store.update((s) => {
+          s.updates.lastSyncAt = at;
+          s.updates.lastSyncVersion = version;
+        });
+      },
+      inspectLocal: () => ({
+        supported: false,
+        eligible: false,
+        reason: null,
+        canAutoRestart: false,
+      }),
+      isRemoteRequest: isRemoteReq,
+      isRecentSignIn: isRecentReq,
+    });
+
     const app = createApp({
       db,
       plaid,
@@ -871,6 +948,7 @@ export function createDashboardController(
         createMcpSetupRoutes({ mcpSetupService }),
         createBackupRoutes({ backupsService }),
         createDiagnosticsRoutes({ diagnosticsService }),
+        createUpdateActionRoutes({ updateService: updateActionService }),
       ],
       capabilities: {
         plaidSetup: true,
@@ -880,6 +958,7 @@ export function createDashboardController(
         backups: true,
         mcpSetup: true,
         realEstateSetup: true,
+        inAppUpdates: true,
       },
     });
 

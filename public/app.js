@@ -4089,6 +4089,26 @@ async function renderSettings() {
     if (rcStatus) renderRentCastSection(rcStatus);
   }
 
+  const updSection = $('updates-section');
+  if (updSection) {
+    let updStatus = null;
+    if (status.capabilities?.inAppUpdates) {
+      try {
+        cache.delete('/api/updates/status');
+        const res = await api('/api/updates/status');
+        updStatus = res?.updates ?? null;
+      } catch {
+        updStatus = null;
+      }
+    }
+    updateActionStatus = updStatus;
+    updSection.hidden = !updStatus;
+    if (updStatus) {
+      renderUpdatesSection(updStatus);
+      if (versionInfo) applyVersionInfo(versionInfo);
+    }
+  }
+
   const diagSection = $('diagnostics-section');
   if (diagSection) diagSection.hidden = !status.capabilities?.diagnostics;
 }
@@ -8198,19 +8218,47 @@ fetch('/api/session').then((r) => r.json()).then(({ remote }) => {
 }).catch(() => {});
 
 // Show the installed version, pop up an update banner when a newer release is
-// out, and give platform-specific update actions for however this copy runs.
+// out, and let the owner trigger 1-click updates right from the dashboard.
 const DISMISSED_UPDATE_KEY = 'pfdDismissedUpdate';
 let versionInfo = null;
+let updateActionStatus = null;
 let updateDialogOpener = null;
+let updatePollTimer = null;
 
 function safeHttpsButton(url, label, className = 'button') {
   if (typeof url !== 'string' || !url.startsWith('https://')) return null;
   return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: className, text: label });
 }
 
+function stopUpdatePoll() {
+  if (updatePollTimer) {
+    clearTimeout(updatePollTimer);
+    updatePollTimer = null;
+  }
+}
+
+async function refreshUpdateActionStatus({ rerenderSettings = false } = {}) {
+  if (!status?.capabilities?.inAppUpdates) return null;
+  try {
+    cache.delete('/api/updates/status');
+    const res = await api('/api/updates/status');
+    updateActionStatus = res?.updates ?? null;
+    const updSection = $('updates-section');
+    if (updSection && (rerenderSettings || !updSection.hidden)) {
+      updSection.hidden = !updateActionStatus;
+      if (updateActionStatus) renderUpdatesSection(updateActionStatus);
+    }
+    if (versionInfo) applyVersionInfo(versionInfo);
+    return updateActionStatus;
+  } catch {
+    return null;
+  }
+}
+
 function buildUpdateGuide(v) {
   const method = v.installMethod || (v.cloudHost ? 'cloud' : 'local');
   const releaseUrl = v.url || v.releasesUrl;
+  const actionsUrl = v.syncWorkflowUrl || v.syncActionsUrl;
   const links = [];
   let summary = '';
   let steps = '';
@@ -8222,7 +8270,7 @@ function buildUpdateGuide(v) {
       ? `Your Cloudflare Worker deploys from ${v.deployRepo}. Open your repo on GitHub and click Sync fork → Update branch (or run its Sync upstream workflow under Actions). Cloudflare rebuilds automatically while keeping your database intact.`
       : 'Open your fork of this repository on GitHub and click Sync fork → Update branch (or run its Sync upstream workflow under Actions). Cloudflare Workers rebuilds automatically while keeping your database intact.';
     if (v.deployRepoUrl) links.push({ url: v.deployRepoUrl, label: 'Sync on GitHub', primary: true });
-    if (v.syncActionsUrl) links.push({ url: v.syncActionsUrl, label: 'Open GitHub Actions', primary: !v.deployRepoUrl });
+    if (actionsUrl) links.push({ url: actionsUrl, label: 'Open GitHub Actions', primary: !v.deployRepoUrl });
     if (v.manageUrl) links.push({ url: v.manageUrl, label: 'Open Cloudflare', primary: links.length === 0 });
   } else if (method === 'desktop') {
     summary = 'Download the latest installer from GitHub Releases to update the desktop app.';
@@ -8239,7 +8287,7 @@ function buildUpdateGuide(v) {
       ? `Open ${v.deployRepo} on GitHub and click Sync fork → Update branch (or run its Sync upstream workflow under Actions). Railway rebuilds automatically while keeping your /app/data volume.`
       : 'Open your fork on GitHub and click Sync fork → Update branch. Railway rebuilds automatically while keeping your /app/data volume.';
     if (v.deployRepoUrl) links.push({ url: v.deployRepoUrl, label: 'Sync on GitHub', primary: true });
-    if (v.syncActionsUrl) links.push({ url: v.syncActionsUrl, label: 'Open GitHub Actions', primary: false });
+    if (actionsUrl) links.push({ url: actionsUrl, label: 'Open GitHub Actions', primary: false });
     if (v.manageUrl) links.push({ url: v.manageUrl, label: 'Open Railway', primary: links.length === 0 });
   } else if (method === 'fly') {
     summary = 'Pull the new release and redeploy to Fly.io.';
@@ -8277,8 +8325,12 @@ function buildCommandRow(command) {
 }
 
 function closeUpdateDialog() {
+  stopUpdatePoll();
   const dlg = $('update-dlg');
-  if (dlg?.open) dlg.close();
+  if (dlg?.open) {
+    dlg.returnValue = '';
+    dlg.close();
+  }
   const opener = updateDialogOpener;
   updateDialogOpener = null;
   if (opener && opener.isConnected && typeof opener.focus === 'function') {
@@ -8286,28 +8338,168 @@ function closeUpdateDialog() {
   }
 }
 
+function pollUntilVersionLive(targetVersion, progressEl, { intervalMs = 2500, maxWaitMs = 120_000, label = 'Waiting for the new version to come online…' } = {}) {
+  stopUpdatePoll();
+  const deadline = Date.now() + maxWaitMs;
+  const tick = async () => {
+    try {
+      const res = await fetch('/api/version', { cache: 'no-store' });
+      if (res.ok) {
+        const next = await res.json();
+        if (next?.current && next.current === targetVersion) {
+          progressEl.className = 'update-progress ok';
+          progressEl.replaceChildren(h('strong', { text: `Version ${targetVersion} is now running. Reloading…` }));
+          setTimeout(() => location.reload(), 600);
+          return;
+        }
+      }
+    } catch {
+      // Expected briefly while local service restarts.
+    }
+    if (Date.now() < deadline) {
+      updatePollTimer = setTimeout(tick, intervalMs);
+    } else {
+      progressEl.className = 'update-progress';
+      progressEl.replaceChildren(
+        h('span', { text: `${label} Still deploying — you can close this window and reload in a minute.` }),
+        h('button', { type: 'button', class: 'small', text: 'Reload now', onclick: () => location.reload() })
+      );
+    }
+  };
+  updatePollTimer = setTimeout(tick, intervalMs);
+}
+
 function openUpdateDialog(v = versionInfo, openerEl = null) {
   if (!v?.updateAvailable) return;
   const dlg = $('update-dlg');
   if (!dlg) return;
+  stopUpdatePoll();
   if (openerEl && !dlg.contains(openerEl)) {
     updateDialogOpener = openerEl;
   } else if (document.activeElement && document.activeElement !== document.body && !dlg.contains(document.activeElement)) {
     updateDialogOpener = document.activeElement;
   }
   const guide = buildUpdateGuide(v);
+  const canApply = Boolean(updateActionStatus?.canApply);
+  const applyMode = updateActionStatus?.applyMode || 'none';
   $('update-dlg-title').textContent = `Update to version ${v.latest}`;
 
   const bodyNodes = [
     h('p', { class: 'muted', text: `Installed: v${v.current} → Latest: v${v.latest}. Your data and settings are kept, and a backup is saved before any database change.` }),
-    h('p', { text: guide.steps }),
   ];
-  if (guide.command) bodyNodes.push(buildCommandRow(guide.command));
+
+  const progressEl = h('div', { id: 'update-progress', class: 'update-progress', role: 'status', 'aria-live': 'polite', hidden: true });
+
+  if (canApply && applyMode === 'local_git') {
+    bodyNodes.push(
+      h('p', {
+        text: updateActionStatus.local?.canAutoRestart
+          ? `Click Update to v${v.latest} below to save a backup, download the release directly from the parent repository, install packages, and restart your dashboard automatically.`
+          : `Click Update to v${v.latest} below to save a backup, download the release directly from the parent repository, and install updated packages. You will just need to restart the app afterward.`,
+      }),
+      progressEl
+    );
+  } else if (canApply && applyMode === 'github_sync') {
+    bodyNodes.push(
+      h('p', {
+        text: `Click Update to v${v.latest} below to sync ${updateActionStatus.deployRepo} with the parent repository. Your host will rebuild and deploy the new version automatically while keeping your database intact.`,
+      }),
+      progressEl
+    );
+  } else {
+    bodyNodes.push(h('p', { text: guide.steps }));
+    if (guide.command) bodyNodes.push(buildCommandRow(guide.command));
+    if (updateActionStatus?.github?.supported && !updateActionStatus?.github?.configured) {
+      bodyNodes.push(
+        h('p', { class: 'muted' },
+          'Want 1-click updates inside the app next time? ',
+          h('button', {
+            type: 'button',
+            class: 'link-btn',
+            id: 'update-dlg-setup-github',
+            text: 'Connect GitHub under Banks & sync → Updates',
+            onclick: () => {
+              closeUpdateDialog();
+              location.hash = '#/settings';
+              setTimeout(() => $('updates-section')?.scrollIntoView?.({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' }), 150);
+            },
+          }),
+          '.'
+        )
+      );
+    }
+  }
   $('update-dlg-body').replaceChildren(...bodyNodes);
 
   const actionNodes = [];
+  if (canApply) {
+    const applyBtn = h('button', {
+      type: 'button',
+      id: 'update-apply-btn',
+      class: 'primary',
+      text: `Update to v${v.latest}`,
+      onclick: async () => {
+        applyBtn.disabled = true;
+        applyBtn.classList.add('busy');
+        progressEl.hidden = false;
+        progressEl.className = 'update-progress';
+        progressEl.replaceChildren(
+          h('span', {
+            text: applyMode === 'local_git'
+              ? `Backing up database and downloading v${v.latest}…`
+              : `Syncing ${updateActionStatus.deployRepo} on GitHub…`,
+          })
+        );
+        try {
+          const res = await apiWithStepUp(
+            '/api/updates/apply',
+            { confirm: true },
+            { actionPhrase: `install version ${v.latest}` }
+          );
+          if (res.updates) {
+            updateActionStatus = res.updates;
+            const updSection = $('updates-section');
+            if (updSection && !updSection.hidden) renderUpdatesSection(res.updates);
+          }
+          progressEl.className = 'update-progress ok';
+          const nodes = [h('strong', { text: res.message || `Updated to version ${v.latest}.` })];
+          if (res.detailsUrl && res.detailsUrl.startsWith('https://')) {
+            nodes.push(h('a', { href: res.detailsUrl, target: '_blank', rel: 'noopener noreferrer', text: 'View progress on GitHub' }));
+          }
+          progressEl.replaceChildren(...nodes);
+          if (res.alreadyUpToDate) {
+            await checkForUpdatesNow(null);
+            applyBtn.hidden = true;
+          } else if (res.mode === 'local_git' && res.restarted) {
+            applyBtn.hidden = true;
+            pollUntilVersionLive(v.latest, progressEl, { intervalMs: 2000, maxWaitMs: 90_000, label: 'Waiting for the dashboard to finish restarting…' });
+          } else if (res.mode === 'github_sync') {
+            applyBtn.hidden = true;
+            pollUntilVersionLive(v.latest, progressEl, { intervalMs: 5000, maxWaitMs: 180_000, label: 'Waiting for your cloud host to finish deploying…' });
+          } else {
+            applyBtn.hidden = true;
+          }
+        } catch (err) {
+          applyBtn.disabled = false;
+          applyBtn.classList.remove('busy');
+          if (err?.cancelled) {
+            progressEl.hidden = true;
+            return;
+          }
+          progressEl.className = 'update-progress warn';
+          const nodes = [h('span', { text: err?.message || 'Could not apply the update.' })];
+          if (err?.detailsUrl && err.detailsUrl.startsWith('https://')) {
+            nodes.push(h('a', { href: err.detailsUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Open GitHub' }));
+          }
+          progressEl.replaceChildren(...nodes);
+        }
+      },
+    });
+    actionNodes.push(applyBtn);
+  }
+
   for (const item of guide.links) {
-    const btn = safeHttpsButton(item.url, item.label, item.primary ? 'button primary' : 'button');
+    const btn = safeHttpsButton(item.url, item.label, !canApply && item.primary ? 'button primary' : 'button');
     if (btn) actionNodes.push(btn);
   }
   const notesAlreadyLinked = guide.links.some((item) => item.url === guide.releaseUrl);
@@ -8315,17 +8507,201 @@ function openUpdateDialog(v = versionInfo, openerEl = null) {
     const notesBtn = safeHttpsButton(guide.releaseUrl, 'See what\'s new', 'button');
     if (notesBtn) actionNodes.push(notesBtn);
   }
-  actionNodes.push(h('button', { type: 'button', class: 'ghost', text: 'Close', onclick: () => closeUpdateDialog() }));
+  actionNodes.push(h('button', { type: 'button', id: 'update-close-btn', class: 'ghost', text: 'Close', onclick: () => closeUpdateDialog() }));
   $('update-dlg-actions').replaceChildren(...actionNodes);
 
   if (!dlg.open) dlg.showModal();
-  (dlg.querySelector('.actions a.primary, .actions button.primary, .update-cmd button, .actions a, .actions button'))?.focus();
+  (dlg.querySelector('.actions button.primary, .actions a.primary, .update-cmd button, .actions a, .actions button'))?.focus();
 }
 
 $('update-dlg')?.addEventListener('cancel', (e) => {
   e.preventDefault();
   closeUpdateDialog();
 });
+
+function renderUpdatesSection(u) {
+  const host = $('updates-panel');
+  if (!host || !u) return;
+
+  const currentVer = u.currentVersion || versionInfo?.current || '—';
+  const latestVer = u.latestVersion || versionInfo?.latest || null;
+  const hasUpdate = Boolean(u.updateAvailable && latestVer);
+
+  const badgeText = u.canApply
+    ? (u.applyMode === 'local_git' ? '1-click local updates ready' : '1-click cloud updates ready')
+    : (u.github?.supported ? 'Manual updates (connect GitHub for 1-click)' : 'Manual updates');
+
+  const actionBtns = [];
+  if (hasUpdate) {
+    actionBtns.push(
+      h('button', {
+        type: 'button',
+        id: 'updates-panel-apply',
+        class: 'primary small',
+        text: u.canApply ? `Update to v${latestVer}` : `How to update to v${latestVer}`,
+        onclick: (e) => openUpdateDialog(versionInfo || {
+          current: currentVer,
+          latest: latestVer,
+          updateAvailable: true,
+          installMethod: u.installMethod,
+          cloudHost: u.cloudHost,
+          deployRepo: u.deployRepo,
+          deployRepoUrl: u.deployRepoUrl,
+          syncActionsUrl: u.syncActionsUrl,
+          syncWorkflowUrl: u.syncWorkflowUrl,
+        }, e.currentTarget),
+      })
+    );
+  }
+  actionBtns.push(
+    h('button', {
+      type: 'button',
+      class: 'ghost small',
+      text: 'Check for updates',
+      onclick: (e) => checkForUpdatesNow(e.currentTarget),
+    })
+  );
+
+  const wrap = h('div', { class: 'updates-panel' },
+    h('div', { class: 'updates-status-row' },
+      h('div', {},
+        h('h2', { text: 'Dashboard updates' }),
+        h('div', { class: 'updates-status-meta' },
+          h('span', {
+            class: 'muted',
+            text: hasUpdate
+              ? `Version ${currentVer} installed · Version ${latestVer} available`
+              : `Version ${currentVer} installed`,
+          }),
+          h('span', { class: `updates-badge${u.canApply ? ' ready' : ''}`, text: badgeText }),
+        ),
+      ),
+      h('div', { class: 'update-card-actions' }, ...actionBtns),
+    )
+  );
+
+  if (u.local?.supported && !u.local?.eligible && u.local?.reason) {
+    wrap.append(h('p', { class: 'muted', text: u.local.reason }));
+  }
+
+  if (u.github?.lastSyncAt && u.github?.lastSyncVersion) {
+    wrap.append(
+      h('p', {
+        class: 'muted',
+        text: `Last in-app update triggered for v${u.github.lastSyncVersion} on ${new Date(u.github.lastSyncAt).toLocaleString()}.`,
+      })
+    );
+  }
+
+  if (u.github?.supported) {
+    if (u.github.managedByEnv) {
+      wrap.append(
+        h('p', {
+          class: 'muted',
+          text: `1-click cloud updates are configured via the GITHUB_UPDATE_TOKEN environment secret${u.deployRepo ? ` for ${u.deployRepo}` : ''}.`,
+        })
+      );
+    } else {
+      const repoInput = h('input', {
+        type: 'text',
+        id: 'upd-gh-repo',
+        value: u.deployRepo || '',
+        placeholder: 'yourname/personal-finance-dashboard',
+        autocomplete: 'off',
+        maxlength: 140,
+        required: true,
+      });
+      const tokenInput = h('input', {
+        type: 'password',
+        id: 'upd-gh-token',
+        autocomplete: 'off',
+        placeholder: u.github.tokenSaved ? 'Enter a new token to replace the saved one' : 'github_pat_...',
+        maxlength: 255,
+        required: !u.github.tokenSaved,
+      });
+      const ghForm = h('form', {
+        id: 'upd-gh-form',
+        class: 'entry-form',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const submitBtn = ghForm.querySelector('button[type="submit"]');
+          await busy(submitBtn, async () => {
+            try {
+              const res = await apiWithStepUp(
+                '/api/updates/github',
+                { deployRepo: repoInput.value, token: tokenInput.value },
+                { actionPhrase: 'save your GitHub update token' }
+              );
+              tokenInput.value = '';
+              updateActionStatus = res.updates;
+              showMessage('GitHub 1-click updates connected.');
+              renderUpdatesSection(res.updates);
+              if (versionInfo) applyVersionInfo(versionInfo);
+            } catch (err) {
+              if (!err?.cancelled) showMessage(err.message, true);
+            }
+          });
+        },
+      },
+        h('label', { class: 'field wide' }, 'Your fork / deploy repository (owner/repo)', repoInput),
+        h('label', { class: 'field wide' }, 'GitHub personal access token (write-only)', tokenInput),
+        h('div', { class: 'wide actions' },
+          h('button', { type: 'submit', class: 'primary', text: u.github.tokenSaved ? 'Save changes' : 'Save & verify' }),
+          u.github.tokenSaved ? h('button', {
+            type: 'button',
+            id: 'upd-gh-remove',
+            class: 'ghost danger',
+            text: 'Remove token',
+            onclick: async () => {
+              const ok = await ask({
+                title: 'Remove GitHub update token?',
+                text: 'Your dashboard will still notify you of new releases, and you can always update manually on GitHub or reconnect later.',
+                ok: 'Remove token',
+                danger: true,
+              });
+              if (!ok) return;
+              try {
+                const res = await apiWithStepUp(
+                  '/api/updates/github/remove',
+                  { confirm: true },
+                  { actionPhrase: 'remove your GitHub update token' }
+                );
+                updateActionStatus = res.updates;
+                showMessage('GitHub update token removed.');
+                renderUpdatesSection(res.updates);
+                if (versionInfo) applyVersionInfo(versionInfo);
+              } catch (err) {
+                if (!err?.cancelled) showMessage(err.message, true);
+              }
+            },
+          }) : null,
+        ),
+      );
+
+      const details = h('details', { class: 'disclosure', open: !u.canApply },
+        h('summary', {},
+          u.github.configured
+            ? `GitHub 1-click updates connected (${u.deployRepo})`
+            : 'Set up 1-click cloud updates with GitHub'
+        ),
+        h('p', { class: 'muted' },
+          'Optional: save a ',
+          h('a', {
+            href: 'https://github.com/settings/personal-access-tokens/new',
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            text: 'fine-grained GitHub token',
+          }),
+          ' scoped only to your fork repository with Contents (Read & write) — or Actions (Read & write) to run the sync workflow. The token is write-only and never returned to the browser or included in backups.'
+        ),
+        ghForm
+      );
+      wrap.append(details);
+    }
+  }
+
+  host.replaceChildren(wrap);
+}
 
 function applyVersionInfo(v, { revealBanner = false } = {}) {
   versionInfo = v;
@@ -8359,6 +8735,13 @@ function applyVersionInfo(v, { revealBanner = false } = {}) {
   }
 
   const guide = buildUpdateGuide(v);
+  const canApply = Boolean(updateActionStatus?.canApply);
+  const bannerSummary = canApply
+    ? (updateActionStatus.applyMode === 'local_git'
+        ? 'Click Update now to back up your data and install automatically.'
+        : `Click Update now to sync ${updateActionStatus.deployRepo} and redeploy automatically.`)
+    : guide.summary;
+
   for (const badge of [pill, pill2]) {
     if (!badge) continue;
     badge.hidden = false;
@@ -8380,9 +8763,10 @@ function applyVersionInfo(v, { revealBanner = false } = {}) {
   if (banner) {
     $('update-banner-msg').replaceChildren(
       h('strong', { text: `Version ${v.latest} is available. ` }),
-      guide.summary
+      bannerSummary
     );
     const openBtn = $('update-banner-open');
+    openBtn.textContent = canApply ? 'Update now' : 'How to update';
     openBtn.onclick = (e) => openUpdateDialog(v, e.currentTarget);
     const dismissBtn = $('update-banner-dismiss');
     dismissBtn.setAttribute('aria-label', `Dismiss update notice for version ${v.latest}`);
@@ -8397,14 +8781,24 @@ function applyVersionInfo(v, { revealBanner = false } = {}) {
     const cardNodes = [
       h('div', {},
         h('strong', { text: `Version ${v.latest} is available. ` }),
-        guide.steps,
+        canApply ? bannerSummary : guide.steps,
         ' Your data and settings are kept, and a backup is saved first.'
       ),
     ];
-    if (guide.command) cardNodes.push(buildCommandRow(guide.command));
+    if (!canApply && guide.command) cardNodes.push(buildCommandRow(guide.command));
     const cardActions = [];
+    if (canApply) {
+      cardActions.push(
+        h('button', {
+          type: 'button',
+          class: 'primary small',
+          text: `Update to v${v.latest}`,
+          onclick: (e) => openUpdateDialog(v, e.currentTarget),
+        })
+      );
+    }
     for (const item of guide.links) {
-      const btn = safeHttpsButton(item.url, item.label, item.primary ? 'button primary small' : 'button small');
+      const btn = safeHttpsButton(item.url, item.label, !canApply && item.primary ? 'button primary small' : 'button small');
       if (btn) cardActions.push(btn);
     }
     const notesAlreadyLinked = guide.links.some((item) => item.url === guide.releaseUrl);
@@ -8424,6 +8818,7 @@ async function checkForUpdatesNow(button = $('check-updates-btn')) {
       const res = await fetch('/api/version?refresh=1');
       if (!res.ok) throw new Error('Could not check for updates right now.');
       const v = await res.json();
+      await refreshUpdateActionStatus({ rerenderSettings: true });
       applyVersionInfo(v, { revealBanner: true });
       if (v.updateAvailable) {
         showMessage(`Version ${v.latest} is available.`);
@@ -8552,6 +8947,9 @@ initPhonePwa();
 (async () => {
   try {
     await Promise.all([loadStatus(), loadMeta(), loadExperienceMode().then(() => loadLayout())]);
+    if (status?.capabilities?.inAppUpdates) {
+      refreshUpdateActionStatus().catch(() => {});
+    }
     // H2: resume any in-page link completion saved in sessionStorage across a
     // reload or a forced sign-in redirect.
     const pendingComplete = readPendingComplete();

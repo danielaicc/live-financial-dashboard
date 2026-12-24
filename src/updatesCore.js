@@ -95,6 +95,9 @@ export function resolveInstallContext({
 
   const deployRepoUrl = resolvedDeployRepo ? `https://github.com/${resolvedDeployRepo}` : null;
   const syncActionsUrl = isDistinctDeployRepo ? `https://github.com/${resolvedDeployRepo}/actions` : null;
+  const syncWorkflowUrl = isDistinctDeployRepo
+    ? `https://github.com/${resolvedDeployRepo}/actions/workflows/sync-upstream-pr.yml`
+    : null;
 
   let resolvedManageUrl = safeHttpsUrl(manageUrl);
   if (!resolvedManageUrl) {
@@ -123,6 +126,7 @@ export function resolveInstallContext({
     deployRepo: resolvedDeployRepo,
     deployRepoUrl,
     syncActionsUrl,
+    syncWorkflowUrl,
     manageUrl: resolvedManageUrl,
   };
 }
@@ -235,12 +239,14 @@ export function createUpdateChecker({
       latest: active ? (latest?.version ?? null) : null,
       updateAvailable,
       url: updateAvailable ? latest.url : null,
+      repo: normalizedRepo,
       releasesUrl: normalizedRepo ? `https://github.com/${normalizedRepo}/releases` : null,
       cloudHost,
       installMethod: ctx.installMethod,
       deployRepo: ctx.deployRepo,
       deployRepoUrl: ctx.deployRepoUrl,
       syncActionsUrl: ctx.syncActionsUrl,
+      syncWorkflowUrl: ctx.syncWorkflowUrl,
       manageUrl: ctx.manageUrl,
       checkedAt: active && checkedAt > 0 ? new Date(checkedAt).toISOString() : null,
     };

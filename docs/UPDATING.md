@@ -20,7 +20,26 @@ your data, and nothing is ever downloaded or installed by itself. To turn it
 off, set `UPDATE_CHECK=false` in `.env` (or as a Cloudflare Worker variable)
 and restart.
 
-## Update with one command
+## Update right from the dashboard (1-click)
+
+When a new release is out, you do not have to leave the app to update:
+
+- **On your own computer (Mac, Linux, or Windows git clone or fork):** Click
+  **Update now** on the top banner (or in **Banks & sync → Updates**). The
+  dashboard saves a database backup first, pulls the published release directly
+  from the parent repository (even if you forked it), installs updated packages,
+  and restarts your Mac background service automatically before reloading the
+  page.
+- **On a cloud host (Cloudflare Workers, Railway, Render):** Open
+  **Banks & sync → Updates** once and paste a fine-grained GitHub token scoped
+  only to your fork repository (**Contents: Read and write** for forks, or
+  **Actions: Read and write** to run the sync workflow). Your token is stored
+  write-only (or set as a `GITHUB_UPDATE_TOKEN` environment secret). From then
+  on, clicking **Update now** inside the app syncs your repository, triggers
+  your host's automatic redeploy, and reloads the dashboard as soon as the new
+  version is live.
+
+## Update with one terminal command
 
 In a terminal, in the app's folder:
 
@@ -28,7 +47,8 @@ In a terminal, in the app's folder:
 ./update.sh
 ```
 
-It downloads the newest release, then:
+It downloads the newest release directly from the parent repository (working for
+both direct clones and forks), then:
 
 - **Docker:** rebuilds and restarts the container for you.
 - **Mac background service** (`npm run service:install`): installs what the
@@ -50,16 +70,15 @@ click **How to update** on the in-app banner (or **Check for Updates** from the
 menu bar / tray) to download the latest installer from GitHub Releases and
 install it over your current copy. Your private data folder stays untouched.
 
-## On a cloud host (Cloudflare Workers, Render, Railway, Fly.io)
+## Updating a cloud host without a GitHub token
 
-`./update.sh` is for copies on your own computer or server. On a cloud host,
-the in-app update popup points you directly to where your copy updates:
+If you prefer not to save a GitHub token inside the app, the update popup still
+gives you direct links to update in a couple of clicks:
 
 - **Cloudflare Workers & Railway forks:** click **Sync on GitHub** (to use
-  GitHub's **Sync fork → Update branch** button), or run the built-in
-  **Sync upstream updates (PR)** workflow under **GitHub → Actions** (which
-  also checks weekly and opens a 1-click merge PR for you). Your host rebuilds
-  automatically while keeping your database intact.
+  GitHub's **Sync fork → Update branch** button), or **Run Sync workflow** under
+  **GitHub → Actions** (which also checks weekly and opens a 1-click merge PR).
+  Your host rebuilds automatically while keeping your database intact.
 - **Render:** click **Open Render**, then **Manual Deploy → Deploy latest
   commit**.
 - **Fly.io:** run `git pull && fly deploy` from your copy's folder.

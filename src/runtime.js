@@ -76,6 +76,8 @@ import {
 import { createAddressSuggester } from './properties/addressSuggest.js';
 import { createRentCastClient } from './properties/rentcast.js';
 import { createRentCastService, createRentCastSetupRoutes } from './properties/setup.js';
+import { createUpdateActionRoutes, createUpdateActionService } from './updates/service.js';
+import { applyLocalGitUpdate, detectGitOriginRepo, inspectLocalGitUpdate } from './updates/localApply.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FOLLOW_UP_WINDOW_MS = 10 * 60 * 1000;
@@ -321,6 +323,8 @@ export function createRuntime({
   createRouteGroups,
   linkGuard,
   updates: updatesOverride,
+  updateFetch = globalThis.fetch,
+  localUpdateOps = null,
   pkg = readPackageInfo(),
   inDocker = detectInDocker({ env }),
   now = () => Date.now(),
@@ -378,6 +382,19 @@ export function createRuntime({
   // Cached update checker so reloads that do not change updateCheck keep the daily cache.
   let cachedUpdates = null;
   let cachedUpdatesKey = null;
+  let cachedGitOriginRepo;
+  function getGitOriginRepo() {
+    if (cachedGitOriginRepo === undefined) {
+      try {
+        cachedGitOriginRepo = localUpdateOps?.detectGitOriginRepo
+          ? localUpdateOps.detectGitOriginRepo(rootDir)
+          : detectGitOriginRepo(rootDir);
+      } catch {
+        cachedGitOriginRepo = null;
+      }
+    }
+    return cachedGitOriginRepo;
+  }
 
   // Next scheduled sync due timestamp (ms); preserved across reloads so reloads never trigger a 10s sync.
   let nextSyncDueAt = null;
@@ -410,7 +427,9 @@ export function createRuntime({
   function getUpdateChecker(config) {
     if (updatesOverride !== undefined) return updatesOverride;
     const ic = config.installContext || {};
-    const key = `${config.updateCheck}:${config.cloudHost ?? ''}:${ic.installMethod ?? ''}:${ic.deployRepo ?? ''}:${ic.manageUrl ?? ''}`;
+    const storedDeployRepo = store.read().updates?.deployRepo ?? null;
+    const effectiveDeployRepo = ic.deployRepo || storedDeployRepo || getGitOriginRepo() || null;
+    const key = `${config.updateCheck}:${config.cloudHost ?? ''}:${ic.installMethod ?? ''}:${effectiveDeployRepo ?? ''}:${ic.manageUrl ?? ''}`;
     if (!cachedUpdates || cachedUpdatesKey !== key) {
       cachedUpdates = createUpdateChecker({
         currentVersion: pkg.version,
@@ -418,8 +437,10 @@ export function createRuntime({
         enabled: config.updateCheck,
         cloudHost: config.cloudHost,
         installMethod: ic.installMethod ?? null,
-        deployRepo: ic.deployRepo ?? null,
+        deployRepo: effectiveDeployRepo,
         manageUrl: ic.manageUrl ?? null,
+        fetchImpl: updateFetch,
+        now,
       });
       cachedUpdatesKey = key;
     }
@@ -623,6 +644,7 @@ export function createRuntime({
             Object.keys(cur.counters.productionConnections).length > 0 ||
             Object.keys(cur.counters.rentcastCalls || {}).length > 0 ||
             Boolean(cur.rentcast?.apiKey) ||
+            Boolean(cur.updates?.githubToken || cur.updates?.deployRepo) ||
             Boolean(cur.password) ||
             Boolean(cur.web.publicUrl) ||
             Boolean(cur.mcp?.enabled || cur.mcp?.publicUrl || cur.mcp?.tokens?.length) ||
@@ -680,6 +702,7 @@ export function createRuntime({
             Object.keys(cur.counters.productionConnections).length > 0 ||
             Object.keys(cur.counters.rentcastCalls || {}).length > 0 ||
             Boolean(cur.rentcast?.apiKey) ||
+            Boolean(cur.updates?.githubToken || cur.updates?.deployRepo) ||
             Boolean(cur.plaid.clientId) ||
             Boolean(cur.plaid.secrets.sandbox) ||
             Boolean(cur.plaid.secrets.production) ||
@@ -1700,6 +1723,90 @@ export function createRuntime({
       }
       const rentcastRoutes = createRentCastSetupRoutes({ rentcastService });
 
+      const envGithubUpdateToken =
+        typeof env.GITHUB_UPDATE_TOKEN === 'string' && env.GITHUB_UPDATE_TOKEN.trim()
+          ? env.GITHUB_UPDATE_TOKEN.trim()
+          : null;
+      const updateActionService = createUpdateActionService({
+        now,
+        fetchImpl: updateFetch,
+        getVersionStatus: () => (updates ? updates.status() : { current: pkg.version, repo: pkg.repo, updateAvailable: false }),
+        refreshVersion: () => (updates && typeof updates.refresh === 'function' ? updates.refresh({ force: true }) : Promise.resolve()),
+        getPublicView() {
+          const s = store.read();
+          return {
+            githubTokenSaved: Boolean(s.updates?.githubToken),
+            deployRepo: s.updates?.deployRepo ?? null,
+            verifiedAt: s.updates?.verifiedAt ?? null,
+            lastSyncAt: s.updates?.lastSyncAt ?? null,
+            lastSyncVersion: s.updates?.lastSyncVersion ?? null,
+          };
+        },
+        readGithubToken() {
+          return envGithubUpdateToken || store.read().updates?.githubToken || null;
+        },
+        isGithubTokenManagedByEnv: () => Boolean(envGithubUpdateToken),
+        getDefaultDeployRepo: () => config.installContext?.deployRepo || getGitOriginRepo() || null,
+        getUpstreamRepo: () => pkg.repo,
+        saveGithubConfig({ githubToken, deployRepo, verifiedAt }) {
+          store.update((s) => {
+            s.updates.githubToken = githubToken;
+            s.updates.deployRepo = deployRepo;
+            s.updates.verifiedAt = verifiedAt;
+          });
+          cachedUpdatesKey = null;
+        },
+        removeGithubToken() {
+          store.update((s) => {
+            s.updates.githubToken = null;
+            s.updates.verifiedAt = null;
+          });
+        },
+        recordUpdateTrigger({ version, at }) {
+          store.update((s) => {
+            s.updates.lastSyncAt = at;
+            s.updates.lastSyncVersion = version;
+          });
+        },
+        inspectLocal: () =>
+          localUpdateOps?.inspectLocal
+            ? localUpdateOps.inspectLocal({ rootDir, installMethod: config.installContext?.installMethod })
+            : inspectLocalGitUpdate({
+                rootDir,
+                installMethod: config.installContext?.installMethod || (inDocker ? 'docker' : 'local'),
+                env,
+              }),
+        applyLocal: ({ targetVersion, upstreamRepo }) => {
+          const backupFn =
+            config.databasePath && config.databasePath !== ':memory:'
+              ? (label) => backupDatabase(db, config.databasePath, label)
+              : null;
+          if (localUpdateOps?.applyLocal) {
+            return localUpdateOps.applyLocal({
+              rootDir,
+              upstreamRepo,
+              targetVersion,
+              backupDb: backupFn,
+              installMethod: config.installContext?.installMethod || (inDocker ? 'docker' : 'local'),
+            });
+          }
+          return applyLocalGitUpdate({
+            rootDir,
+            upstreamRepo,
+            targetVersion,
+            backupDb: backupFn,
+            installMethod: config.installContext?.installMethod || (inDocker ? 'docker' : 'local'),
+            env,
+          });
+        },
+        isRemoteRequest: (req) => Boolean(req?.isPublicListener || webLogin?.isRemote?.(req)),
+        isRecentSignIn: (req) => {
+          if (!webLogin) return true;
+          return Boolean(webLogin.checkRecentSignIn(req));
+        },
+      });
+      const updateActionRoutes = createUpdateActionRoutes({ updateService: updateActionService });
+
       // D6 rule 2: route groups receive ONLY narrow, secret-free objects —
       // never the settings store, the resolved configuration, or the runtime.
       const builtInRoutes = [
@@ -1710,6 +1817,7 @@ export function createRuntime({
         backupRoutes,
         mcpSetupRoutes,
         rentcastRoutes,
+        updateActionRoutes,
       ];
       const extra = createRouteGroups
         ? createRouteGroups({
@@ -1755,6 +1863,7 @@ export function createRuntime({
           backups: true,
           mcpSetup: true,
           realEstateSetup: true,
+          inAppUpdates: true,
           ...(extra.capabilities || {}),
         },
       });

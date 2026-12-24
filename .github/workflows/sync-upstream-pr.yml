@@ -17,6 +17,14 @@ on:
         options:
           - release
           - main
+      mode:
+        description: 'How to apply the update (pr opens a pull request; direct merges into the default branch after verifying cf:build)'
+        required: false
+        default: pr
+        type: choice
+        options:
+          - pr
+          - direct
 
 permissions:
   contents: write
@@ -105,15 +113,24 @@ jobs:
           npm ci --no-audit --no-fund
           npm run cf:build
 
-      - name: Push sync branch and open or update PR
+      - name: Apply update directly or open pull request
         if: steps.guard.outputs.skip != 'true' && steps.check.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          APPLY_MODE: ${{ inputs.mode || 'pr' }}
           BASE_BRANCH: ${{ steps.check.outputs.base }}
           LABEL: ${{ steps.check.outputs.label }}
           COUNT: ${{ steps.check.outputs.count }}
           RELEASE_URL: ${{ steps.check.outputs.release_url }}
         run: |
+          if [ "$APPLY_MODE" = "direct" ]; then
+            if git push origin "chore/sync-upstream:$BASE_BRANCH"; then
+              echo "Pushed $COUNT upstream commit(s) ($LABEL) directly to $BASE_BRANCH."
+              exit 0
+            fi
+            echo "Direct push to $BASE_BRANCH was rejected (branch protection or workflow changes); falling back to a pull request."
+          fi
+
           git fetch origin chore/sync-upstream 2>/dev/null || true
           git push --force-with-lease origin chore/sync-upstream
 
