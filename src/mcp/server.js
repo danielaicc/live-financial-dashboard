@@ -24,6 +24,7 @@ import { listProperties, netWorthBreakdown } from '../services/properties.js';
 import { hasManualEntriesTable, loadManualEntries } from '../services/manualEntriesBridge.js';
 import { displayName, listGroups, resolveAccountIds } from '../services/accountSettings.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../services/reports.js';
+import { cardPayoffPlan } from '../services/payoff.js';
 import { getCreditProfile } from '../services/creditProfile.js';
 import { readPackageInfo } from '../updates.js';
 import { dashboardMarkdown, dollarsToCents, money, toDollars } from './format.js';
@@ -388,6 +389,43 @@ export async function createMcpServer({ db, environment, manual, today } = {}) {
         interest_last_12_months_cents: c.interest_12m_cents,
       }));
       return result({ totals: o.selection, cards, upcoming_payments: o.upcoming_payments, insights: o.insights });
+    }
+  );
+
+  server.registerTool(
+    'card_payoff_plan',
+    {
+      title: 'Credit card payoff plan',
+      description:
+        'Calculates credit card payoff timelines for a monthly payment using highest-interest-first (avalanche) and smallest-balance-first (snowball) orders compared against minimums only, plus an optional +$50/month comparison. Uses bank APRs and accepts typed APR overrides for cards missing one. Arithmetic estimate only, not financial advice.',
+      inputSchema: {
+        monthly_budget: z.number().nonnegative().optional().describe('Monthly amount in dollars to put toward credit cards (defaults to combined minimums + $100)'),
+        extra_delta: z.number().nonnegative().optional().describe('Extra monthly dollars to compare ("what if I add $X more", default 50)'),
+        apr_overrides: z.record(z.string(), z.number().min(0).max(100)).optional().describe('Optional typed APR percentages keyed by card account id, for cards missing a bank APR'),
+        ...accountInput,
+        start_month: month.optional().describe('Starting month, like 2026-11 (defaults to this month)'),
+      },
+      annotations: { title: 'Credit card payoff plan', ...READ_ONLY },
+    },
+    async ({ monthly_budget: monthlyBudget, extra_delta: extraDelta, apr_overrides: aprOverrides, account, group, start_month: startMonth }) => {
+      const ids = account || group ? pickAccounts({ account, group, cards_only: true }) : null;
+      const plan = cardPayoffPlan(db, environment, {
+        monthlyBudget,
+        extraDelta,
+        aprOverrides,
+        accountIds: ids,
+        today: todayFn(),
+        startMonth,
+      });
+      let summary = plan.message || '';
+      if (plan.status === 'ready') {
+        const av = plan.plans.avalanche;
+        const sb = plan.plans.snowball;
+        summary =
+          `At ${money(plan.monthly_budget_cents)}/month: highest interest first (avalanche) pays off in ${av.months} months (${av.debt_free_month}, ${money(av.total_interest_cents)} interest); ` +
+          `smallest balance first (snowball) pays off in ${sb.months} months (${sb.debt_free_month}, ${money(sb.total_interest_cents)} interest). ${plan.disclaimer}`;
+      }
+      return result(plan, summary);
     }
   );
 

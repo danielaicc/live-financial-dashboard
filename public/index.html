@@ -381,6 +381,32 @@
             <tbody id="cd-hidden"></tbody>
           </table></div>
         </section>
+        <section class="panel" id="cd-payoff-section" hidden>
+          <h2>Payoff plan</h2>
+          <p class="muted lead">See when each card reaches zero and what interest costs under two orders: highest interest first (avalanche) and smallest balance first (snowball).</p>
+          <form id="pf-form" class="payoff-controls">
+            <label class="field">Monthly payment toward cards ($)
+              <input id="pf-budget" name="monthlyBudget" type="text" inputmode="decimal" placeholder="400">
+            </label>
+            <label class="field payoff-slider-field">
+              <span>What if I add more? <strong id="pf-extra-val" class="num">+$50</strong>/mo</span>
+              <input id="pf-extra" name="extraDelta" type="range" min="0" max="500" step="25" value="50">
+            </label>
+            <div class="payoff-submit-wrap">
+              <button type="submit" id="pf-calc-btn" class="primary">Update plan</button>
+            </div>
+          </form>
+          <div id="pf-aprs" class="payoff-aprs" hidden></div>
+          <div id="pf-status" class="payoff-status" role="status" aria-live="polite" hidden></div>
+          <div id="pf-results" hidden>
+            <div id="pf-summary" class="payoff-cards"></div>
+            <div class="table-wrap"><table class="stack">
+              <thead><tr><th>Card</th><th class="num">Balance</th><th class="num">APR</th><th class="num">Minimum</th><th>Highest interest first</th><th>Smallest balance first</th></tr></thead>
+              <tbody id="pf-cards"></tbody>
+            </table></div>
+          </div>
+          <p id="pf-disclaimer" class="muted footnote">Arithmetic estimate only, not financial advice. Assumes steady APRs, no new charges, and monthly compounding.</p>
+        </section>
         <section class="panel">
           <div class="section-head"><h2>Groups</h2></div>
           <p class="muted lead">Group cards or accounts together, like "Business cards" or "Household". Each group shows up in every account picker.</p>

@@ -97,6 +97,7 @@ If you prefer managing AI access in `.env` instead of the UI:
 | `list_manual_entries` | Loans and gifts you entered by hand, with how much is still owed. |
 | `data_status` | Last sync and which bank connections need a fresh login. |
 | `card_details` | Every card (or one card / a group): balance, limit used, APR, statement, minimum payment, due date, interest this month and over 12 months. |
+| `card_payoff_plan` | Credit card payoff schedule for a monthly payment: highest-interest-first (avalanche) vs. smallest-balance-first (snowball) vs. minimums only, plus +$50 comparison. |
 | `interest_report` | Interest and fees between two dates, per card and per month, with the yearly pace and every charge. |
 | `report` | Any dates and filters (account, group, type, category, text, amount): totals, breakdowns and transactions. |
 | `list_groups` | Your groups of accounts. |

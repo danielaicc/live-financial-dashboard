@@ -1297,12 +1297,16 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
             params: { id: 999999 },
             body: { keepHistory: true },
           },
+          'POST /api/cards/payoff-plan': {
+            body: { monthlyBudget: 400, extraDelta: 50 },
+            failBody: { monthlyBudget: -50 },
+          },
           'POST /api/mcp/clients/revoke-all': {
             body: {},
           },
         },
       });
-      assert.equal(routeCount, 87, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 88, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

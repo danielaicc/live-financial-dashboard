@@ -1784,6 +1784,249 @@ async function renderCards() {
       showMessage(err.message, true);
     }
   };
+
+  await renderCardPayoffPlanner();
+}
+
+const payoffState = {
+  budget: '',
+  extraDelta: 50,
+  aprOverrides: {},
+};
+let payoffRequestSeq = 0;
+
+function formatPayoffMonth(ym) {
+  if (!ym) return '—';
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString('en-US', {
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function renderPayoffPlanData(plan) {
+  const section = $('cd-payoff-section');
+  const statusEl = $('pf-status');
+  const aprsEl = $('pf-aprs');
+  const resultsEl = $('pf-results');
+  const budgetInput = $('pf-budget');
+  const extraInput = $('pf-extra');
+  const extraVal = $('pf-extra-val');
+  if (!section) return;
+
+  if (!plan || plan.status === 'no_debt') {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+
+  if (budgetInput && document.activeElement !== budgetInput && payoffState.budget === '') {
+    budgetInput.value = (plan.monthly_budget_cents / 100).toFixed(2);
+    budgetInput.placeholder = (plan.suggested_budget_cents / 100).toFixed(0);
+  }
+  if (extraInput && extraVal) {
+    extraInput.value = String(payoffState.extraDelta);
+    extraVal.textContent = `+$${payoffState.extraDelta}`;
+  }
+
+  // Show APR inputs whenever any card lacks a bank-reported APR (or user typed an override).
+  const cardsMissingBankApr = plan.cards.filter((c) => c.bank_apr_percent == null);
+  if (aprsEl) {
+    if (cardsMissingBankApr.length > 0) {
+      aprsEl.hidden = false;
+      const grid = h('div', { class: 'payoff-apr-grid' },
+        ...cardsMissingBankApr.map((c) => {
+          const val = payoffState.aprOverrides[String(c.id)] ?? (c.apr_source === 'typed' ? String(c.apr_percent) : '');
+          const badgeText = c.apr_source === 'typed' ? 'Typed' : 'Missing';
+          const badgeCls = c.apr_source === 'typed' ? 'payoff-badge typed' : 'payoff-badge missing';
+          const inp = h('input', {
+            type: 'text',
+            inputmode: 'decimal',
+            class: 'payoff-apr-input',
+            value: val,
+            placeholder: 'e.g. 22.9',
+            'data-payoff-apr': String(c.id),
+            'aria-label': `APR percent for ${c.display_name}`,
+          });
+          inp.oninput = () => {
+            payoffState.aprOverrides[String(c.id)] = inp.value;
+          };
+          inp.onkeydown = (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              fetchAndRenderPayoffPlan({ useInputBudget: true });
+            }
+          };
+          return h('label', { class: 'payoff-apr-item' },
+            h('span', { class: 'payoff-apr-label' },
+              h('span', { text: `${c.display_name} APR (%)` }),
+              h('span', { class: badgeCls, text: badgeText })),
+            inp);
+        }));
+      aprsEl.replaceChildren(
+        h('div', { class: 'payoff-aprs-head', text: 'Interest rates missing from your bank — enter an APR to calculate:' }),
+        grid
+      );
+    } else {
+      aprsEl.hidden = true;
+      aprsEl.replaceChildren();
+    }
+  }
+
+  if (plan.status !== 'ready') {
+    if (resultsEl) resultsEl.hidden = true;
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.className = plan.status === 'below_minimums' || plan.status === 'cannot_pay_off' ? 'payoff-status warn' : 'payoff-status';
+      statusEl.textContent = plan.message || 'Unable to calculate payoff plan.';
+    }
+    return;
+  }
+
+  if (statusEl) {
+    const anyEstimatedMin = plan.cards.some((c) => c.minimum_source === 'estimated');
+    if (anyEstimatedMin) {
+      statusEl.hidden = false;
+      statusEl.className = 'payoff-status';
+      statusEl.textContent = 'Where your bank did not report a minimum payment, this estimate uses 2% of the balance (at least $25).';
+    } else {
+      statusEl.hidden = true;
+    }
+  }
+
+  const { avalanche, snowball, minimums_only: minOnly } = plan.plans;
+  const avSavesVsSb = (plan.comparison?.avalanche_vs_snowball_interest_saved_cents ?? 0) > 0;
+  const buildCard = (title, p, { highlight = false, isMin = false } = {}) => {
+    const nodes = [h('div', { class: 'payoff-card-title', text: title })];
+    if (p.cannot_pay_off) {
+      nodes.push(h('div', { class: 'payoff-card-main', text: 'Does not pay off' }));
+      nodes.push(h('div', { class: 'payoff-card-sub', text: `Paying ${money(plan.minimums_total_cents)}/mo does not outpace monthly interest.` }));
+      return h('div', { class: 'payoff-card' }, ...nodes);
+    }
+    nodes.push(h('div', { class: 'payoff-card-main', text: formatPayoffMonth(p.debt_free_month) }));
+    nodes.push(h('div', { class: 'payoff-card-meta', text: `${plural(p.months, 'month')} · ${money(p.total_interest_cents)} interest` }));
+    if (isMin) {
+      nodes.push(h('div', { class: 'payoff-card-sub', text: `Paying ${money(plan.minimums_total_cents)}/mo in minimums across ${plural(plan.cards.length, 'card')}.` }));
+    } else if (minOnly.cannot_pay_off) {
+      nodes.push(h('div', { class: 'payoff-card-sub', text: 'Minimums alone would not pay these cards off.' }));
+    } else if (p.vs_minimums?.interest_saved_cents != null) {
+      const savedInt = p.vs_minimums.interest_saved_cents;
+      const savedMo = p.vs_minimums.months_saved;
+      nodes.push(h('div', {
+        class: 'payoff-card-sub',
+        text: savedInt > 0 || savedMo > 0
+          ? `Saves ${money(Math.max(0, savedInt))} and ${plural(Math.max(0, savedMo), 'month')} vs. minimums only.`
+          : 'Matches paying minimums only.',
+      }));
+    }
+    if (!isMin && p.with_extra && !p.with_extra.cannot_pay_off && plan.extra_delta_cents > 0) {
+      const ex = p.with_extra;
+      const sooner = ex.months_saved > 0 ? `${plural(ex.months_saved, 'month')} sooner (${formatPayoffMonth(ex.debt_free_month)})` : formatPayoffMonth(ex.debt_free_month);
+      nodes.push(h('div', {
+        class: 'payoff-card-extra',
+        text: `+${money(plan.extra_delta_cents)}/mo: ${sooner}, saves ${money(Math.max(0, ex.interest_saved_cents))} interest.`,
+      }));
+    }
+    return h('div', { class: `payoff-card${highlight ? ' best' : ''}` }, ...nodes);
+  };
+
+  $('pf-summary').replaceChildren(
+    buildCard('Highest interest first (Avalanche)', avalanche, { highlight: avSavesVsSb || plan.cards.length === 1 }),
+    buildCard('Smallest balance first (Snowball)', snowball, { highlight: !avSavesVsSb && plan.cards.length > 1 }),
+    buildCard('Minimums only', minOnly, { isMin: true })
+  );
+
+  const avById = new Map(avalanche.cards.map((c) => [c.id, c]));
+  const sbById = new Map(snowball.cards.map((c) => [c.id, c]));
+  $('pf-cards').replaceChildren(...plan.cards.map((c) => {
+    const avC = avById.get(c.id);
+    const sbC = sbById.get(c.id);
+    const aprCell = h('td', { class: 'num' },
+      `${c.apr_percent}% `,
+      h('span', { class: `payoff-badge${c.apr_source === 'typed' ? ' typed' : ''}`, text: c.apr_source === 'typed' ? 'Typed' : 'From bank' }));
+    const minCell = h('td', { class: 'num' },
+      money(c.minimum_payment_cents),
+      c.minimum_source === 'estimated' ? h('span', { class: 'muted', text: ' (est.)' }) : null);
+    const fmtSched = (sc) => sc?.payoff_month ? `${formatPayoffMonth(sc.payoff_month)} · ${money(sc.total_interest_cents)} int.` : '—';
+    return h('tr', {},
+      cell(c.display_name),
+      cell(money(c.balance_cents), 'num'),
+      aprCell,
+      minCell,
+      cell(fmtSched(avC)),
+      cell(fmtSched(sbC)));
+  }));
+
+  if ($('pf-disclaimer')) $('pf-disclaimer').textContent = plan.disclaimer;
+  if (resultsEl) resultsEl.hidden = false;
+}
+
+async function fetchAndRenderPayoffPlan({ useInputBudget = false } = {}) {
+  const seq = ++payoffRequestSeq;
+  const budgetInput = $('pf-budget');
+  if (useInputBudget && budgetInput) payoffState.budget = budgetInput.value.trim();
+
+  const aprOverrides = {};
+  for (const [id, raw] of Object.entries(payoffState.aprOverrides)) {
+    if (String(raw ?? '').trim() !== '') aprOverrides[id] = String(raw).trim();
+  }
+
+  const body = {
+    extraDelta: payoffState.extraDelta,
+    aprOverrides,
+  };
+  if (payoffState.budget !== '') body.monthlyBudget = payoffState.budget;
+
+  try {
+    const plan = await request('/api/cards/payoff-plan', body);
+    if (seq !== payoffRequestSeq) return;
+    renderPayoffPlanData(plan);
+  } catch (err) {
+    if (seq !== payoffRequestSeq) return;
+    const statusEl = $('pf-status');
+    const resultsEl = $('pf-results');
+    if (resultsEl) resultsEl.hidden = true;
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.className = 'payoff-status warn';
+      statusEl.textContent = err.message;
+    }
+  }
+}
+
+async function renderCardPayoffPlanner() {
+  const section = $('cd-payoff-section');
+  if (!section) return;
+  const hasCardDebt = (meta?.accounts || []).some((a) => a.is_card && a.balance_cents > 0);
+  if (!hasCardDebt) {
+    section.hidden = true;
+    return;
+  }
+
+  const form = $('pf-form');
+  const extraInput = $('pf-extra');
+  const extraVal = $('pf-extra-val');
+  if (form && !form.dataset.bound) {
+    form.dataset.bound = '1';
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      fetchAndRenderPayoffPlan({ useInputBudget: true });
+    };
+    if (extraInput) {
+      extraInput.oninput = () => {
+        payoffState.extraDelta = Number(extraInput.value) || 0;
+        if (extraVal) extraVal.textContent = `+$${payoffState.extraDelta}`;
+      };
+      extraInput.onchange = () => {
+        payoffState.extraDelta = Number(extraInput.value) || 0;
+        if (extraVal) extraVal.textContent = `+$${payoffState.extraDelta}`;
+        fetchAndRenderPayoffPlan({ useInputBudget: true });
+      };
+    }
+  }
+
+  await fetchAndRenderPayoffPlan();
 }
 
 // ---------------------------------------------------------------------------

@@ -1047,6 +1047,11 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: { keepHistory: true },
             failParams: { id: 999999 },
           },
+          'POST /api/cards/payoff-plan': {
+            expectedStatus: 200,
+            body: { monthlyBudget: 400, extraDelta: 50 },
+            failBody: { monthlyBudget: -50 },
+          },
           'POST /api/groups': {
             expectedStatus: 201,
             body: { name: 'New Canary Group', accountIds: [fileAccountId] },
@@ -1316,7 +1321,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 87, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 88, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }
