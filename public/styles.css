@@ -1151,5 +1151,35 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .repayments-list { list-style: none; margin: 6px 0 0; padding: 6px 0 0; border-top: 1px solid var(--line); display: grid; gap: 6px; }
 .repayments-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 
+/* ---------- Card payoff planner (Issue #23) ---------- */
+.payoff-controls { display: grid; grid-template-columns: minmax(180px, 240px) minmax(200px, 1fr) auto; gap: 12px 16px; align-items: end; margin-bottom: 14px; }
+.payoff-controls .field { margin: 0; min-width: 0; }
+.payoff-slider-field input[type="range"] { width: 100%; accent-color: var(--accent); margin-top: 8px; height: 28px; cursor: pointer; }
+.payoff-submit-wrap { display: flex; align-items: flex-end; }
+.payoff-aprs { margin: 12px 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line); display: grid; gap: 10px; }
+.payoff-aprs-head { font-size: 13px; font-weight: 560; color: var(--text); }
+.payoff-apr-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; }
+.payoff-apr-item { display: flex; flex-direction: column; gap: 4px; font-size: 13px; min-width: 0; }
+.payoff-apr-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.payoff-apr-input { max-width: 130px; }
+.payoff-badge { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 560; padding: 2px 7px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; }
+.payoff-badge.typed { background: var(--accent-soft); border-color: color-mix(in oklch, var(--accent) 40%, var(--line)); color: var(--accent-text); }
+.payoff-badge.missing { background: var(--warn-soft); border-color: color-mix(in oklch, var(--warn) 45%, var(--line)); color: var(--text); }
+.payoff-status { margin: 12px 0; padding: 11px 14px; border-radius: var(--radius-sm); font-size: 14px; line-height: 1.45; border: 1px solid var(--line); background: var(--surface-2); }
+.payoff-status.warn { background: var(--warn-soft); border-color: color-mix(in oklch, var(--warn) 45%, var(--line)); }
+.payoff-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0 16px; }
+.payoff-card { padding: 14px 16px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); display: grid; gap: 6px; align-content: start; min-width: 0; }
+.payoff-card.best { border-color: color-mix(in oklch, var(--accent) 55%, var(--line)); background: color-mix(in oklch, var(--accent-soft) 45%, var(--surface-2)); }
+.payoff-card-title { font-size: 12.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.payoff-card-main { font-size: 1.35rem; font-weight: 660; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.payoff-card-meta { font-size: 13.5px; color: var(--text); font-variant-numeric: tabular-nums; }
+.payoff-card-sub { font-size: 12.5px; color: var(--muted); line-height: 1.4; font-variant-numeric: tabular-nums; }
+.payoff-card-extra { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--accent-text); font-weight: 520; font-variant-numeric: tabular-nums; }
+@media (max-width: 820px) {
+  .payoff-controls { grid-template-columns: 1fr; }
+  .payoff-cards { grid-template-columns: 1fr; }
+}
+
+
 
 

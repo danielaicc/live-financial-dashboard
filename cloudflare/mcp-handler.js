@@ -18,6 +18,7 @@ import { listProperties, netWorthBreakdown } from '../src/services/properties.js
 import * as manualEntries from '../src/services/manualEntries.js';
 import { displayName, listGroups, resolveAccountIds } from '../src/services/accountSettings.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../src/services/reports.js';
+import { cardPayoffPlan } from '../src/services/payoff.js';
 import { getCreditProfile } from '../src/services/creditProfile.js';
 import { dashboardMarkdown, dollarsToCents, money, toDollars } from '../src/mcp/format.js';
 import { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE, dashboardHtml } from './stubs/mcp-ui.js';
@@ -290,6 +291,24 @@ const TOOL_DEFINITIONS = [
     annotations: { title: 'Credit card details', ...READ_ONLY },
   },
   {
+    name: 'card_payoff_plan',
+    title: 'Credit card payoff plan',
+    description:
+      'Credit card payoff schedules for a monthly payment: highest-interest-first (avalanche) vs. smallest-balance-first (snowball) vs. minimums only, plus +$50 comparison. Arithmetic only, not financial advice.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        monthly_budget: { type: 'number', minimum: 0 },
+        extra_delta: { type: 'number', minimum: 0 },
+        apr_overrides: { type: 'object', additionalProperties: { type: 'number', minimum: 0, maximum: 100 } },
+        account: { type: 'string' },
+        group: { type: 'string' },
+        start_month: { type: 'string' },
+      },
+    },
+    annotations: { title: 'Credit card payoff plan', ...READ_ONLY },
+  },
+  {
     name: 'interest_report',
     title: 'Interest and fees',
     description: 'Card interest and bank fees over time.',
@@ -516,6 +535,26 @@ function executeTool(name, args = {}, { db, environment, today }) {
         interest_last_12_months_cents: c.interest_12m_cents,
       }));
       return toolResult({ totals: o.selection, cards, upcoming_payments: o.upcoming_payments, insights: o.insights });
+    }
+    case 'card_payoff_plan': {
+      const ids = args.account || args.group ? pickAccounts({ account: args.account, group: args.group, cards_only: true }) : null;
+      const plan = cardPayoffPlan(db, environment, {
+        monthlyBudget: args.monthly_budget,
+        extraDelta: args.extra_delta,
+        aprOverrides: args.apr_overrides,
+        accountIds: ids,
+        today,
+        startMonth: args.start_month,
+      });
+      let summary = plan.message || '';
+      if (plan.status === 'ready') {
+        const av = plan.plans.avalanche;
+        const sb = plan.plans.snowball;
+        summary =
+          `At ${money(plan.monthly_budget_cents)}/month: highest interest first (avalanche) pays off in ${av.months} months (${av.debt_free_month}, ${money(av.total_interest_cents)} interest); ` +
+          `smallest balance first (snowball) pays off in ${sb.months} months (${sb.debt_free_month}, ${money(sb.total_interest_cents)} interest). ${plan.disclaimer}`;
+      }
+      return toolResult(plan, summary);
     }
     case 'interest_report': {
       const r = interestReport(db, environment, {

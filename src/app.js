@@ -40,6 +40,7 @@ import * as manualEntries from './services/manualEntries.js';
 import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance } from './services/accounts.js';
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
+import { cardPayoffPlan } from './services/payoff.js';
 import { balanceHistoryDetailed } from './services/dashboard.js';
 import {
   ESTIMATE_STRATEGIES,
@@ -434,6 +435,27 @@ export function createApp({
   app.get('/api/interest', (req, res) => {
     const accountIds = resolveAccountIds(db, { accounts: req.query.accounts, group: req.query.group, scope: req.query.scope });
     res.json(interestReport(db, env, { from: req.query.from || undefined, to: req.query.to || undefined, accountIds }));
+  });
+
+  app.post('/api/cards/payoff-plan', (req, res) => {
+    const b = req.body ?? {};
+    const accountIds =
+      b.accounts || b.group
+        ? resolveAccountIds(db, { accounts: b.accounts, group: b.group, scope: 'cards' })
+        : Array.isArray(b.accountIds)
+          ? b.accountIds.map(Number).filter(Number.isInteger)
+          : null;
+    res.json(
+      cardPayoffPlan(db, env, {
+        monthlyBudget: b.monthlyBudget,
+        monthlyBudgetCents: b.monthlyBudgetCents,
+        extraDelta: b.extraDelta,
+        extraDeltaCents: b.extraDeltaCents,
+        aprOverrides: b.aprOverrides,
+        accountIds,
+        startMonth: b.startMonth || undefined,
+      })
+    );
   });
 
   app.get('/api/ui-settings/:key', (req, res) => {
