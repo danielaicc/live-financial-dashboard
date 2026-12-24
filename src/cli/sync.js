@@ -18,7 +18,7 @@ if (!config.plaid.enabled) {
 let failed = 0;
 for (const r of results) {
   if (r.ok) {
-    console.log(`Connection ${r.connectionId}: ${r.accounts} accounts, +${r.added} new, ${r.modified} updated, ${r.removed} removed`);
+    console.log(`Connection ${r.connectionId}: ${r.accounts} account${r.accounts === 1 ? '' : 's'}, +${r.added} new, ${r.modified} updated, ${r.removed} removed`);
   } else {
     failed++;
     console.log(`Connection ${r.connectionId}: ${r.status} - ${r.errorCode ?? ''} ${r.error}`);

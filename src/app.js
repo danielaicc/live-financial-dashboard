@@ -33,7 +33,7 @@ import {
   listConnectionsWithLiabilities,
   overview,
   report,
-  reportCsv,
+  reportCsvWithMeta,
 } from './services/reports.js';
 import * as manualEntries from './services/manualEntries.js';
 import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance } from './services/accounts.js';
@@ -277,6 +277,10 @@ export function createApp({
   if (webLogin) {
     webLogin.routes(app);
     app.use(webLogin.guard);
+  } else {
+    app.get('/api/session', (req, res) => {
+      res.json({ remote: false, signedIn: false, authEnabled: false });
+    });
   }
 
   app.use((req, res, next) => {
@@ -415,9 +419,13 @@ export function createApp({
   app.get('/api/report.csv', (req, res) => {
     const f = filterFromQuery(db, req.query);
     const name = `transactions-${f.from || 'start'}-to-${f.to || 'today'}.csv`.replace(/[^\w.-]/g, '');
+    const { csv, total, exported, truncated } = reportCsvWithMeta(db, env, f);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
-    res.send(reportCsv(db, env, f));
+    res.setHeader('X-Total-Rows', String(total));
+    res.setHeader('X-Exported-Rows', String(exported));
+    res.setHeader('X-Truncated', String(truncated));
+    res.send(csv);
   });
 
   app.get('/api/interest', (req, res) => {

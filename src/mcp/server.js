@@ -202,7 +202,7 @@ export async function createMcpServer({ db, environment, manual, today } = {}) {
         includePending: args.include_pending ?? true,
         limit: args.limit,
       });
-      const summary = `${r.match_count} matching transactions: ${money(r.money_out_cents)} out, ${money(r.money_in_cents)} in. Showing ${r.returned}.`;
+      const summary = `${r.match_count} matching transaction${r.match_count === 1 ? '' : 's'}: ${money(r.money_out_cents)} out, ${money(r.money_in_cents)} in. Showing ${r.returned}.`;
       return result(r, summary);
     }
   );

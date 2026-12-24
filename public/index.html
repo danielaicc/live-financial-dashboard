@@ -76,7 +76,7 @@
         <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg>Overview</a>
         <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
         <a href="#/interest" data-view="interest" class="advanced-only"><svg class="icon"><use href="#i-interest"/></svg>Interest &amp; fees</a>
-        <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Cards &amp; groups</a>
+        <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Accounts &amp; groups</a>
         <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
         <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
         <a href="#/loans" data-view="loans" class="advanced-only"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
@@ -238,7 +238,7 @@
       <!-- REPORTS -->
       <div class="view" data-view="reports" hidden>
         <div class="page-head"><h1>Reports</h1>
-          <div class="head-actions"><a id="rp-csv" class="button advanced-only" href="#"><svg class="icon"><use href="#i-download"/></svg>CSV</a></div>
+          <div class="head-actions"><span id="rp-csv-note" class="rp-csv-note advanced-only" hidden></span><a id="rp-csv" class="button advanced-only" href="#"><svg class="icon"><use href="#i-download"/></svg>CSV</a></div>
         </div>
         <div class="mode-hint simple-only">
           <span>Showing a simple summary.</span>
@@ -350,7 +350,7 @@
       <!-- CARDS & GROUPS -->
       <div class="view" data-view="cards" hidden>
         <div class="page-head">
-          <h1>Cards &amp; groups</h1>
+          <h1>Accounts &amp; groups</h1>
           <div class="head-actions">
             <button type="button" id="cd-add-account" class="add-account-btn" data-add-account><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add account</span></button>
           </div>
@@ -513,7 +513,7 @@
         </section>
 
         <section class="panel">
-          <div class="section-head"><h2>Live credit factors</h2><a href="#/cards" class="link-arrow">Cards &amp; groups<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+          <div class="section-head"><h2>Live credit factors</h2><a href="#/cards" class="link-arrow">Accounts &amp; groups<svg class="icon"><use href="#i-arrow"/></svg></a></div>
           <p class="muted lead">Calculated automatically from your connected credit cards — always matches Overview and Cards.</p>
           <div id="cr-live-stats" class="stats"></div>
           <div class="table-wrap"><table class="stack">
@@ -725,7 +725,7 @@
         </section>
         <section class="panel">
           <h2>Bank connections</h2>
-          <p class="muted lead">Rename any bank connection here to label it the way you recognize it. To rename individual cards or accounts, use <a href="#/cards">Cards &amp; groups</a>.</p>
+          <p class="muted lead">Rename any bank connection here to label it the way you recognize it. To rename individual cards or accounts, use <a href="#/cards">Accounts &amp; groups</a>.</p>
           <ul id="connections" class="connections"></ul>
         </section>
         <section class="panel advanced-only" id="apr-section">
@@ -820,7 +820,7 @@
       <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg><span>Overview</span></a>
       <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg><span>Reports</span></a>
       <a href="#/interest" data-view="interest" class="advanced-only"><svg class="icon"><use href="#i-interest"/></svg><span>Interest</span></a>
-      <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg><span>Cards</span></a>
+      <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg><span>Accounts</span></a>
       <button type="button" popovertarget="more-sheet" data-more><svg class="icon"><use href="#i-more"/></svg><span>More</span></button>
     </nav>
   </div>
@@ -863,11 +863,12 @@
   </dialog>
 
   <!-- Confirm / ask dialog, filled in by app.js -->
-  <dialog id="ask" class="ask">
+  <dialog id="ask" class="ask" aria-labelledby="ask-title">
     <form method="dialog">
       <h2 id="ask-title"></h2>
       <p id="ask-text" class="muted"></p>
       <div id="ask-fields"></div>
+      <p id="ask-error" class="ask-error" role="alert" hidden></p>
       <div class="actions">
         <button type="button" id="ask-cancel" class="ghost">Cancel</button>
         <button type="submit" value="ok" class="primary" id="ask-ok">OK</button>

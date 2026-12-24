@@ -25,6 +25,8 @@ function checkDate(value, field = 'date') {
  * Accepts either amountCents (integer) or amount (dollars, number or string
  * like "1,234.56" or "$5000") and returns positive integer cents.
  */
+const MAX_MANUAL_AMOUNT_CENTS = 1_000_000_000_000; // $10 billion
+
 export function toCents({ amountCents, amount }) {
   let cents;
   if (amountCents != null) {
@@ -35,6 +37,9 @@ export function toCents({ amountCents, amount }) {
   }
   if (!Number.isInteger(cents) || cents <= 0) {
     throw new ManualEntryError('Amount must be a positive number of dollars, like 5000 or 1234.56.');
+  }
+  if (cents > MAX_MANUAL_AMOUNT_CENTS) {
+    throw new ManualEntryError('Amount is too large. Please double-check the number.');
   }
   return cents;
 }
@@ -181,8 +186,9 @@ export function addRepayment(db, entryId, fields = {}) {
   if (entry.type !== 'loan') throw new ManualEntryError('Only loans can have repayments; gifts are not repaid.');
   const amountCents = toCents(fields);
   if (amountCents > entry.outstanding_cents) {
+    const owed = (entry.outstanding_cents / 100).toLocaleString('en-US', { style: 'currency', currency: entry.currency || 'USD' });
     throw new ManualEntryError(
-      `That is more than the ${(entry.outstanding_cents / 100).toFixed(2)} still owed on this loan.`
+      `That is more than the ${owed} still owed on this loan.`
     );
   }
   db.prepare('INSERT INTO manual_entry_repayments (entry_id, date, amount_cents, notes) VALUES (?, ?, ?, ?)').run(

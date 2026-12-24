@@ -203,8 +203,21 @@ export function report(db, environment, f = {}) {
 
   const summary = withSums(db.prepare(`SELECT ${SUMS} ${FROM} WHERE ${where}`).get(params));
   const span = db.prepare(`SELECT MIN(t.date) AS first_date, MAX(t.date) AS last_date ${FROM} WHERE ${where}`).get(params);
-  const months = monthsBetween(f.from ?? span.first_date, f.to ?? span.last_date);
+  const overall = db.prepare(`SELECT MIN(t.date) AS first_date, MAX(t.date) AS last_date ${FROM} WHERE ${VISIBLE_SQL}`).get({ environment });
+  const todayStr = f.today || localDate();
+  let effectiveFrom = f.from ?? span.first_date;
+  let effectiveTo = f.to ?? span.last_date;
+  if (effectiveFrom && overall?.first_date && overall.first_date > effectiveFrom) {
+    effectiveFrom = overall.first_date;
+  }
+  if (effectiveTo && effectiveTo > todayStr && (!span.last_date || span.last_date <= todayStr)) {
+    effectiveTo = todayStr;
+  }
+  const spanDays = daysBetween(effectiveFrom, effectiveTo);
+  const months = spanDays > 0 ? Math.max(1, Math.round((spanDays / 30.44) * 10) / 10) : 0;
+  summary.span_days = spanDays;
   summary.months = months;
+  summary.show_monthly_average = spanDays >= 28 && months >= 1;
   summary.avg_monthly_spending_cents = months ? Math.round(summary.spending_cents / months) : 0;
 
   const byCategory = db
@@ -243,7 +256,7 @@ export function report(db, environment, f = {}) {
     )
     .all(params);
 
-  const limit = Math.min(Math.max(Number(f.limit) || 100, 1), 5000);
+  const limit = Math.min(Math.max(Number(f.limit) || 100, 1), CSV_ROW_LIMIT);
   const offset = Math.max(Number(f.offset) || 0, 0);
   const transactions = listReportTransactions(db, params, where, { sort: f.sort, limit, offset }).map((t) => ({
     ...t,
@@ -277,9 +290,11 @@ function listReportTransactions(db, params, where, { sort, limit, offset }) {
     .all({ ...params, limit, offset });
 }
 
-/** Rows for a CSV download of a report (every matching transaction). */
-export function reportCsv(db, environment, f = {}) {
-  const { transactions } = report(db, environment, { ...f, limit: 5000, offset: 0 });
+export const CSV_ROW_LIMIT = 5000;
+
+/** CSV download plus row-count metadata so callers can report truncation. */
+export function reportCsvWithMeta(db, environment, f = {}) {
+  const { transactions, page } = report(db, environment, { ...f, limit: CSV_ROW_LIMIT, offset: 0 });
   const esc = (v) => {
     const s = v == null ? '' : String(v);
     // Leading = + - @ would run as a formula in Excel; prefix them.
@@ -293,15 +308,26 @@ export function reportCsv(db, environment, f = {}) {
       t.category_detailed, t.kind, (t.amount_cents / 100).toFixed(2), t.pending ? 'yes' : '',
     ]);
   }
-  return lines.map((l) => l.map(esc).join(',')).join('\n') + '\n';
+  const csv = lines.map((l) => l.map(esc).join(',')).join('\n') + '\n';
+  return {
+    csv,
+    total: page.total,
+    exported: transactions.length,
+    truncated: page.total > transactions.length,
+  };
 }
 
-function monthsBetween(from, to) {
+/** Rows for a CSV download of a report (up to CSV_ROW_LIMIT matching rows). */
+export function reportCsv(db, environment, f = {}) {
+  return reportCsvWithMeta(db, environment, f).csv;
+}
+
+function daysBetween(from, to) {
   if (!from || !to) return 0;
   const [fy, fm, fd] = from.split('-').map(Number);
   const [ty, tm, td] = to.split('-').map(Number);
-  const days = (Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000 + 1;
-  return Math.max(1, Math.round((days / 30.44) * 10) / 10);
+  const days = Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000) + 1;
+  return Math.max(0, days);
 }
 
 // --- Interest and fees ------------------------------------------------------------
@@ -497,17 +523,38 @@ const pick = (s) => ({
 const dollars = (cents) =>
   (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 
+const monthDisplay = (ym) =>
+  new Date(`${ym}-15T12:00:00Z`).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
 /** Short, plain-English observations for the top of the dashboard. */
 export function insights(o) {
   const out = [];
   const tm = o.this_month;
-  const same = tm.last_month_same_point.spending_cents;
-  if (same > 0 && tm.spending_cents > 0) {
-    const change = (tm.spending_cents - same) / same;
-    if (Math.abs(change) >= 0.1) {
+  const isCurrent = o.month === currentMonth(o.as_of);
+  const prevMonth = shiftMonth(o.month, -1);
+  const baseline = isCurrent ? tm.last_month_same_point.spending_cents : tm.last_month.spending_cents;
+  if (baseline > 0 && tm.spending_cents > 0) {
+    const diff = tm.spending_cents - baseline;
+    const change = diff / baseline;
+    const useDollars = baseline < 5000 || Math.abs(change) >= 3;
+    if (useDollars) {
+      if (Math.abs(diff) >= 2500) {
+        const verb = diff > 0 ? 'more' : 'less';
+        out.push({
+          level: diff > 0 ? 'warning' : 'good',
+          text: isCurrent
+            ? `Spending so far this month is ${dollars(tm.spending_cents)}, ${dollars(Math.abs(diff))} ${verb} than at this point last month (${dollars(baseline)}).`
+            : `Spending in ${monthDisplay(o.month)} was ${dollars(tm.spending_cents)}, ${dollars(Math.abs(diff))} ${verb} than in ${monthDisplay(prevMonth)} (${dollars(baseline)}).`,
+        });
+      }
+    } else if (Math.abs(change) >= 0.1) {
+      const pctText = `${Math.round(Math.abs(change) * 100)}%`;
+      const verb = change > 0 ? 'more' : 'less';
       out.push({
         level: change > 0 ? 'warning' : 'good',
-        text: `Spending so far this month is ${dollars(tm.spending_cents)}, ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? 'more' : 'less'} than at this point last month.`,
+        text: isCurrent
+          ? `Spending so far this month is ${dollars(tm.spending_cents)}, ${pctText} ${verb} than at this point last month.`
+          : `Spending in ${monthDisplay(o.month)} was ${dollars(tm.spending_cents)}, ${pctText} ${verb} than in ${monthDisplay(prevMonth)}.`,
       });
     }
   }
@@ -537,7 +584,12 @@ export function insights(o) {
   }
   const top = o.categories[0];
   if (top && top.spending_cents > 0) {
-    out.push({ level: 'info', text: `Biggest category this month: ${top.label}, ${dollars(top.spending_cents)}.` });
+    out.push({
+      level: 'info',
+      text: isCurrent
+        ? `Biggest category this month: ${top.label}, ${dollars(top.spending_cents)}.`
+        : `Biggest category in ${monthDisplay(o.month)}: ${top.label}, ${dollars(top.spending_cents)}.`,
+    });
   }
   if (o.connections.some((c) => c.status !== 'active')) {
     out.push({ level: 'warning', text: 'A bank connection needs a fresh login. Open Banks & sync to reconnect it.' });
@@ -561,7 +613,7 @@ export function categoriesInUse(db, environment) {
       if (r.detailed === 'BANK_FEES_INTEREST_CHARGE') return acc;
       let p = acc.find((x) => x.category === r.category);
       if (!p) acc.push((p = { category: r.category, label: categoryLabel(r.category), detailed: [] }));
-      if (r.detailed) p.detailed.push({ category: r.detailed, label: categoryLabel(r.detailed), count: r.n });
+      if (r.detailed) p.detailed.push({ category: r.detailed, label: categoryLabel(r.detailed, r.category), count: r.n });
       return acc;
     }, [{ category: INTEREST_CATEGORY, label: categoryLabel(INTEREST_CATEGORY), detailed: [] }]);
 }

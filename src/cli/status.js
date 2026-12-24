@@ -17,7 +17,7 @@ const limit = config.plaid.enabled ? config.plaid.connectionLimit : 0;
 console.log(`Real bank logins linked through Plaid: ${productionConnectionsUsed(db)}${limit ? ` of ${limit}` : ''}\n`);
 
 for (const c of listConnections(db, env)) {
-  console.log(`[${c.id}] ${c.institution_name ?? 'Unknown bank'}: ${c.status}, ${c.account_count} accounts, last sync ${c.last_synced_at ?? 'never'}`);
+  console.log(`[${c.id}] ${c.institution_name ?? 'Unknown bank'}: ${c.status}, ${c.account_count} account${c.account_count === 1 ? '' : 's'}, last sync ${c.last_synced_at ?? 'never'}`);
   if (c.last_error_code) console.log(`     last error: ${c.last_error_code}`);
 }
 
@@ -32,7 +32,7 @@ console.log(`\nCash ${money(s.cashCents)}   Card/loan debt ${money(s.debtCents)}
 console.log(`Transactions stored: ${txCount}`);
 const m = manualEntriesSummary(db);
 if (m.entryCount) {
-  console.log(`\nLoans and gifts: ${m.entryCount} entries. Still owed on loans ${money(m.loansOutstandingCents)}, gifts received ${money(m.giftsTotalCents)}`);
+  console.log(`\nLoans and gifts: ${m.entryCount} ${m.entryCount === 1 ? 'entry' : 'entries'}. Still owed on loans ${money(m.loansOutstandingCents)}, gifts received ${money(m.giftsTotalCents)}`);
   for (const p of m.byCounterparty) {
     console.log(`  ${p.counterparty}: owe ${money(p.outstandingCents)}, repaid ${money(p.repaidCents)}, gifts ${money(p.giftsCents)}`);
   }

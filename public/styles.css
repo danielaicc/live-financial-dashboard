@@ -336,7 +336,11 @@ main { min-width: 0; padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-ins
 .insight .icon { margin-top: 1px; color: var(--accent-text); }
 .insight.warning .icon { color: var(--warn); }
 .insight.good .icon { color: var(--pos); }
-.insight.empty { color: var(--muted); }
+.insight.empty { display: block; color: var(--muted); }
+.entry-note { font-size: 12.5px; margin-top: 2px; }
+.ask-error { color: var(--neg); font-size: 13.5px; margin: 4px 0 0; }
+.rp-csv-note { font-size: 12px; color: var(--muted); }
+.delta.muted { color: var(--muted); }
 
 /* Card list */
 .card-list { display: grid; gap: 2px; }
@@ -391,6 +395,8 @@ main { min-width: 0; padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-ins
 .widget-tools { display: none; }
 .editing .widget { position: relative; outline: 1.5px dashed color-mix(in oklch, var(--accent) 45%, transparent); outline-offset: 3px; }
 .editing .widget > :not(.widget-tools) { pointer-events: none; user-select: none; }
+.editing .widget > h2,
+.editing .widget > .section-head h2 { display: none; }
 .editing .widget-tools {
   display: flex; align-items: center; gap: 4px; margin: -6px -6px 12px; padding: 4px; border-radius: 10px; background: var(--surface-2);
 }
