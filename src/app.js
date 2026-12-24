@@ -1,7 +1,7 @@
 import path from 'node:path';
 import express from 'express';
 import { ROOT_DIR } from './config.js';
-import { productionConnectionsUsed, setConnectionNickname } from './services/connections.js';
+import { productionConnectionsUsed, removePlaidConnection, setConnectionNickname } from './services/connections.js';
 import { cashSummary, listAccounts, listTransactions } from './services/queries.js';
 import { syncAll } from './services/sync.js';
 import {
@@ -23,6 +23,7 @@ import {
   listGroups,
   resolveAccountIds,
   saveGroup,
+  setAccountHidden,
   setNickname,
 } from './services/accountSettings.js';
 import {
@@ -142,6 +143,7 @@ export function createApp({
   linkMode = 'auto',
   clientFingerprint = null,
   getProductionConnectionsUsed,
+  onBeforeConnectionRemoved,
   refreshProperty,
   addressSuggest,
   updates,
@@ -183,6 +185,7 @@ export function createApp({
       p.startsWith('/api/plaid/') ||
       p === '/api/link/sessions' ||
       p.startsWith('/api/link/sessions/') ||
+      p.startsWith('/api/connections/') ||
       p === '/api/backups' ||
       p.startsWith('/api/backups/') ||
       p === '/api/mcp' ||
@@ -442,8 +445,10 @@ export function createApp({
   });
 
   app.get('/api/meta', (req, res) => {
+    const all = accountsDetailed(db, env, { includeHidden: true });
     res.json({
-      accounts: accountsDetailed(db, env),
+      accounts: all.filter((a) => !a.is_hidden),
+      hidden_accounts: all.filter((a) => a.is_hidden),
       groups: listGroups(db),
       categories: categoriesInUse(db, env),
       report_types: REPORT_TYPES,
@@ -470,10 +475,19 @@ export function createApp({
     res.json(r);
   });
 
-  // Your short names for accounts, bank connections, and your groups of accounts.
+  // Your short names, visibility, bank connections, and groups of accounts.
   app.post('/api/accounts/:id/nickname', (req, res) => {
     if (!setNickname(db, req.params.id, req.body?.nickname)) return res.status(404).json({ error: 'Account not found.' });
     res.json({ accounts: accountsDetailed(db, env) });
+  });
+
+  app.post('/api/accounts/:id/hidden', (req, res) => {
+    if (!setAccountHidden(db, req.params.id, req.body?.hidden)) return res.status(404).json({ error: 'Account not found.' });
+    const all = accountsDetailed(db, env, { includeHidden: true });
+    res.json({
+      accounts: all.filter((a) => !a.is_hidden),
+      hidden_accounts: all.filter((a) => a.is_hidden),
+    });
   });
 
   app.post('/api/connections/:id/nickname', (req, res) => {
@@ -481,6 +495,41 @@ export function createApp({
       return res.status(404).json({ error: 'Bank connection not found.' });
     }
     res.json({ connections: listConnectionsWithLiabilities(db, env) });
+  });
+
+  app.post('/api/connections/:id/remove', async (req, res, next) => {
+    try {
+      if (webLogin && !webLogin.checkRecentSignIn(req)) {
+        return res.status(403).json({
+          code: 'REAUTH_REQUIRED',
+          error: 'Please enter your password again to continue.',
+        });
+      }
+      const keepHistory = req.body?.keepHistory !== false;
+      const forceLocal = Boolean(req.body?.forceLocal);
+      const r = await removePlaidConnection(db, plaid, req.params.id, {
+        environment: env,
+        keepHistory,
+        forceLocal,
+        onBeforeDelete: onBeforeConnectionRemoved,
+      });
+      if (!r) return res.status(404).json({ error: 'Bank connection not found.' });
+      if (!r.removed) {
+        return res.status(502).json({
+          code: r.error_code,
+          error: r.error,
+          plaid_revoked: false,
+          can_force_local: Boolean(r.can_force_local),
+        });
+      }
+      res.json({
+        ...r,
+        connections: listConnectionsWithLiabilities(db, env),
+        productionConnectionsUsed: getUsedConnections(),
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.post('/api/groups', (req, res) => {

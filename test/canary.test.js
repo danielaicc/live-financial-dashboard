@@ -174,6 +174,14 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
           )
           .run(CANARIES.accessToken).lastInsertRowid
       );
+      const connToRemoveId = Number(
+        db
+          .prepare(
+            `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_id, institution_name)
+             VALUES ('plaid', 'production', 'item-canary-remove-1', 'access-canary-remove-1', 'ins_4', 'Disposable Bank')`
+          )
+          .run().lastInsertRowid
+      );
 
       // Seed real records so every GET / POST / update / delete / undo route succeeds cleanly.
       const manualEntry = addManualEntry(db, {
@@ -375,12 +383,25 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             params: { id: fileAccountId },
             body: { nickname: 'Main Checking' },
           },
+          'POST /api/accounts/:id/hidden': {
+            expectedStatus: 200,
+            params: { id: fileAccountId },
+            body: { hidden: false },
+            failParams: { id: 999999 },
+            failBody: { hidden: 'yes' },
+          },
           'POST /api/connections/:id/nickname': {
             expectedStatus: 200,
             params: { id: connId },
             body: { nickname: 'Renamed Canary Bank' },
             failParams: { id: 999999 },
             failBody: { nickname: 'x'.repeat(61) },
+          },
+          'POST /api/connections/:id/remove': {
+            expectedStatus: 200,
+            params: { id: connToRemoveId },
+            body: { keepHistory: true },
+            failParams: { id: 999999 },
           },
           'POST /api/groups': {
             expectedStatus: 201,
@@ -640,7 +661,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 85, `expected all 85 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 87, `expected all 87 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

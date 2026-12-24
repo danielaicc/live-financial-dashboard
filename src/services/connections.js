@@ -97,12 +97,43 @@ export function listConnections(db, environment) {
     .all(environment);
 }
 
-/**
- * How many Plaid Production connections have been made in this database for the
- * given Plaid account fingerprint (or all Production rows when no fingerprint is
- * supplied, matching pre-D7 behavior and the live demo).
- */
-export function productionConnectionsUsed(db, plaidClient = null) {
+function hasTable(db, name) {
+  return Boolean(
+    db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name)
+  );
+}
+
+const REMOVED_PREFIX = 'plaid:prod_removed:';
+
+function readRemovedProductionCount(db, plaidClient = null) {
+  if (!hasTable(db, 'ui_settings')) return 0;
+  const key = `${REMOVED_PREFIX}${plaidClient || '__all__'}`;
+  const row = db.prepare('SELECT value_json FROM ui_settings WHERE key = ?').get(key);
+  if (!row) return 0;
+  try {
+    const parsed = JSON.parse(row.value_json);
+    const n = Number(parsed?.count ?? parsed);
+    return Number.isInteger(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function incrementRemovedProductionCount(db, plaidClient) {
+  db.exec(`CREATE TABLE IF NOT EXISTS ui_settings (
+    key        TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  const key = `${REMOVED_PREFIX}${plaidClient || '__all__'}`;
+  const next = readRemovedProductionCount(db, plaidClient) + 1;
+  db.prepare(
+    `INSERT INTO ui_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`
+  ).run(key, JSON.stringify({ count: next }));
+}
+
+function liveProductionConnectionsCount(db, plaidClient = null) {
   if (!plaidClient) {
     return db
       .prepare(`SELECT COUNT(*) FROM connections WHERE provider = 'plaid' AND environment = 'production'`)
@@ -117,6 +148,16 @@ export function productionConnectionsUsed(db, plaidClient = null) {
     )
     .pluck()
     .get(plaidClient);
+}
+
+/**
+ * How many Plaid Production connections have been made in this database for the
+ * given Plaid account fingerprint (or all Production rows when no fingerprint is
+ * supplied, matching pre-D7 behavior and the live demo). Monotonic: includes
+ * previously removed Production connections so Trial counts never go down (I9).
+ */
+export function productionConnectionsUsed(db, plaidClient = null) {
+  return liveProductionConnectionsCount(db, plaidClient) + readRemovedProductionCount(db, plaidClient);
 }
 
 /**
@@ -149,4 +190,110 @@ export function otherAccountProductionConnections(db, plaidClient, { includeUnas
     )
     .pluck()
     .get(plaidClient);
+}
+
+const wait = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+
+/**
+ * Removes a Plaid bank connection:
+ *  - Revokes access at Plaid (`removeItem`) with retries so transient errors
+ *    still end Plaid access cleanly. Treats `ITEM_NOT_FOUND` as already revoked.
+ *  - Never silently drops a token if Plaid revoke fails unless `forceLocal` is
+ *    explicitly set by the caller (architecture D7).
+ *  - Preserves the monotonic Production connection counter (architecture I9).
+ *  - Either keeps account history (converting accounts into ordinary file-fed
+ *    accounts) or deletes the accounts and all their transactions/balances.
+ *  - Clears any link_sessions referencing the removed connection so nothing
+ *    about the removed bank's access remains in the database.
+ */
+export async function removePlaidConnection(
+  db,
+  plaid,
+  connectionId,
+  {
+    environment = null,
+    keepHistory = true,
+    forceLocal = false,
+    retries = 2,
+    retryDelayMs = 150,
+    onBeforeDelete = null,
+  } = {}
+) {
+  const id = Number(connectionId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const conn = environment
+    ? db.prepare(`SELECT * FROM connections WHERE id = ? AND provider = 'plaid' AND environment = ?`).get(id, environment)
+    : db.prepare(`SELECT * FROM connections WHERE id = ? AND provider = 'plaid'`).get(id);
+  if (!conn) return null;
+
+  let plaidRevoked = false;
+  let lastError = null;
+  const canCallPlaid = Boolean(plaid?.enabled && typeof plaid.removeItem === 'function' && conn.access_token);
+  if (canCallPlaid) {
+    const attempts = Math.max(1, 1 + Number(retries || 0));
+    for (let i = 0; i < attempts; i++) {
+      try {
+        await plaid.removeItem(conn.access_token);
+        plaidRevoked = true;
+        lastError = null;
+        break;
+      } catch (err) {
+        if (err?.code === 'ITEM_NOT_FOUND') {
+          plaidRevoked = true;
+          lastError = null;
+          break;
+        }
+        lastError = err;
+        if (i + 1 < attempts) await wait(retryDelayMs * (i + 1));
+      }
+    }
+    if (!plaidRevoked && !forceLocal) {
+      return {
+        removed: false,
+        plaid_revoked: false,
+        can_force_local: true,
+        error_code: lastError?.code || 'PLAID_REMOVE_FAILED',
+        error:
+          'Could not reach Plaid to revoke this bank connection after retrying. Your connection was kept so access is not dropped silently. Try again, or remove it from this dashboard anyway and revoke it in your Plaid Dashboard.',
+      };
+    }
+  }
+
+  const usedAllBefore = conn.environment === 'production' ? productionConnectionsUsed(db, null) : 0;
+  const usedFpBefore = conn.environment === 'production' && conn.plaid_client ? productionConnectionsUsed(db, conn.plaid_client) : 0;
+  if (typeof onBeforeDelete === 'function') {
+    onBeforeDelete(conn, { usedAll: usedAllBefore, usedFp: usedFpBefore });
+  }
+
+  const institutionLabel = (conn.nickname || conn.institution_name || 'Former bank connection').slice(0, 60);
+  const summary = db.transaction(() => {
+    if (conn.environment === 'production') {
+      incrementRemovedProductionCount(db, null);
+      if (conn.plaid_client) incrementRemovedProductionCount(db, conn.plaid_client);
+    }
+    const accountCount = db.prepare('SELECT COUNT(*) FROM accounts WHERE connection_id = ?').pluck().get(conn.id);
+    if (keepHistory) {
+      db.prepare(
+        `UPDATE accounts
+            SET connection_id = NULL,
+                provider_account_id = NULL,
+                manual_institution = COALESCE(NULLIF(manual_institution, ''), ?),
+                updated_at = datetime('now')
+          WHERE connection_id = ?`
+      ).run(institutionLabel, conn.id);
+    }
+    if (hasTable(db, 'link_sessions')) {
+      db.prepare('DELETE FROM link_sessions WHERE connection_id = ? OR result_connection_id = ?').run(conn.id, conn.id);
+    }
+    db.prepare('DELETE FROM connections WHERE id = ?').run(conn.id);
+    return {
+      removed: true,
+      plaid_revoked: plaidRevoked,
+      kept_history: Boolean(keepHistory),
+      accounts_kept: keepHistory ? accountCount : 0,
+      accounts_deleted: keepHistory ? 0 : accountCount,
+    };
+  })();
+
+  return summary;
 }

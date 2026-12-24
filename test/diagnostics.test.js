@@ -928,7 +928,15 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
         assertNoCanaries(headers, { markers: allPrivateValues, label: `${reqPath} response headers` });
       }
 
-      // 2. Full 39-route canary sweep through createRuntime (signed out, signed in succeeding, and failing).
+      // 2. Full route canary sweep through createRuntime (signed out, signed in succeeding, and failing).
+      const connToRemoveId = Number(
+        db
+          .prepare(
+            `INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_id, institution_name)
+             VALUES ('plaid', 'production', 'item-diag-remove-1', 'access-diag-remove-1', 'ins_4', 'Disposable Bank')`
+          )
+          .run().lastInsertRowid
+      );
       const { routeCount } = await runFullCanarySweep({
         app: runtime.current.app,
         base,
@@ -1019,12 +1027,25 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: { nickname: 'Main Checking' },
             failParams: { id: 999999 },
           },
+          'POST /api/accounts/:id/hidden': {
+            expectedStatus: 200,
+            params: { id: fileAccountId },
+            body: { hidden: false },
+            failParams: { id: 999999 },
+            failBody: { hidden: 'yes' },
+          },
           'POST /api/connections/:id/nickname': {
             expectedStatus: 200,
             params: { id: connId },
             body: { nickname: 'Renamed Diag Bank' },
             failParams: { id: 999999 },
             failBody: { nickname: 'x'.repeat(61) },
+          },
+          'POST /api/connections/:id/remove': {
+            expectedStatus: 200,
+            params: { id: connToRemoveId },
+            body: { keepHistory: true },
+            failParams: { id: 999999 },
           },
           'POST /api/groups': {
             expectedStatus: 201,
@@ -1295,7 +1316,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 85, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 87, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

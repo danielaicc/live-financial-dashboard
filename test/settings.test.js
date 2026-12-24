@@ -1283,17 +1283,26 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
             params: { clientId: 'client_missing_canary' },
             body: {},
           },
+          'POST /api/accounts/:id/hidden': {
+            params: { id: 999999 },
+            body: { hidden: true },
+            failBody: { hidden: 'yes' },
+          },
           'POST /api/connections/:id/nickname': {
             params: { id: 999999 },
             body: { nickname: 'Test Bank' },
             failBody: { nickname: 'x'.repeat(61) },
+          },
+          'POST /api/connections/:id/remove': {
+            params: { id: 999999 },
+            body: { keepHistory: true },
           },
           'POST /api/mcp/clients/revoke-all': {
             body: {},
           },
         },
       });
-      assert.equal(routeCount, 85, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 87, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

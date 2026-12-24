@@ -283,7 +283,7 @@ window.addEventListener('keyup', (e) => {
 }, true);
 window.addEventListener('blur', () => heldConfirmKeys.clear());
 
-function ask({ title, text = '', fields = [], ok = 'OK', danger = false, onSubmit = null }) {
+function ask({ title, text = '', warning = '', fields = [], ok = 'OK', danger = false, onSubmit = null }) {
   activeAskCleanup?.();
   const dlg = $('ask');
   const form = dlg.querySelector('form');
@@ -298,23 +298,54 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false, onSubmi
   okBtn.textContent = ok;
   okBtn.disabled = false;
   okBtn.className = danger ? 'primary danger-fill' : 'primary';
-  $('ask-fields').replaceChildren(...fields.map((f) => h('label', { class: 'field' }, f.label,
-    h('input', {
-      name: f.name,
-      type: f.type || 'text',
-      value: f.value ?? '',
-      inputmode: f.inputmode,
-      placeholder: f.placeholder,
-      maxlength: f.maxlength,
-      required: f.required !== false,
-    }))));
+  const fieldNodes = [];
+  if (warning) fieldNodes.push(h('div', { class: 'ask-warn', role: 'note', text: warning }));
+  for (const f of fields) {
+    if (f.type === 'select') {
+      const sel = h('select', { name: f.name, required: f.required !== false },
+        (f.options || []).map((opt) => h('option', { value: opt.value, text: opt.label })));
+      if (f.value != null) sel.value = String(f.value);
+      fieldNodes.push(h('label', { class: 'field' }, f.label, sel));
+    } else if (f.type === 'radio') {
+      const fs = h('fieldset', { class: 'ask-radios' },
+        f.label ? h('legend', { text: f.label }) : null,
+        ...(f.options || []).map((opt, idx) => h('label', { class: 'ask-radio-opt' },
+          h('input', {
+            type: 'radio',
+            name: f.name,
+            value: opt.value,
+            checked: f.value != null ? String(f.value) === String(opt.value) : idx === 0,
+          }),
+          h('strong', { text: opt.label }),
+          opt.desc ? h('small', { text: opt.desc }) : null)));
+      fieldNodes.push(fs);
+    } else {
+      fieldNodes.push(h('label', { class: 'field' }, f.label,
+        h('input', {
+          name: f.name,
+          type: f.type || 'text',
+          value: f.value ?? '',
+          inputmode: f.inputmode,
+          placeholder: f.placeholder,
+          maxlength: f.maxlength,
+          required: f.required !== false,
+        })));
+    }
+  }
+  $('ask-fields').replaceChildren(...fieldNodes);
   dlg.returnValue = '';
   dlg.showModal();
-  (dlg.querySelector('#ask-fields input') || okBtn).focus();
+  (dlg.querySelector('#ask-fields input:not([type=radio]), #ask-fields select, #ask-fields input[type=radio]:checked') || okBtn).focus();
   return new Promise((resolve) => {
     let submittedResult;
     let submitting = false;
-    const readValues = () => (!fields.length ? true : Object.fromEntries(fields.map((f) => [f.name, dlg.querySelector(`[name="${f.name}"]`).value])));
+    const readValues = () => (!fields.length ? true : Object.fromEntries(fields.map((f) => {
+      if (f.type === 'radio') {
+        const checked = dlg.querySelector(`input[type="radio"][name="${f.name}"]:checked`);
+        return [f.name, checked ? checked.value : ''];
+      }
+      return [f.name, dlg.querySelector(`[name="${f.name}"]`).value];
+    })));
     const onFormSubmit = async (e) => {
       if (!onSubmit) return;
       e.preventDefault();
@@ -332,7 +363,7 @@ function ask({ title, text = '', fields = [], ok = 'OK', danger = false, onSubmi
           errEl.textContent = err?.message || 'Could not save.';
           errEl.hidden = false;
         }
-        (dlg.querySelector('#ask-fields input') || okBtn).focus();
+        (dlg.querySelector('#ask-fields input:not([type=radio]), #ask-fields select') || okBtn).focus();
       } finally {
         submitting = false;
         okBtn.disabled = false;
@@ -1625,7 +1656,7 @@ async function renderInterest(params) {
 async function renderCards() {
   await loadMeta();
   if (!meta.accounts.length) {
-    const td = h('td', { class: 'empty', colSpan: 6 },
+    const td = h('td', { class: 'empty', colSpan: 7 },
       'No accounts yet. ',
       status?.plaidEnabled
         ? [h('a', { href: '#/settings', text: 'Link a bank in Banks & sync' }), ' or ', h('a', { href: '#/import', text: 'add an account in Import' }), '.']
@@ -1646,13 +1677,65 @@ async function renderCards() {
         }
       };
       input.onkeydown = (e) => { if (e.key === 'Enter') input.blur(); };
+      const hideBtn = h('button', {
+        type: 'button',
+        class: 'small ghost',
+        'data-focus-key': `hide-acct-${a.id}`,
+        'aria-label': `Hide ${a.display_name}`,
+        text: 'Hide',
+        onclick: () => busy(hideBtn, async () => {
+          try {
+            await api(`/api/accounts/${a.id}/hidden`, { hidden: true });
+            cache.clear();
+            await loadMeta();
+            await renderCards();
+            showMessage(`Hid ${a.display_name}. It stays under Hidden accounts and keeps syncing.`);
+            document.querySelector(`#cd-hidden button[data-focus-key="show-acct-${a.id}"]`)?.focus();
+          } catch (err) {
+            showMessage(err.message, true);
+          }
+        }),
+      });
       return h('tr', {},
         cell(a.institution),
         cell(`${a.name}${a.mask ? ` ••${a.mask}` : ''}`),
         h('td', {}, input),
         cell(money(a.balance_cents), 'num'),
         cell(a.credit_limit_cents != null ? money(a.credit_limit_cents) : '—', 'num'),
-        cell(a.groups.map((g) => g.name).join(', ') || '—'));
+        cell(a.groups.map((g) => g.name).join(', ') || '—'),
+        h('td', { class: 'row-actions' }, h('div', {}, hideBtn)));
+    }));
+  }
+
+  const hiddenSection = $('cd-hidden-section');
+  const hiddenAccounts = meta.hidden_accounts ?? [];
+  if (hiddenSection) {
+    hiddenSection.hidden = hiddenAccounts.length === 0;
+    $('cd-hidden').replaceChildren(...hiddenAccounts.map((a) => {
+      const showBtn = h('button', {
+        type: 'button',
+        class: 'small',
+        'data-focus-key': `show-acct-${a.id}`,
+        'aria-label': `Show ${a.display_name}`,
+        text: 'Show',
+        onclick: () => busy(showBtn, async () => {
+          try {
+            await api(`/api/accounts/${a.id}/hidden`, { hidden: false });
+            cache.clear();
+            await loadMeta();
+            await renderCards();
+            showMessage(`Showing ${a.display_name} again.`);
+            document.querySelector(`#cd-accounts button[data-focus-key="hide-acct-${a.id}"]`)?.focus();
+          } catch (err) {
+            showMessage(err.message, true);
+          }
+        }),
+      });
+      return h('tr', {},
+        cell(a.institution),
+        cell(`${a.display_name}${a.mask && !a.display_name.includes(a.mask) ? ` ••${a.mask}` : ''}`),
+        cell(money(a.balance_cents), 'num'),
+        h('td', { class: 'row-actions' }, h('div', {}, showBtn)));
     }));
   }
 
@@ -2140,10 +2223,26 @@ async function renderManualEntries(netCashCents) {
     if (e.type === 'loan' && e.outstanding_cents > 0) {
       actions.append(h('button', { type: 'button', class: 'small', 'data-focus-key': `repay-${e.id}`, text: 'Record repayment', onclick: () => recordRepayment(e) }));
     }
+    actions.append(h('button', { type: 'button', class: 'small ghost', 'data-focus-key': `edit-${e.id}`, text: 'Edit', onclick: () => editEntry(e) }));
     actions.append(h('button', { type: 'button', class: 'small ghost danger', text: 'Delete', onclick: () => deleteEntry(e) }));
+    const repayments = e.repayments ?? [];
+    const repaymentsNode = repayments.length
+      ? h('details', { class: 'repayments-disclosure' },
+          h('summary', { text: `${plural(repayments.length, 'repayment')} (${money(e.repaid_cents, e.currency)})` }),
+          h('ul', { class: 'repayments-list' }, ...repayments.map((r) => h('li', {},
+            h('span', { text: `${shortDate(r.date)} · ${money(r.amount_cents, e.currency)}${r.notes ? ` · ${r.notes}` : ''}` }),
+            h('button', {
+              type: 'button',
+              class: 'small ghost danger',
+              'aria-label': `Delete repayment of ${money(r.amount_cents, e.currency)} on ${shortDate(r.date)}`,
+              text: 'Remove',
+              onclick: () => deleteRepaymentItem(e, r),
+            })))))
+      : null;
     const descCell = h('td', {},
       h('div', { text: `${e.counterparty} · ${e.description}` }),
-      e.notes ? h('div', { class: 'muted entry-note', text: e.notes }) : null);
+      e.notes ? h('div', { class: 'muted entry-note', text: e.notes }) : null,
+      repaymentsNode);
     return h('tr', {},
       descCell,
       cell(shortDate(e.date)),
@@ -2153,6 +2252,54 @@ async function renderManualEntries(netCashCents) {
       cell(e.type === 'loan' ? money(e.outstanding_cents, e.currency) : '—', 'num'),
       h('td', { class: 'row-actions' }, actions));
   }));
+}
+
+async function editEntry(entry) {
+  const saved = await ask({
+    title: `Edit ${entry.type === 'loan' ? 'loan' : 'gift'}`,
+    fields: [
+      {
+        name: 'type',
+        label: 'Type',
+        type: 'select',
+        value: entry.type,
+        options: [
+          { value: 'loan', label: 'Loan (to be repaid)' },
+          { value: 'gift', label: 'Gift (not repaid)' },
+        ],
+      },
+      { name: 'counterparty', label: 'Who', value: entry.counterparty, maxlength: 100 },
+      { name: 'description', label: 'What for', value: entry.description, maxlength: 200 },
+      { name: 'amount', label: 'Amount ($)', inputmode: 'decimal', value: (entry.amount_cents / 100).toFixed(2) },
+      { name: 'date', label: 'Date', type: 'date', value: entry.date },
+      { name: 'category', label: 'Category (optional)', value: entry.category || '', maxlength: 60, required: false },
+      { name: 'notes', label: 'Notes (optional)', value: entry.notes || '', maxlength: 1000, required: false },
+    ],
+    ok: 'Save changes',
+    onSubmit: (v) => api(`/api/manual-entries/${entry.id}/update`, v),
+  });
+  if (!saved) return;
+  showMessage('Entry updated.');
+  await renderLoans();
+  (document.querySelector(`[data-focus-key="edit-${entry.id}"]`) || $('me-form-wrap')?.querySelector('summary'))?.focus();
+}
+
+async function deleteRepaymentItem(entry, repayment) {
+  const ok = await ask({
+    title: 'Delete this repayment?',
+    text: `Removes the ${money(repayment.amount_cents, entry.currency)} repayment on ${shortDate(repayment.date)} for "${entry.description}". This increases what is still owed.`,
+    ok: 'Delete repayment',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/manual-entries/repayments/${repayment.id}/delete`, {});
+    showMessage('Repayment deleted.');
+    await renderLoans();
+    (document.querySelector(`[data-focus-key="repay-${entry.id}"]`) || document.querySelector(`[data-focus-key="edit-${entry.id}"]`) || $('me-form-wrap')?.querySelector('summary'))?.focus();
+  } catch (err) {
+    showMessage(err.message, true);
+  }
 }
 
 async function recordRepayment(entry) {
@@ -3539,6 +3686,79 @@ async function renderSettings() {
             showMessage(v.nickname.trim() ? 'Connection renamed.' : 'Connection name reset.');
             document.querySelector(`#connections button[data-focus-key="rename-conn-${c.id}"]`)?.focus();
           } catch (err) {
+            showMessage(err.message, true);
+          }
+        },
+      }));
+      right.append(h('button', {
+        type: 'button',
+        class: 'small ghost danger',
+        'data-focus-key': `remove-conn-${c.id}`,
+        'aria-label': `Remove ${connName}`,
+        text: 'Remove',
+        onclick: async () => {
+          const isTrial = Boolean(status.environment === 'production' && status.connectionLimit > 0);
+          const v = await ask({
+            title: `Remove ${connName}?`,
+            text: `This stops syncing ${connName} and tells Plaid to forget this bank connection.`,
+            warning: isTrial ? 'On a Plaid Trial plan, removing a bank does not restore a connection slot.' : '',
+            fields: [{
+              name: 'history',
+              type: 'radio',
+              label: 'What should happen to past transactions and balances?',
+              value: 'keep',
+              options: [
+                {
+                  value: 'keep',
+                  label: 'Keep history (recommended)',
+                  desc: `${plural(c.account_count, 'account')} stay as ordinary, file-fed accounts with all past transactions and balances.`,
+                },
+                {
+                  value: 'delete',
+                  label: 'Delete history',
+                  desc: `Permanently deletes ${plural(c.account_count, 'account')} and all transactions and balances from this bank.`,
+                },
+              ],
+            }],
+            ok: 'Remove bank',
+            danger: true,
+          });
+          if (!v) return;
+          const keepHistory = v.history !== 'delete';
+          const runRemove = async (forceLocal = false) => {
+            const res = await apiWithStepUp(`/api/connections/${c.id}/remove`, { keepHistory, forceLocal });
+            cache.clear();
+            await loadMeta();
+            await renderSettings();
+            const historyMsg = keepHistory
+              ? 'Past accounts and history were kept as file-fed accounts.'
+              : `Deleted ${plural(res.accounts_deleted, 'account')} and their history.`;
+            const plaidMsg = res.plaid_revoked === false && status.plaidEnabled
+              ? ' Remember to also remove it in your Plaid Dashboard.'
+              : '';
+            showMessage(`Removed ${connName}. ${historyMsg}${plaidMsg}`);
+            (document.querySelector('#connections button') || $('link-btn') || $('main'))?.focus();
+          };
+          try {
+            await runRemove(false);
+          } catch (err) {
+            if (err?.cancelled) return;
+            if (err?.data?.can_force_local) {
+              const force = await ask({
+                title: 'Could not reach Plaid to revoke access',
+                text: `${err.message} Do you want to remove ${connName} from this dashboard anyway?`,
+                warning: 'If you remove it locally without reaching Plaid, sign in to your Plaid Dashboard later to finish revoking access.',
+                ok: 'Remove from this dashboard anyway',
+                danger: true,
+              });
+              if (!force) return;
+              try {
+                await runRemove(true);
+              } catch (err2) {
+                if (!err2?.cancelled) showMessage(err2.message, true);
+              }
+              return;
+            }
             showMessage(err.message, true);
           }
         },

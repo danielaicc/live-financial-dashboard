@@ -116,9 +116,19 @@ export function listManualEntries(db, { type, counterparty, from, to, openOnly =
     where.push(`e.entry_type = 'loan' AND e.amount_cents > COALESCE(r.repaid_cents, 0)`);
   }
   params.limit = Math.min(Math.max(Number(limit) || 500, 1), 5000);
-  return db
+  const entries = db
     .prepare(`${ENTRY_SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY e.date DESC, e.id DESC LIMIT @limit`)
     .all(params);
+  if (!entries.length) return entries;
+  const byEntry = new Map();
+  for (const r of db
+    .prepare('SELECT id, entry_id, date, amount_cents, notes, created_at FROM manual_entry_repayments ORDER BY date, id')
+    .all()) {
+    const list = byEntry.get(r.entry_id) ?? [];
+    list.push({ id: r.id, date: r.date, amount_cents: r.amount_cents, notes: r.notes, created_at: r.created_at });
+    byEntry.set(r.entry_id, list);
+  }
+  return entries.map((e) => ({ ...e, repayments: byEntry.get(e.id) ?? [] }));
 }
 
 /**
