@@ -17,16 +17,23 @@
 import crypto from 'node:crypto';
 import { secretsEqual } from './mcp/auth.js';
 
-// What the sign-in and Hosted Link return pages need before anyone is signed in.
+// What the sign-in, Hosted Link return, and PWA shell/offline pages need before anyone is signed in.
 const PUBLIC_FILES = [
   '/login.html',
   '/login.js',
   '/link-done.html',
   '/link-done.js',
+  '/offline.html',
+  '/manifest.webmanifest',
+  '/sw.js',
   '/robots.txt',
   '/styles.css',
   '/theme.js',
   '/icon.svg',
+  '/icon-180.png',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-512.png',
   '/fonts/geist-latin.woff2',
 ];
 
