@@ -195,13 +195,13 @@ test('Issue #30 auth: wrong password error, sign in, and sign out on desktop and
   // 1. Desktop: redirected to /login.html, wrong password rejected, right password signs in, sign out redirects back
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await cdp.send('Page.navigate', { url: `${base}/` });
-  await cdp.waitFor(`location.pathname === '/login.html' && document.getElementById('password') != null`);
+  await cdp.waitFor(`location.pathname === '/login.html' && typeof document.getElementById('login-form')?.onsubmit === 'function'`);
 
   await cdp.evalJs(`(() => {
     document.getElementById('password').value = 'wrong-password-1234';
     document.getElementById('login-btn').click();
   })()`);
-  await cdp.waitFor(`document.getElementById('login-error')?.hidden === false`);
+  await cdp.waitFor(`document.getElementById('login-error')?.hidden === false && document.getElementById('login-btn')?.disabled === false`);
   const errText = await cdp.evalJs(`document.getElementById('login-error').textContent`);
   assert.ok(errText.trim().length > 0, 'Wrong password must display an error message');
   assert.equal(await cdp.evalJs(`location.pathname`), '/login.html');
@@ -214,7 +214,7 @@ test('Issue #30 auth: wrong password error, sign in, and sign out on desktop and
   assert.equal(await cdp.evalJs(`document.getElementById('signout-btn').hidden`), false);
 
   await cdp.evalJs(`document.getElementById('signout-btn').click()`);
-  await cdp.waitFor(`location.pathname === '/login.html' && document.getElementById('password') != null`);
+  await cdp.waitFor(`location.pathname === '/login.html' && typeof document.getElementById('login-form')?.onsubmit === 'function'`);
 
   // 2. Phone width: sign in and sign out via More sheet (#signout-btn-2)
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
