@@ -375,6 +375,13 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             params: { id: fileAccountId },
             body: { nickname: 'Main Checking' },
           },
+          'POST /api/connections/:id/nickname': {
+            expectedStatus: 200,
+            params: { id: connId },
+            body: { nickname: 'Renamed Canary Bank' },
+            failParams: { id: 999999 },
+            failBody: { nickname: 'x'.repeat(61) },
+          },
           'POST /api/groups': {
             expectedStatus: 201,
             body: { name: 'Canary Sweep Group', accountIds: [fileAccountId] },
@@ -633,7 +640,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 84, `expected all 84 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 85, `expected all 85 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

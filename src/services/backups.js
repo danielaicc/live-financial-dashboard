@@ -358,10 +358,10 @@ export function prepareRestoredStagingDb({
 
     const insertConn = stagingDb.prepare(
       `INSERT INTO connections
-         (provider, environment, provider_item_id, access_token, institution_id, institution_name,
+         (provider, environment, provider_item_id, access_token, institution_id, institution_name, nickname,
           sync_cursor, last_synced_at, status, last_error_code, last_error_message,
           created_at, liabilities_status, liabilities_error, liabilities_updated_at, plaid_client)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?)`
     );
 
     let preservedConnectionsCount = 0;
@@ -376,6 +376,7 @@ export function prepareRestoredStagingDb({
           c.access_token,
           c.institution_id ?? null,
           c.institution_name ?? null,
+          c.nickname ?? null,
           c.status || 'active',
           c.created_at || new Date(nowMs).toISOString().replace('T', ' ').slice(0, 19),
           c.liabilities_status ?? null,

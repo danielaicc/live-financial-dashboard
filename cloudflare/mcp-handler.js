@@ -95,6 +95,16 @@ export function ensureMcpAuthTables(db) {
     CREATE TABLE IF NOT EXISTS mcp_api_token_usage (
       token_id     TEXT PRIMARY KEY,
       last_used_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS mcp_oauth_pending (
+      request_hash   TEXT PRIMARY KEY,
+      client_id      TEXT NOT NULL,
+      redirect_uri   TEXT NOT NULL,
+      code_challenge TEXT NOT NULL,
+      state          TEXT,
+      scopes         TEXT NOT NULL DEFAULT '',
+      resource       TEXT,
+      expires_at     INTEGER NOT NULL
     );`);
 }
 
@@ -565,7 +575,9 @@ function executeTool(name, args = {}, { db, environment, today }) {
 function noFraming(res) {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
-  res.setHeader('Referrer-Policy', 'no-referrer');
+  // same-origin prevents browsers from sending Origin: null on the same-origin approval form POST
+  // while still suppressing Referer on every cross-origin redirect back to AI apps.
+  res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('Cache-Control', 'no-store');
 }
 
@@ -584,7 +596,7 @@ function approvalPage({ id, client, redirectUri, error }) {
   } catch {
     // Keep raw value.
   }
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow">
 <title>Allow access to your finances?</title><style>${PAGE_STYLE}</style></head><body><main>
 <h1>Allow access to your finances?</h1>
 <p><strong>${esc(appName)}</strong> (returning to <code>${esc(host)}</code>) wants read-only access to your finance dashboard.</p>
@@ -599,7 +611,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
 }
 
 function messagePage(message) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow">
 <title>Finance dashboard</title><style>${PAGE_STYLE}</style></head><body><main><p>${esc(message)}</p></main></body></html>`;
 }
 
@@ -626,7 +638,6 @@ export function createCfMcpMiddleware({
   today,
 }) {
   ensureMcpAuthTables(db);
-  const pending = new Map();
 
   const nowSeconds = () => Math.floor(now() / 1000);
 
@@ -642,9 +653,7 @@ export function createCfMcpMiddleware({
     const t = nowSeconds();
     db.prepare('DELETE FROM mcp_oauth_codes WHERE expires_at < ?').run(t);
     db.prepare('DELETE FROM mcp_oauth_tokens WHERE expires_at < ?').run(t);
-    for (const [id, p] of pending) {
-      if (p.expiresAt < now()) pending.delete(id);
-    }
+    db.prepare('DELETE FROM mcp_oauth_pending WHERE expires_at < ?').run(t);
   }
 
   function issueTokens(clientId, scopes, resource) {
@@ -899,39 +908,57 @@ export function createCfMcpMiddleware({
           return res.status(400).type('html').send(messagePage('PKCE S256 challenge is required.'));
         }
         const id = randomToken(24);
-        pending.set(id, {
+        const scopeText = scope ? String(scope).split(/\s+/).filter(Boolean).join(' ') : '';
+        db.prepare(
+          `INSERT INTO mcp_oauth_pending (request_hash, client_id, redirect_uri, code_challenge, state, scopes, resource, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          hashHex(id),
           clientId,
           redirectUri,
           codeChallenge,
-          state: state ?? undefined,
-          scopes: scope ? String(scope).split(/\s+/).filter(Boolean) : [],
-          resource: resource ?? null,
-          expiresAt: now() + PENDING_TTL_MS,
-        });
+          state ?? null,
+          scopeText,
+          resource ?? null,
+          nowSeconds() + Math.floor(PENDING_TTL_MS / 1000)
+        );
         return res.status(200).type('html').send(approvalPage({ id, client, redirectUri }));
       }
 
       // OAuth Approval Submission
       if (req.path === '/authorize/approve' && req.method === 'POST') {
+        cleanup();
         noFraming(res);
-        const fetchSite = req.headers['sec-fetch-site'];
-        if (typeof fetchSite === 'string' && fetchSite.trim()) {
-          const site = fetchSite.trim().toLowerCase();
-          if (site !== 'same-origin' && site !== 'none') {
-            return res.status(403).type('html').send(messagePage('Cross-site request blocked.'));
-          }
+        const rawFetchSite = req.headers['sec-fetch-site'];
+        const fetchSite = typeof rawFetchSite === 'string' ? rawFetchSite.trim().toLowerCase() : '';
+        if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+          return res.status(403).type('html').send(messagePage('Cross-site request blocked.'));
         }
-        const origin = req.headers.origin;
-        if (typeof origin === 'string' && origin.trim()) {
+        const rawOrigin = req.headers.origin;
+        const origin = typeof rawOrigin === 'string' ? rawOrigin.trim() : '';
+        if (origin) {
           let okOrigin = false;
-          try {
-            const originUrl = new URL(origin.trim());
-            const expected = new URL(`${originUrl.protocol}//${req.headers.host || ''}`);
-            okOrigin =
-              (originUrl.protocol === 'http:' || originUrl.protocol === 'https:') &&
-              originUrl.host.toLowerCase() === expected.host.toLowerCase();
-          } catch {
-            okOrigin = false;
+          if (origin.toLowerCase() === 'null') {
+            // Browsers send Origin: null on same-origin form POSTs when a proxy forces Referrer-Policy: no-referrer.
+            // Only permit Origin: null when Fetch Metadata proves the navigation is same-origin.
+            okOrigin = fetchSite === 'same-origin';
+          } else {
+            try {
+              const originUrl = new URL(origin);
+              const expected = new URL(`${originUrl.protocol}//${req.headers.host || ''}`);
+              let publicHost = null;
+              try {
+                publicHost = new URL(base).host.toLowerCase();
+              } catch {
+                publicHost = null;
+              }
+              const originHost = originUrl.host.toLowerCase();
+              okOrigin =
+                (originUrl.protocol === 'http:' || originUrl.protocol === 'https:') &&
+                (originHost === expected.host.toLowerCase() || (publicHost !== null && originHost === publicHost));
+            } catch {
+              okOrigin = false;
+            }
           }
           if (!okOrigin) {
             return res.status(403).type('html').send(messagePage('Cross-site request blocked.'));
@@ -939,14 +966,18 @@ export function createCfMcpMiddleware({
         }
         const body = await readFormOrJson(req);
         const { request_id: id, passphrase, decision } = body ?? {};
-        const p = typeof id === 'string' ? pending.get(id) : null;
-        if (!p || p.expiresAt < now()) {
-          return res.status(400).type('html').send(messagePage('This sign-in link has expired.'));
+        const reqHash = typeof id === 'string' && id ? hashHex(id) : null;
+        const p = reqHash
+          ? db.prepare('SELECT * FROM mcp_oauth_pending WHERE request_hash = ?').get(reqHash)
+          : null;
+        if (!p || p.expires_at < nowSeconds()) {
+          if (reqHash) db.prepare('DELETE FROM mcp_oauth_pending WHERE request_hash = ?').run(reqHash);
+          return res.status(400).type('html').send(messagePage('This sign-in link has expired. Go back to your AI app and connect again.'));
         }
-        const back = new URL(p.redirectUri);
-        if (p.state !== undefined) back.searchParams.set('state', p.state);
+        const back = new URL(p.redirect_uri);
+        if (p.state !== null && p.state !== undefined) back.searchParams.set('state', p.state);
         if (decision === 'deny') {
-          pending.delete(id);
+          db.prepare('DELETE FROM mcp_oauth_pending WHERE request_hash = ?').run(reqHash);
           back.searchParams.set('error', 'access_denied');
           return res.redirect(302, back.href);
         }
@@ -956,19 +987,22 @@ export function createCfMcpMiddleware({
         }
         const ok = await verifyPassword(String(passphrase ?? '').trim());
         if (!ok) {
-          const clientRow = db.prepare('SELECT info_json FROM mcp_oauth_clients WHERE client_id = ?').get(p.clientId);
+          const clientRow = db.prepare('SELECT info_json FROM mcp_oauth_clients WHERE client_id = ?').get(p.client_id);
           return res
             .status(401)
             .type('html')
-            .send(approvalPage({ id, client: clientRow ? JSON.parse(clientRow.info_json) : null, redirectUri: p.redirectUri, error: 'Wrong password.' }));
+            .send(approvalPage({ id, client: clientRow ? JSON.parse(clientRow.info_json) : null, redirectUri: p.redirect_uri, error: 'Wrong password.' }));
         }
         attempt.release();
-        pending.delete(id);
+        const consumed = db.prepare('DELETE FROM mcp_oauth_pending WHERE request_hash = ?').run(reqHash).changes;
+        if (!consumed) {
+          return res.status(400).type('html').send(messagePage('This sign-in link has expired. Go back to your AI app and connect again.'));
+        }
         const code = randomToken();
         db.prepare(
           `INSERT INTO mcp_oauth_codes (code_hash, client_id, code_challenge, redirect_uri, scopes, resource, expires_at)
            VALUES (?, ?, ?, ?, ?, ?, ?)`
-        ).run(hashHex(code), p.clientId, p.codeChallenge, p.redirectUri, p.scopes.join(' '), p.resource, nowSeconds() + CODE_TTL_SECONDS);
+        ).run(hashHex(code), p.client_id, p.code_challenge, p.redirect_uri, p.scopes || '', p.resource ?? null, nowSeconds() + CODE_TTL_SECONDS);
         back.searchParams.set('code', code);
         return res.redirect(302, back.href);
       }

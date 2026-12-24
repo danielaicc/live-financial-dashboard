@@ -461,3 +461,133 @@ test('env locks: MCP_ENABLED and MCP_PUBLIC_URL return 409 MANAGED_BY_ENVIRONMEN
   assert.equal((await standaloneClient.listTools()).tools.length, 15);
   await standaloneClient.close();
 });
+
+test('MCP OAuth /authorize uses Referrer-Policy: same-origin, handles Origin: null safely, and approves cleanly in real Chrome', { timeout: 60_000 }, async (t) => {
+  const http = await import('node:http');
+  const { createCdpClient, requireChrome } = await import('./cdp-helper.js');
+
+  const dir = mkTmpDir('pfd-mcp-oauth-csrf-');
+  let receivedCallback = null;
+  const cbServer = await new Promise((resolve) => {
+    const s = http.createServer((req, res) => {
+      if (req.url?.startsWith('/cb')) receivedCallback = req.url;
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<!doctype html><title>Callback OK</title><p id="ok">connected</p>');
+    });
+    s.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const redirectUri = `http://127.0.0.1:${cbServer.address().port}/cb`;
+
+  const runtime = createRuntime({
+    env: {
+      PORT: '0',
+      HOST: '127.0.0.1',
+      REQUIRE_LOGIN: 'true',
+      APP_PASSWORD: PASSWORD,
+      MCP_ENABLED: 'true',
+      SYNC_INTERVAL_HOURS: '0',
+      UPDATE_CHECK: 'false',
+    },
+    loadDotenv: false,
+    dataDir: dir,
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    await runtime.stop();
+    await new Promise((r) => cbServer.close(r));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const addrs = await runtime.start();
+  const base = `http://127.0.0.1:${addrs.main.port}`;
+  const reg = await (
+    await fetch(`${base}/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_name: 'Chrome OAuth Test', redirect_uris: [redirectUri], token_endpoint_auth_method: 'none' }),
+    })
+  ).json();
+
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const authorizeUrl = `${base}/authorize?${new URLSearchParams({
+    response_type: 'code',
+    client_id: reg.client_id,
+    redirect_uri: redirectUri,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state: 'st-csrf',
+  })}`;
+
+  const authRes = await fetch(authorizeUrl);
+  assert.equal(authRes.status, 200);
+  assert.equal(authRes.headers.get('referrer-policy'), 'same-origin');
+  const authHtml = await authRes.text();
+  assert.match(authHtml, /<meta name="robots" content="noindex, nofollow">/);
+  const requestId = authHtml.match(/name="request_id" value="([^"]+)"/)[1];
+
+  // Origin: null without Sec-Fetch-Site or with cross-site Sec-Fetch-Site must still be blocked.
+  const nullNoFetchSite = await fetch(
+    `${base}/authorize/approve`,
+    form({ request_id: requestId, passphrase: PASSWORD, decision: 'allow' }, { Origin: 'null' })
+  );
+  assert.equal(nullNoFetchSite.status, 403);
+
+  const nullCrossSite = await fetch(
+    `${base}/authorize/approve`,
+    form({ request_id: requestId, passphrase: PASSWORD, decision: 'allow' }, { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' })
+  );
+  assert.equal(nullCrossSite.status, 403);
+
+  // Origin: null WITH Sec-Fetch-Site: same-origin (browser/proxy no-referrer form POST) is allowed.
+  const nullSameOrigin = await fetch(
+    `${base}/authorize/approve`,
+    form({ request_id: requestId, passphrase: PASSWORD, decision: 'allow' }, { Origin: 'null', 'Sec-Fetch-Site': 'same-origin' })
+  );
+  assert.equal(nullSameOrigin.status, 302);
+  assert.ok(new URL(nullSameOrigin.headers.get('location')).searchParams.get('code'));
+
+  // Real Chrome CDP test: navigate to /authorize, enter password, submit HTML form, verify callback receives code.
+  const chromePath = requireChrome(t);
+  if (!chromePath) return;
+  const browserVerifier = crypto.randomBytes(32).toString('base64url');
+  const browserChallenge = crypto.createHash('sha256').update(browserVerifier).digest('base64url');
+  const browserAuthUrl = `${base}/authorize?${new URLSearchParams({
+    response_type: 'code',
+    client_id: reg.client_id,
+    redirect_uri: redirectUri,
+    code_challenge: browserChallenge,
+    code_challenge_method: 'S256',
+    state: 'st-chrome',
+  })}`;
+
+  const cdp = await createCdpClient(chromePath, { signal: t.signal });
+  try {
+    await cdp.send('Page.navigate', { url: browserAuthUrl });
+    await cdp.waitFor(`Boolean(document.querySelector('input[name="passphrase"]'))`);
+    await cdp.evalJs(`(() => {
+      const input = document.querySelector('input[name="passphrase"]');
+      input.value = ${JSON.stringify(PASSWORD)};
+      document.querySelector('button[name="decision"][value="allow"]').click();
+    })()`);
+    await cdp.waitFor(`document.querySelector('#ok')?.textContent === 'connected'`);
+  } finally {
+    await cdp.close();
+  }
+
+  assert.ok(receivedCallback, 'Chrome form submit should redirect to the callback URI');
+  const cbUrl = new URL(receivedCallback, redirectUri);
+  assert.equal(cbUrl.searchParams.get('state'), 'st-chrome');
+  const browserCode = cbUrl.searchParams.get('code');
+  assert.ok(browserCode);
+
+  const tokRes = await fetch(
+    `${base}/token`,
+    form({ grant_type: 'authorization_code', code: browserCode, code_verifier: browserVerifier, client_id: reg.client_id, redirect_uri: redirectUri })
+  );
+  assert.equal(tokRes.status, 200);
+  assert.ok((await tokRes.json()).access_token);
+});
+

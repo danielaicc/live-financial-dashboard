@@ -1,3 +1,5 @@
+import { SettingsError } from './accountSettings.js';
+
 /**
  * Saves a newly linked Plaid login. Called after Plaid Link succeeds in the
  * browser and hands us a short-lived public token.
@@ -70,16 +72,27 @@ export function getConnection(db, id) {
   return db.prepare('SELECT * FROM connections WHERE id = ?').get(id);
 }
 
+/** Sets or clears a user-defined display name for a bank connection. */
+export function setConnectionNickname(db, connectionId, nickname) {
+  const value = nickname == null ? '' : String(nickname).trim();
+  if (value.length > 60) throw new SettingsError('Keep the connection name to 60 characters or fewer.');
+  const res = db
+    .prepare('UPDATE connections SET nickname = ? WHERE id = ?')
+    .run(value || null, Number(connectionId));
+  return res.changes > 0;
+}
+
 /** Connections for the current environment, without access tokens. */
 export function listConnections(db, environment) {
   return db
     .prepare(
-      `SELECT c.id, c.institution_id, c.institution_name, c.status, c.last_error_code,
-              c.last_error_message, c.created_at, c.last_synced_at,
+      `SELECT c.id, c.institution_id, c.institution_name, c.nickname,
+              COALESCE(NULLIF(c.nickname, ''), c.institution_name) AS display_name,
+              c.status, c.last_error_code, c.last_error_message, c.created_at, c.last_synced_at,
               (SELECT COUNT(*) FROM accounts a WHERE a.connection_id = c.id) AS account_count
          FROM connections c
         WHERE c.provider = 'plaid' AND c.environment = ?
-        ORDER BY c.institution_name, c.id`
+        ORDER BY COALESCE(NULLIF(c.nickname, ''), c.institution_name), c.id`
     )
     .all(environment);
 }

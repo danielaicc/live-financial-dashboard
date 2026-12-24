@@ -1,7 +1,7 @@
 import path from 'node:path';
 import express from 'express';
 import { ROOT_DIR } from './config.js';
-import { productionConnectionsUsed } from './services/connections.js';
+import { productionConnectionsUsed, setConnectionNickname } from './services/connections.js';
 import { cashSummary, listAccounts, listTransactions } from './services/queries.js';
 import { syncAll } from './services/sync.js';
 import {
@@ -437,10 +437,17 @@ export function createApp({
     res.json(r);
   });
 
-  // Your short names for accounts, and your groups of accounts.
+  // Your short names for accounts, bank connections, and your groups of accounts.
   app.post('/api/accounts/:id/nickname', (req, res) => {
     if (!setNickname(db, req.params.id, req.body?.nickname)) return res.status(404).json({ error: 'Account not found.' });
     res.json({ accounts: accountsDetailed(db, env) });
+  });
+
+  app.post('/api/connections/:id/nickname', (req, res) => {
+    if (!setConnectionNickname(db, req.params.id, req.body?.nickname)) {
+      return res.status(404).json({ error: 'Bank connection not found.' });
+    }
+    res.json({ connections: listConnectionsWithLiabilities(db, env) });
   });
 
   app.post('/api/groups', (req, res) => {

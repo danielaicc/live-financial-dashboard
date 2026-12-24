@@ -267,7 +267,7 @@ function listReportTransactions(db, params, where, { sort, limit, offset }) {
     .prepare(
       `SELECT t.id, t.date, t.amount_cents, t.currency, t.description, t.merchant_name,
               t.category_primary, t.category_detailed, t.pending, t.source, t.account_id,
-              a.name AS account_name, a.mask AS account_mask, COALESCE(c.institution_name, a.manual_institution) AS institution_name,
+              a.name AS account_name, a.mask AS account_mask, COALESCE(NULLIF(c.nickname, ''), c.institution_name, a.manual_institution) AS institution_name,
               CASE WHEN ${IS_INTEREST} THEN 'interest' WHEN ${IS_FEE} THEN 'fee'
                    WHEN ${IS_TRANSFER} THEN 'transfer' WHEN ${IS_INCOME} THEN 'income' ELSE 'spending' END AS kind
          ${FROM} WHERE ${where}

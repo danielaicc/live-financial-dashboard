@@ -246,7 +246,9 @@ export function dataStatus(db, environment) {
       : null;
     return {
       id: c.id,
-      institution: c.institution_name,
+      institution: c.display_name ?? c.institution_name,
+      institution_name: c.institution_name,
+      nickname: c.nickname ?? null,
       status: c.status,
       status_text: c.status === 'active' ? 'Working' : errorHelp?.title ?? 'Connection error',
       needs_attention: c.status !== 'active',
