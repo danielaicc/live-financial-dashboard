@@ -1785,7 +1785,9 @@ async function renderCards() {
     }
   };
 
-  await renderCardPayoffPlanner();
+  // Run payoff planner refresh concurrently so focus restoration on Accounts & groups
+  // actions (Create/Delete group, Hide/Show account) is never delayed by its HTTP round-trip.
+  renderCardPayoffPlanner().catch(() => {});
 }
 
 const payoffState = {

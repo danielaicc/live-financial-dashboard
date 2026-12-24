@@ -151,12 +151,19 @@ test('Issue #36 browser: month clamping, as-of-today label, chart ticks & full-d
 
   const app = createApp({ db, plaid: createFakePlaid({ env: 'production', enabled: false }) });
   const { server, base } = await startServer(app);
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
+  t.after(async () => {
+    await cdp?.close();
+    server.close();
+    server.closeAllConnections?.();
+    db.close();
+  });
+  cdp = await createCdpClient(chromePath, { signal: t.signal });
   const goto = async (url) => {
     await cdp.send('Page.navigate', { url });
   };
 
-  try {
+  {
     // 1. Invalid month and future month clamp cleanly to current month (no "Invalid Date").
     await goto(`${base}/#/overview?month=banana`);
     await cdp.waitFor(`document.getElementById('ov-month')?.textContent?.trim()?.length > 4`);
@@ -291,9 +298,5 @@ test('Issue #36 browser: month clamping, as-of-today label, chart ticks & full-d
     const prefilled = await cdp.evalJs(`document.querySelector('#ask-fields input[name="balance"]').value`);
     assert.equal(prefilled, '2345.67', 'Set balance dialog must prefill current balance');
     await cdp.evalJs(`document.getElementById('ask-cancel').click()`);
-  } finally {
-    await cdp.close();
-    server.close();
-    db.close();
   }
 });

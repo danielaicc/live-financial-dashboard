@@ -12,6 +12,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
+const TRANSIENT_NAVIGATION_ERROR_RE =
+  /Inspected target navigated or closed|Execution context was destroyed|Cannot find context with specified id/i;
+
+export function isTransientNavigationError(err) {
+  return Boolean(err && TRANSIENT_NAVIGATION_ERROR_RE.test(String(err.message || err)));
+}
+
+const DEFAULT_WAIT_FOR_MS = process.env.CI
+  ? (process.platform === 'win32' ? 15_000 : 12_000)
+  : 6_000;
+
 export function findChrome() {
   const winCandidates =
     process.platform === 'win32'
@@ -440,13 +451,28 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
     }
   };
 
-  const waitFor = async (predicateExpr, timeoutMs = 6000) => {
+  const waitFor = async (predicateExpr, timeoutMs = DEFAULT_WAIT_FOR_MS) => {
     const deadline = Date.now() + timeoutMs;
+    let lastTransientErr = null;
     while (Date.now() < deadline) {
-      if (await evalJs(predicateExpr)) return;
+      try {
+        if (await evalJs(predicateExpr)) return;
+        lastTransientErr = null;
+      } catch (err) {
+        if (
+          isTransientNavigationError(err) &&
+          !closedErr &&
+          browserWs.readyState === WebSocket.OPEN
+        ) {
+          lastTransientErr = err;
+        } else {
+          throw err;
+        }
+      }
       await new Promise((r) => setTimeout(r, 40));
     }
-    throw new Error(`Timed out waiting for: ${predicateExpr}`);
+    const suffix = lastTransientErr ? ` (last CDP error: ${lastTransientErr.message})` : '';
+    throw new Error(`Timed out waiting for: ${predicateExpr}${suffix}`);
   };
 
   const close = async () => {

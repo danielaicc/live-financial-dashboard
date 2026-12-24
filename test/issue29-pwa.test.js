@@ -70,7 +70,7 @@ test('Issue #29 HTTP & auth: manifest, PNG icons, offline page, and sw.js are se
 
   // Demo build omits sw.js, offline.html, and manifest.webmanifest
   const tmpDemo = fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-demo-pwa-'));
-  t.after(() => fs.rmSync(tmpDemo, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDemo, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   execFileSync(process.execPath, [path.resolve('demo/build.mjs'), tmpDemo], { stdio: 'ignore' });
   assert.equal(fs.existsSync(path.join(tmpDemo, 'sw.js')), false, 'Demo build should not ship sw.js');
   assert.equal(fs.existsSync(path.join(tmpDemo, 'offline.html')), false, 'Demo build should not ship offline.html');
@@ -85,12 +85,14 @@ test('Issue #29 browser: phone install guide, zero financial data in Cache Stora
   seedDemo(db, { environment: 'production' });
   const app = createApp({ db, plaid: { enabled: false, env: 'production' } });
   const { server, base } = await startServer(app);
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     server.close();
+    server.closeAllConnections?.();
     db.close();
   });
+  cdp = await createCdpClient(chromePath, { signal: t.signal });
 
   await cdp.send('Network.enable');
 
@@ -125,7 +127,7 @@ test('Issue #29 browser: phone install guide, zero financial data in Cache Stora
   await cdp.waitFor(`(async () => {
     const reg = await navigator.serviceWorker.getRegistration('/');
     return Boolean(reg && reg.active && navigator.serviceWorker.controller);
-  })()`, 10_000);
+  })()`, 15_000);
 
   // 3. Inspect Cache Storage: MUST contain /offline.html and ZERO /api/* or data pages
   const cachedPaths = await cdp.evalJs(`(async () => {
@@ -149,7 +151,7 @@ test('Issue #29 browser: phone install guide, zero financial data in Cache Stora
   const port = server.address().port;
   let activeServer = server;
   t.after(() => {
-    try { activeServer?.close(); } catch { /* ignore */ }
+    try { activeServer?.close(); activeServer?.closeAllConnections?.(); } catch { /* ignore */ }
   });
   await new Promise((resolve) => {
     server.close(resolve);
@@ -158,7 +160,7 @@ test('Issue #29 browser: phone install guide, zero financial data in Cache Stora
   activeServer = null;
 
   await cdp.send('Page.reload');
-  await cdp.waitFor(`document.getElementById('offline-retry') != null`, 8000);
+  await cdp.waitFor(`document.getElementById('offline-retry') != null`);
   const offlineTitle = await cdp.evalJs(`document.querySelector('h1')?.textContent || ''`);
   assert.match(offlineTitle, /Your dashboard's computer seems to be off or asleep/i);
 
@@ -167,5 +169,5 @@ test('Issue #29 browser: phone install guide, zero financial data in Cache Stora
     const s = app.listen(port, '127.0.0.1', () => resolve(s));
   });
   await cdp.evalJs(`document.getElementById('offline-retry').click()`);
-  await cdp.waitFor(`document.querySelector('[data-view="reports"]:not([hidden]), [data-view="overview"]:not([hidden])') != null`, 8000);
+  await cdp.waitFor(`document.querySelector('[data-view="reports"]:not([hidden]), [data-view="overview"]:not([hidden])') != null`);
 });

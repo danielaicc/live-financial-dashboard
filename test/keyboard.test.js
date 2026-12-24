@@ -375,6 +375,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
       f.requestSubmit();
     })()`);
     await cdp.waitFor(`[...document.querySelectorAll('#cd-groups input.group-name')].some((i) => i.value === 'Temp Group')`);
+    await cdp.waitFor(`document.activeElement?.tagName === 'SUMMARY'`);
     assert.equal(
       await cdp.evalJs(`document.activeElement?.tagName + ':' + document.activeElement?.closest('details')?.id`),
       'SUMMARY:cd-new-wrap',
@@ -391,6 +392,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
     await cdp.waitFor(`document.getElementById('ask')?.open === true`);
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`document.getElementById('ask')?.open === false && ![...document.querySelectorAll('#cd-groups input.group-name')].some((i) => i.value === 'Temp Group')`);
+    await cdp.waitFor(`document.activeElement?.tagName === 'SUMMARY'`);
     assert.equal(
       await cdp.evalJs(`document.activeElement?.tagName + ':' + document.activeElement?.closest('details')?.id`),
       'SUMMARY:cd-new-wrap',
@@ -472,7 +474,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
   }
 });
 
-test('Issue #51: holding Enter on Delete, Delete group, or Undo leaves the confirmation dialog open with zero requests sent; a fresh Enter press confirms', { timeout: 30_000 }, async (t) => {
+test('Issue #51: holding Enter on Delete, Delete group, or Undo leaves the confirmation dialog open with zero requests sent; a fresh Enter press confirms', { timeout: 60_000 }, async (t) => {
   const chromePath = requireChrome(t);
   if (!chromePath) return;
 

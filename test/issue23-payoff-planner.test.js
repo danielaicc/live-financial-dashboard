@@ -195,9 +195,10 @@ test('Issue #23 browser: Payoff plan panel handles missing APR, below-minimums w
 
   const app = createApp({ db, plaid: { enabled: false, env: 'production' } });
   const { server, base } = await startServer(app);
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
 
   try {
+    cdp = await createCdpClient(chromePath, { signal: t.signal });
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Page.navigate', { url: `${base}/#/cards` });
 
@@ -242,8 +243,9 @@ test('Issue #23 browser: Payoff plan panel handles missing APR, below-minimums w
     assert.ok(rendered.tableText.includes('Typed'), 'Labels typed APR source');
     assert.match(rendered.disclaimer, /not financial advice/i);
   } finally {
-    await cdp.close();
+    await cdp?.close();
     server.close();
+    server.closeAllConnections?.();
     db.close();
   }
 });
