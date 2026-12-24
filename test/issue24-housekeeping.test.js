@@ -243,9 +243,10 @@ test('Issue #24 browser: hide/show account, edit loan & delete repayment, and re
 
   const app = createApp({ db, plaid, connectionLimit: 10 });
   const { server, base } = await startServer(app);
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
 
   try {
+    cdp = await createCdpClient(chromePath, { signal: t.signal });
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 
     // 1. Accounts & groups: Hide an account, verify it moves to #cd-hidden-section, then Show it back
@@ -295,8 +296,9 @@ test('Issue #24 browser: hide/show account, edit loan & delete repayment, and re
     assert.equal(db.prepare('SELECT COUNT(*) FROM accounts WHERE connection_id IS NULL').pluck().get(), 2, 'Accounts kept as file-fed accounts');
     assert.equal(productionConnectionsUsed(db), 1, 'Trial slot count preserved');
   } finally {
-    await cdp.close();
+    await cdp?.close();
     server.close();
+    server.closeAllConnections?.();
     db.close();
   }
 });

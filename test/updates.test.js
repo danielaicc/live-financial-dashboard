@@ -103,7 +103,7 @@ test('an existing database is backed up before an update changes it', () => {
 
   openDatabase(file).close(); // nothing new to apply: no second backup
   assert.equal(backups().length, 1);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 test('normalizeGithubRepo strips embedded credentials and resolveInstallContext maps every host', async () => {

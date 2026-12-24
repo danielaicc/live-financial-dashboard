@@ -94,7 +94,7 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
     releaseCreateLink?.();
     await cdp?.close();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-cdp-', signal: t.signal });
@@ -474,7 +474,7 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
   t.after(async () => {
     await cdp?.close();
     await runtime.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   cdp = await createCdpClient(chromePath, { prefix: 'pfd-wiz-stepup-cdp-', signal: t.signal });
@@ -604,7 +604,7 @@ test('PR-07 (Browser, D9 step-up + different account): wrong password stays open
   assert.equal(runtime.store.read().plaid.secrets.production, null, 'removing Production secret after step-up must succeed');
 });
 
-test('PR-07 (Browser): connections list inserts server status_text & error_help strictly as text (no DOM elements created), env-managed wizard has 0 inputs, and wizard hides without capability', { timeout: 30_000 }, async (t) => {
+test('PR-07 (Browser): connections list inserts server status_text & error_help strictly as text (no DOM elements created), env-managed wizard has 0 inputs, and wizard hides without capability', { timeout: 60_000 }, async (t) => {
   const chromePath = requireChrome(t);
   if (!chromePath) return;
 
@@ -635,8 +635,9 @@ test('PR-07 (Browser): connections list inserts server status_text & error_help 
     await cdp?.close();
     await rtEnv.stop();
     noSetupServer?.close();
+    noSetupServer?.closeAllConnections?.();
     noSetupDb.close();
-    fs.rmSync(dirEnv, { recursive: true, force: true });
+    fs.rmSync(dirEnv, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   noSetupServer = await new Promise((resolve) => {

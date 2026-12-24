@@ -22,7 +22,14 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
   seedDemo(db);
   const app = createApp({ db, plaid: createFakePlaid({ env: 'production', enabled: false }) });
   const { server, base } = await startServer(app);
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
+  t.after(async () => {
+    await cdp?.close();
+    server.close();
+    server.closeAllConnections?.();
+    db.close();
+  });
+  cdp = await createCdpClient(chromePath, { signal: t.signal });
 
   const setViewport = async (width, height, mobile = true) => {
     await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -42,7 +49,7 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
     await cdp.send('Page.navigate', { url });
   };
 
-  try {
+  {
     // Switch to Advanced mode so Reports, Loans, Import, and Credit views are all visible on phone.
     await setViewport(390, 844, true);
     await goto(`${base}/#/overview`);
@@ -207,9 +214,5 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
       return { topH, tabH, combined: topH + tabH, vw: window.innerWidth, vh: window.innerHeight };
     })()`);
     assert.ok(landscape.combined <= 105, `Landscape topbar + tabbar should stay compact: ${JSON.stringify(landscape)}`);
-  } finally {
-    await cdp.close();
-    server.close();
-    db.close();
   }
 });

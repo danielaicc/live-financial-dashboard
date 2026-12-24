@@ -140,9 +140,10 @@ test('Issue #37 browser: transaction detail sheet, expanded Jump palette, defaul
   seedDemo(db);
   const app = createApp({ db, plaid: createFakePlaid({ env: 'production', enabled: false }) });
   const { server, base } = await startServer(app);
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
 
   try {
+    cdp = await createCdpClient(chromePath, { signal: t.signal });
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 1280,
       height: 900,
@@ -224,8 +225,9 @@ test('Issue #37 browser: transaction detail sheet, expanded Jump palette, defaul
     })()`);
     assert.equal(openedFromPalette, true, 'Clicking a transaction in Jump palette must open #tx-dlg');
   } finally {
-    await cdp.close();
+    await cdp?.close();
     server.close();
+    server.closeAllConnections?.();
     db.close();
   }
 });
@@ -237,9 +239,10 @@ test('Issue #37 browser: Import without dropping twice and linked-account "Impor
   const db = openDatabase(':memory:');
   const app = createApp({ db, plaid: createFakePlaid({ env: 'production', enabled: false }) });
   const { server, base } = await startServer(app);
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
 
   try {
+    cdp = await createCdpClient(chromePath, { signal: t.signal });
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Page.navigate', { url: `${base}/#/import` });
     await cdp.waitFor(`document?.querySelector?.('[data-view="import"]:not([hidden])') != null && document.querySelector('#im-history tr') != null && document.querySelector('#im-account-kind option') != null`);
@@ -305,8 +308,9 @@ test('Issue #37 browser: Import without dropping twice and linked-account "Impor
     await cdp.evalJs(`document.querySelector('#im-previews .import-card .import-overlap-opt input[type="checkbox"]').click()`);
     await cdp.waitFor(`document.querySelector('#im-previews .import-card button.primary')?.textContent?.includes('Import 1 transaction')`);
   } finally {
-    await cdp.close();
+    await cdp?.close();
     server.close();
+    server.closeAllConnections?.();
     db.close();
   }
 });

@@ -10,7 +10,7 @@ import { createApp } from '../src/app.js';
 import { createWebLogin } from '../src/webAuth.js';
 import { seedDemo } from '../demo/seed.js';
 import { createFakePlaid } from './fake-plaid.js';
-import { createCdpClient, requireChrome } from './cdp-helper.js';
+import { createCdpClient, isTransientNavigationError, requireChrome } from './cdp-helper.js';
 
 const SAVE_SCREENSHOTS = process.env.SAVE_SCREENSHOTS === '1';
 const SCREENSHOT_DIR = path.resolve('test-screenshots');
@@ -44,12 +44,14 @@ test('Issue #30 screens: every menu view renders cleanly on desktop and phone wi
   const plaid = createFakePlaid({ env: 'production' });
   const app = createApp({ db, plaid, capabilities: { linkSessions: true } });
   const { server, base } = await startServer(app);
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     server.close();
+    server.closeAllConnections?.();
     db.close();
   });
+  cdp = await createCdpClient(chromePath, { signal: t.signal });
 
   // 1. Desktop (1280x800): switch to Advanced mode so all 9 links appear in #nav, click every link
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -60,7 +62,7 @@ test('Issue #30 screens: every menu view renders cleanly on desktop and phone wi
 
   for (const s of SCREENS) {
     await cdp.evalJs(`document.querySelector('#nav a[data-view="${s.view}"]').click()`);
-    await cdp.waitFor(`document.querySelector('.view[data-view="${s.view}"]:not([hidden])') != null && (${s.ready})`, 8000);
+    await cdp.waitFor(`document.querySelector('.view[data-view="${s.view}"]:not([hidden])') != null && (${s.ready})`);
     const check = await cdp.evalJs(`({
       overflow: document.documentElement.scrollWidth > window.innerWidth,
       heading: (document.querySelector('.view[data-view="${s.view}"] h1')?.textContent || '').trim(),
@@ -86,7 +88,7 @@ test('Issue #30 screens: every menu view renders cleanly on desktop and phone wi
 
   for (const s of SCREENS) {
     await cdp.evalJs(`location.hash = '#/${s.view}'`);
-    await cdp.waitFor(`document.querySelector('.view[data-view="${s.view}"]:not([hidden])') != null && (${s.ready})`, 8000);
+    await cdp.waitFor(`document.querySelector('.view[data-view="${s.view}"]:not([hidden])') != null && (${s.ready})`);
     const overflow = await cdp.evalJs(`document.documentElement.scrollWidth > window.innerWidth`);
     assert.equal(overflow, false, `Phone ${s.view} should have no horizontal overflow`);
     if (SAVE_SCREENSHOTS) {
@@ -103,12 +105,14 @@ test('Issue #30 flows: add account by hand, import CSV, filter Reports & verify 
   const db = openDatabase(':memory:');
   const app = createApp({ db, plaid: { enabled: false, env: 'production' } });
   const { server, base } = await startServer(app);
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     server.close();
+    server.closeAllConnections?.();
     db.close();
   });
+  cdp = await createCdpClient(chromePath, { signal: t.signal });
 
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await cdp.send('Page.navigate', { url: `${base}/#/import` });
@@ -185,12 +189,14 @@ test('Issue #30 auth: wrong password error, sign in, and sign out on desktop and
   const webLogin = createWebLogin({ db, password: 'screen-test-password-30', always: true });
   const app = createApp({ db, plaid: { enabled: false, env: 'production' }, webLogin });
   const { server, base } = await startServer(app);
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     server.close();
+    server.closeAllConnections?.();
     db.close();
   });
+  cdp = await createCdpClient(chromePath, { signal: t.signal });
 
   // 1. Desktop: redirected to /login.html, wrong password rejected, right password signs in, sign out redirects back
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -236,7 +242,7 @@ test('Issue #30 demo: built live demo opens and clicks through every screen with
   if (!chromePath) return;
 
   const site = fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-demo-screens-'));
-  t.after(() => fs.rmSync(site, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(site, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   execFileSync(process.execPath, [path.resolve('demo/build.mjs'), site], { stdio: 'ignore' });
 
   const TYPES = {
@@ -259,11 +265,13 @@ test('Issue #30 demo: built live demo opens and clicks through every screen with
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const cdp = await createCdpClient(chromePath);
+  let cdp = null;
   t.after(async () => {
-    await cdp.close();
+    await cdp?.close();
     server.close();
+    server.closeAllConnections?.();
   });
+  cdp = await createCdpClient(chromePath, { signal: t.signal });
 
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await cdp.send('Page.navigate', { url: `${base}/#/overview` });
@@ -273,23 +281,54 @@ test('Issue #30 demo: built live demo opens and clicks through every screen with
 
   for (const s of SCREENS) {
     await cdp.evalJs(`document.querySelector('#nav a[data-view="${s.view}"]').click()`);
-    await cdp.waitFor(`document.querySelector('.view[data-view="${s.view}"]:not([hidden])') != null && (${s.ready})`, 10_000);
+    await cdp.waitFor(`document.querySelector('.view[data-view="${s.view}"]:not([hidden])') != null && (${s.ready})`);
   }
   assert.deepEqual(cdp.getConsoleErrors(), [], 'Live demo must have zero console/runtime errors across all screens');
 });
 
-test('Issue #30 guard: CDP error detector catches deliberate script exceptions and console.error calls', { timeout: 30_000 }, async (t) => {
+test('Issue #30 guard: CDP error detector catches deliberate script exceptions and console.error calls, and waitFor survives mid-poll navigation', { timeout: 60_000 }, async (t) => {
+  assert.equal(isTransientNavigationError(new Error('Inspected target navigated or closed')), true);
+  assert.equal(isTransientNavigationError(new Error('Execution context was destroyed.')), true);
+  assert.equal(isTransientNavigationError(new Error('Cannot find context with specified id')), true);
+  assert.equal(isTransientNavigationError(new Error('ReferenceError: foo is not defined')), false);
+  assert.equal(isTransientNavigationError(new Error('Chrome DevTools connection closed')), false);
+
   const chromePath = requireChrome(t);
   if (!chromePath) return;
 
-  const cdp = await createCdpClient(chromePath);
+  const cdp = await createCdpClient(chromePath, { signal: t.signal });
   t.after(() => cdp.close());
 
   await cdp.send('Page.navigate', { url: 'data:text/html,<script>console.error("deliberate-test-err"); setTimeout(() => { nonExistentSymbolForTest(); }, 0);</script>' });
-  await cdp.waitFor(`true`);
-  await new Promise((r) => setTimeout(r, 150));
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const errs = cdp.getConsoleErrors();
+    if (
+      errs.some((e) => e.kind === 'console.error' && e.text.includes('deliberate-test-err')) &&
+      errs.some((e) => e.kind === 'exception' && e.text.includes('nonExistentSymbolForTest'))
+    ) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
   const errs = cdp.getConsoleErrors();
   assert.ok(errs.some((e) => e.kind === 'console.error' && e.text.includes('deliberate-test-err')), `Expected console.error capture, got ${JSON.stringify(errs)}`);
   assert.ok(errs.some((e) => e.kind === 'exception' && e.text.includes('nonExistentSymbolForTest')), `Expected uncaught exception capture, got ${JSON.stringify(errs)}`);
+
+  // Verify waitFor survives a real client-side document replacement mid-poll (same pattern as /login.html -> /).
+  const navServer = http.createServer((req, res) => {
+    if (req.url === '/landed') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end('<div id="landed">ok</div>');
+    } else {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end('<script>setTimeout(() => location.replace("/landed"), 30);</script>');
+    }
+  });
+  await new Promise((resolve) => navServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    navServer.close();
+    navServer.closeAllConnections?.();
+  });
+  await cdp.send('Page.navigate', { url: `http://127.0.0.1:${navServer.address().port}/start` });
+  await cdp.waitFor(`document.getElementById('landed')?.textContent === 'ok'`);
 });
 

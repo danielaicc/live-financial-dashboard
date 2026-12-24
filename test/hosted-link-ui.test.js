@@ -1127,7 +1127,7 @@ test('PR-09 (Browser): H3 chooseLinkWay matrix, safeHostedUrl validation, waitin
   await cdp.evalJs(`(() => { window.__visState = 'visible'; document.dispatchEvent(new Event('visibilitychange')); })()`);
   await cdp.waitFor(`window.__sessionPolls.length > ${pollsWhileHidden}`, 5000);
   assert.ok(Date.now() - beforeVisibleMs < 5000, 'becoming visible must trigger an immediate poll');
-  await cdp.waitFor(`document.getElementById('link-wait-status')?.textContent === 'Saving your bank…'`, 5000);
+  await cdp.waitFor(`document.getElementById('link-wait-status')?.textContent === 'Saving your bank…'`);
 
   await pressEnterOn(cdp, '#link-cancel-btn');
   await cdp.waitFor(`!document.getElementById('link-dlg')?.open`);
@@ -1151,7 +1151,7 @@ test('PR-09 (Browser): H3 chooseLinkWay matrix, safeHostedUrl validation, waitin
   });
 
   await pressEnterOn(cdp, '#link-check-btn');
-  await cdp.waitFor(`Boolean(document.getElementById('link-wait-note') && !document.getElementById('link-wait-note').hidden)`, 5000);
+  await cdp.waitFor(`Boolean(document.getElementById('link-wait-note') && !document.getElementById('link-wait-note').hidden)`);
   const waitSyncAlert = await cdp.evalJs(`({
     role: document.querySelector('#link-wait-note [role]')?.getAttribute('role'),
     text: document.getElementById('link-wait-note').textContent,
