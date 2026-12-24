@@ -133,11 +133,12 @@ button.ghost.busy::after, button:not(.primary).busy::after { border-color: var(-
 .icon-btn { width: 36px; padding: 0; border-color: transparent; background: transparent; }
 .icon-btn:hover { background: var(--surface-2); }
 
-select, input[type=date], input[type=search], input[type=text], input[type=password], input:not([type]), input[inputmode] {
+select, textarea, input[type=date], input[type=search], input[type=text], input[type=password], input[type=number], input:not([type]), input[inputmode] {
   font: 400 14px/1.2 var(--font); height: 38px; padding: 0 12px; border-radius: var(--radius-sm);
   border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); max-width: 100%; min-width: 0;
   transition: border-color var(--t-fast), box-shadow var(--t-fast);
 }
+textarea { height: auto; padding: 10px 12px; }
 select { padding-right: 32px; appearance: none; cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 10px center; background-size: 16px; }
@@ -498,7 +499,7 @@ td.row-actions > div { display: inline-flex; gap: 6px; justify-content: flex-end
   table.tx td { border: 0; padding: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: none; }
   table.tx td:nth-child(1) { grid-row: 2; grid-column: 1; font-size: 12.5px; color: var(--muted); }
   table.tx td:nth-child(2) { grid-row: 1; grid-column: 1; }
-  table.tx td:nth-child(3) { display: none; }
+  table.tx td:nth-child(3) { grid-row: 3; grid-column: 1 / -1; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
   table.tx td:nth-child(4) { grid-row: 2; grid-column: 2; font-size: 12.5px; color: var(--muted); text-align: right; }
   table.tx td:nth-child(5) { grid-row: 1; grid-column: 2; font-weight: 600; }
   table.tx td.empty { grid-column: 1 / -1; grid-row: 1; }
@@ -515,9 +516,11 @@ td.row-actions > div { display: inline-flex; gap: 6px; justify-content: flex-end
 
 /* ---------- Forms, filters, misc ---------- */
 .filter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
-.filter-grid label, .field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); font-weight: 500; }
+.filter-grid label, .field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); font-weight: 500; min-width: 0; }
+.filter-grid label input, .filter-grid label select { width: 100%; min-width: 0; }
 .filter-grid .wide-2 { grid-column: span 2; }
-@media (max-width: 420px) { .filter-grid { grid-template-columns: 1fr 1fr; } .filter-grid .wide-2 { grid-column: 1 / -1; } }
+@media (max-width: 480px) { .filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .filter-grid .wide-2 { grid-column: 1 / -1; } }
+@media (max-width: 340px) { .filter-grid { grid-template-columns: minmax(0, 1fr); } }
 .filters .actions { margin-top: 12px; }
 .switch { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); cursor: pointer; }
 
@@ -1031,5 +1034,77 @@ table.stack td > .tag { align-self: flex-start; }
   .mcp-public-form button, .mcp-token-form button { width: 100%; }
   .mcp-url-row button { width: 100%; }
   .mcp-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .mcp-tab { width: 100%; justify-content: flex-start; white-space: normal; height: auto; min-height: 36px; padding: 6px 10px; text-align: left; }
+  .mcp-tab { width: 100%; justify-content: flex-start; white-space: normal; height: auto; min-height: 44px; padding: 6px 10px; text-align: left; }
 }
+
+/* ---------- Mobile & small-screen ergonomics (Issue #35) ---------- */
+html {
+  scroll-padding-top: 68px;
+  scroll-padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 16px);
+}
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
+.chart .col.touch-active .col-bg { fill: var(--surface-2); }
+.chart-tip .tip-hint { margin-top: 4px; padding-top: 4px; border-top: 1px solid color-mix(in oklch, currentColor 20%, transparent); font-size: 11px; opacity: 0.78; }
+
+.filters-bar { display: none; }
+.filters-badge {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px;
+  padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 11.5px; font-weight: 650;
+}
+.filters-summary { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+
+/* Show subtle horizontal scroll hint on desktop/tablet when scope chips overflow */
+.chips { scrollbar-width: thin; }
+
+@media (max-width: 720px) {
+  /* Deduplicate scope chips on phone (the full-width #ov-scope select sits right above) */
+  #ov-chips { display: none; }
+
+  /* Collapsible Reports filters on phone */
+  .filters-bar { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .filters-toggle { flex-shrink: 0; }
+  .filters-body[data-collapsed="true"] { display: none; }
+  .filters-body[data-collapsed="false"] { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+
+  /* Prevent iOS Safari focus zoom on form controls (<16px triggers page zoom) */
+  select, textarea, input[type=date], input[type=search], input[type=text], input[type=password], input[type=number], input:not([type]), input[inputmode] {
+    font-size: 16px;
+    min-height: 44px;
+    height: auto;
+  }
+
+  /* Touch target floor >= 44x44px (WCAG 2.5.5) */
+  button, .button, button.small, .button.small, .chip, .tray button, .range-pills button {
+    min-height: 44px;
+  }
+  button.small, .button.small { padding: 0 12px; }
+  .icon-btn { min-width: 44px; min-height: 44px; width: 44px; height: 44px; }
+  .link-arrow { min-height: 44px; padding: 0 4px; }
+  .disclosure summary { min-height: 44px; padding: 6px 0; }
+  .check-list label, .switch { min-height: 44px; padding: 4px 0; }
+  .theme-switch button { min-width: 44px; min-height: 44px; width: 44px; height: 44px; }
+  .toast button { min-width: 44px; min-height: 44px; width: 44px; height: 44px; flex-shrink: 0; margin: -10px -10px -10px 0; }
+
+  /* Compact mobile toast positioning */
+  .toasts { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px); }
+  .toast { padding: 10px 12px; font-size: 13.5px; align-items: center; }
+}
+
+@media (pointer: coarse) {
+  .icon-btn, .theme-switch button, .toast button { min-width: 44px; min-height: 44px; }
+  .link-arrow, .disclosure summary, .check-list label, .switch, button.small, .button.small, .chip { min-height: 44px; }
+}
+
+/* Landscape phone: keep top bar + tab bar compact so content stays readable */
+@media (max-width: 959px) and (max-height: 500px) {
+  :root { --tabbar-h: 44px; }
+  .topbar { padding: 4px 12px; gap: 8px; }
+  .topbar .brand-mark { width: 22px; height: 22px; }
+  .topbar-add { min-height: 36px; height: 36px; font-size: 13px; padding: 0 10px; }
+  .topbar .icon-btn { width: 38px; height: 38px; min-width: 38px; min-height: 38px; }
+  .tabbar a, .tabbar button { flex-direction: row; gap: 5px; font-size: 12px; }
+  .tabbar .icon { width: 18px; height: 18px; }
+  main { padding-top: 10px; }
+}
+

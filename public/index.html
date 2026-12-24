@@ -244,30 +244,40 @@
           <span>Showing a simple summary.</span>
           <button type="button" class="link-btn" data-switch-mode="advanced">Show exports &amp; details (Advanced)</button>
         </div>
-        <section class="filters panel">
-          <div class="filter-grid">
-            <label>Dates <select id="rp-range">
-              <option value="this_month">This month</option>
-              <option value="last_month">Last month</option>
-              <option value="last_30">Last 30 days</option>
-              <option value="last_90">Last 90 days</option>
-              <option value="ytd">This year</option>
-              <option value="last_year">Last year</option>
-              <option value="last_12m">Last 12 months</option>
-              <option value="all">All time</option>
-              <option value="custom">Custom…</option>
-            </select></label>
-            <label>From <input type="date" id="rp-from"></label>
-            <label>To <input type="date" id="rp-to"></label>
-            <label>Accounts <select id="rp-scope" class="scope-select"></select></label>
-            <label>Show <select id="rp-type"></select></label>
-            <label>Category <select id="rp-category"><option value="">All categories</option></select></label>
-            <label class="wide-2">Search <input type="search" id="rp-text" placeholder="Merchant or description"></label>
-            <label>Min $ <input id="rp-min" inputmode="decimal" placeholder="0"></label>
-            <label>Max $ <input id="rp-max" inputmode="decimal" placeholder="Any"></label>
-            <label>Direction <select id="rp-direction"><option value="">In and out</option><option value="out">Money out</option><option value="in">Money in</option></select></label>
+        <section class="filters panel" id="rp-filters">
+          <div class="filters-bar">
+            <button type="button" id="rp-filters-toggle" class="filters-toggle" aria-expanded="false" aria-controls="rp-filters-body">
+              <svg class="icon" aria-hidden="true"><use href="#i-reports"/></svg>
+              <span>Filters</span>
+              <span id="rp-filters-badge" class="filters-badge" hidden></span>
+            </button>
+            <span id="rp-filters-summary" class="muted filters-summary"></span>
           </div>
-          <div class="actions"><button type="button" id="rp-reset" class="ghost"><svg class="icon"><use href="#i-undo"/></svg>Reset filters</button><span id="rp-date-note" class="muted" role="status" aria-live="polite" hidden></span></div>
+          <div id="rp-filters-body" class="filters-body" data-collapsed="true">
+            <div class="filter-grid">
+              <label>Dates <select id="rp-range">
+                <option value="this_month">This month</option>
+                <option value="last_month">Last month</option>
+                <option value="last_30">Last 30 days</option>
+                <option value="last_90">Last 90 days</option>
+                <option value="ytd">This year</option>
+                <option value="last_year">Last year</option>
+                <option value="last_12m">Last 12 months</option>
+                <option value="all">All time</option>
+                <option value="custom">Custom…</option>
+              </select></label>
+              <label>From <input type="date" id="rp-from"></label>
+              <label>To <input type="date" id="rp-to"></label>
+              <label>Accounts <select id="rp-scope" class="scope-select"></select></label>
+              <label>Show <select id="rp-type"></select></label>
+              <label>Category <select id="rp-category"><option value="">All categories</option></select></label>
+              <label class="wide-2">Search <input type="search" id="rp-text" placeholder="Merchant or description"></label>
+              <label>Min $ <input id="rp-min" inputmode="decimal" placeholder="0"></label>
+              <label>Max $ <input id="rp-max" inputmode="decimal" placeholder="Any"></label>
+              <label>Direction <select id="rp-direction"><option value="">In and out</option><option value="out">Money out</option><option value="in">Money in</option></select></label>
+            </div>
+            <div class="actions"><button type="button" id="rp-reset" class="ghost"><svg class="icon"><use href="#i-undo"/></svg>Reset filters</button><span id="rp-date-note" class="muted" role="status" aria-live="polite" hidden></span></div>
+          </div>
         </section>
         <div id="rp-tiles" class="stats panel"></div>
         <section class="panel">

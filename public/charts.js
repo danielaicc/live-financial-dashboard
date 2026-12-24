@@ -104,6 +104,20 @@
     const tweens = [];
     const initialTabIndex = selected != null && selected >= 0 && selected < labels.length ? selected : labels.length - 1;
 
+    let activeTouchIndex = -1;
+    const clearTouchActive = () => {
+      activeTouchIndex = -1;
+      for (const c of svg.querySelectorAll('.col')) {
+        c.classList.remove('touch-active');
+        delete c.dataset.armed;
+      }
+    };
+    const onOutsidePointerDown = (e) => {
+      if (!svg.isConnected) { document.removeEventListener('pointerdown', onOutsidePointerDown); return; }
+      if (!svg.contains(e.target)) { clearTouchActive(); hideTip(); }
+    };
+    document.addEventListener('pointerdown', onOutsidePointerDown);
+
     labels.forEach((label, i) => {
       const x0 = pad.l + slot * i + (slot - (barW + gap) * stacks.length + gap) / 2;
       const col = el('g', { class: `col${i === selected ? ' selected' : ''}` });
@@ -130,22 +144,55 @@
       }
       const summary = lines.filter(([, v]) => v).map(([s, v]) => `${s.name} ${full(v)}`).join(', ') || 'nothing';
       col.setAttribute('aria-label', `${label}: ${summary}`);
-      const tipHtml = `<strong>${esc(label)}</strong>${lines.map(([s, v]) =>
+      const baseTipHtml = `<strong>${esc(label)}</strong>${lines.map(([s, v]) =>
         `<div><span><i class="sw ${s.className || ''}"></i>${esc(s.name)}</span><span>${full(v)}</span></div>`).join('')}`;
-      col.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') showTip(e, tipHtml); });
-      col.addEventListener('pointerleave', hideTip);
+      const touchTipHtml = onClick ? `${baseTipHtml}<div class="tip-hint">Tap again to open</div>` : baseTipHtml;
+      let lastPointerType = 'mouse';
+      let openedOnTouch = false;
+      col.addEventListener('pointerdown', (e) => {
+        lastPointerType = e.pointerType || 'mouse';
+        if (e.pointerType !== 'mouse') {
+          if (onClick && activeTouchIndex === i && col.dataset.armed === '1') {
+            openedOnTouch = true;
+          } else {
+            openedOnTouch = false;
+            const wasSame = activeTouchIndex === i;
+            clearTouchActive();
+            if (!wasSame || onClick) {
+              activeTouchIndex = i;
+              col.classList.add('touch-active');
+              if (onClick) col.dataset.armed = '1';
+              showTipForEl(col, touchTipHtml);
+            } else {
+              hideTip();
+            }
+          }
+        } else {
+          openedOnTouch = false;
+        }
+      });
+      col.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') showTip(e, baseTipHtml); });
+      col.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hideTip(); });
       if (onClick) {
         col.setAttribute('tabindex', i === initialTabIndex ? '0' : '-1');
         col.setAttribute('role', 'button');
         col.addEventListener('focus', () => {
           for (const other of svg.querySelectorAll('.col')) other.setAttribute('tabindex', other === col ? '0' : '-1');
-          showTipForEl(col, tipHtml);
+          showTipForEl(col, baseTipHtml);
         });
-        col.addEventListener('blur', hideTip);
-        col.addEventListener('click', () => { hideTip(); onClick(i); });
+        col.addEventListener('blur', () => { clearTouchActive(); hideTip(); });
+        col.addEventListener('click', (e) => {
+          if (lastPointerType !== 'mouse' && e.detail > 0 && !openedOnTouch) {
+            e.preventDefault();
+            return;
+          }
+          clearTouchActive();
+          hideTip();
+          onClick(i);
+        });
         col.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') { hideTip(); return; }
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); hideTip(); onClick(i); }
+          if (e.key === 'Escape') { clearTouchActive(); hideTip(); return; }
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); clearTouchActive(); hideTip(); onClick(i); }
           if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
             e.preventDefault();
             const cols = [...svg.querySelectorAll('.col')];
@@ -308,6 +355,11 @@
 
     // Series polylines and interactive dots.
     const dotList = [];
+    const onOutsideTrendDown = (e) => {
+      if (!svg.isConnected) { document.removeEventListener('pointerdown', onOutsideTrendDown); return; }
+      if (!svg.contains(e.target)) hideTip();
+    };
+    document.addEventListener('pointerdown', onOutsideTrendDown);
     for (const s of active) {
       const sorted = [...s.points].sort((a, b) => a.x - b.x);
       if (sorted.length > 1) {
@@ -326,13 +378,25 @@
           tabindex: i === sorted.length - 1 && dotList.length === 0 ? '0' : '-1',
           'aria-label': `${s.name}, ${p.label}: ${p.value}`,
         });
+        const hit = el('circle', {
+          cx: cx.toFixed(1),
+          cy: cy.toFixed(1),
+          r: '16',
+          fill: 'transparent',
+          class: 'line-hit',
+        });
         const tipHtml = p.tip || `<strong>${esc(s.name)}</strong><div><span>${esc(p.label)}</span><span>${esc(p.value)}</span></div>`;
-        dot.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') showTip(e, tipHtml); });
-        dot.addEventListener('pointerleave', hideTip);
+        const bindTip = (target) => {
+          target.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') showTip(e, tipHtml); });
+          target.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hideTip(); });
+          target.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse') showTipForEl(dot, tipHtml); });
+        };
+        bindTip(dot);
+        bindTip(hit);
         dot.addEventListener('focus', () => showTipForEl(dot, tipHtml));
         dot.addEventListener('blur', hideTip);
         dotList.push(dot);
-        svg.append(dot);
+        svg.append(hit, dot);
       });
     }
 

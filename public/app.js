@@ -241,6 +241,7 @@ async function apiWithStepUp(path, body, { actionPhrase } = {}) {
 function showMessage(text, isError = false) {
   if (!text) return;
   const box = $('toasts');
+  const isPhone = window.matchMedia('(max-width: 720px)').matches;
   const close = () => {
     toast.classList.add('leaving');
     setTimeout(() => toast.remove(), 200);
@@ -249,8 +250,10 @@ function showMessage(text, isError = false) {
     icon(isError ? 'alert' : 'check'), h('p', { text }),
     h('button', { type: 'button', 'aria-label': 'Dismiss', onclick: close }, icon('x')));
   box.append(toast);
-  while (box.children.length > 3) box.firstChild.remove();
-  setTimeout(close, isError ? 9000 : 4500);
+  const maxToasts = isPhone ? 1 : 3;
+  while (box.children.length > maxToasts) box.firstChild.remove();
+  const duration = isError ? (isPhone ? 5500 : 9000) : 4500;
+  setTimeout(close, duration);
 }
 
 /**
@@ -1245,10 +1248,23 @@ function setupReportControls(s) {
   if (!fromInput || document.activeElement !== $('rp-from')) $('rp-from').value = s.from;
   if (!fromInput || document.activeElement !== $('rp-to')) $('rp-to').value = s.to;
   const dateNote = $('rp-date-note');
+  const reversed = Boolean(s.from && s.to && s.from > s.to);
   if (dateNote) {
-    const reversed = Boolean(s.from && s.to && s.from > s.to);
     dateNote.hidden = !reversed;
     dateNote.textContent = reversed ? 'From date is after To date.' : '';
+  }
+  const filtersBody = $('rp-filters-body');
+  const filtersToggle = $('rp-filters-toggle');
+  if (filtersBody && filtersToggle) {
+    if (reversed) {
+      filtersBody.dataset.collapsed = 'false';
+      filtersToggle.setAttribute('aria-expanded', 'true');
+    }
+    filtersToggle.onclick = () => {
+      const nextOpen = filtersBody.dataset.collapsed !== 'false';
+      filtersBody.dataset.collapsed = nextOpen ? 'false' : 'true';
+      filtersToggle.setAttribute('aria-expanded', String(nextOpen));
+    };
   }
   fillScopeSelect($('rp-scope'), s.scope);
   $('rp-type').replaceChildren(...Object.entries(meta.report_types).map(([v, label]) => h('option', { value: v, text: label })));
@@ -1267,6 +1283,31 @@ function setupReportControls(s) {
   $('rp-direction').value = s.direction;
   $('rp-sort').value = s.sort;
   $('rp-detailed').checked = Boolean(s.detailed);
+
+  // Update mobile collapsed-filters summary and active filter count badge.
+  const badge = $('rp-filters-badge');
+  const summary = $('rp-filters-summary');
+  if (badge && summary) {
+    const activeCount = [
+      s.range && s.range !== 'this_month',
+      s.scope && s.scope !== 'all',
+      s.type && s.type !== 'all',
+      Boolean(s.category),
+      Boolean(s.text),
+      Boolean(s.min),
+      Boolean(s.max),
+      Boolean(s.direction),
+    ].filter(Boolean).length;
+    badge.hidden = activeCount === 0;
+    badge.textContent = String(activeCount);
+    const rangeLabel = $('rp-range').selectedOptions[0]?.textContent || s.range;
+    const parts = [rangeLabel];
+    if (s.scope && s.scope !== 'all') parts.push(scopeLabel(s.scope));
+    if (s.type && s.type !== 'all') parts.push(meta.report_types[s.type] || s.type);
+    if (s.category) parts.push(category(s.category));
+    if (s.text) parts.push(`"${s.text}"`);
+    summary.textContent = parts.join(' · ');
+  }
 
   const update = (patch, { syncFromInput = false } = {}) => {
     clearTimeout(reportTypeTimer);
