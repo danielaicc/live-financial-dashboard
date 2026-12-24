@@ -439,6 +439,10 @@ export function createRuntime({
         installMethod: ic.installMethod ?? null,
         deployRepo: effectiveDeployRepo,
         manageUrl: ic.manageUrl ?? null,
+        getGithubToken: () => {
+          const envTok = typeof env.GITHUB_UPDATE_TOKEN === 'string' ? env.GITHUB_UPDATE_TOKEN.trim() : '';
+          return envTok || store.read().updates?.githubToken || null;
+        },
         fetchImpl: updateFetch,
         now,
       });

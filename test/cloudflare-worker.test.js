@@ -2383,3 +2383,48 @@ test('Cloudflare Worker: 1-click in-app updates connect GitHub token (write-only
   const staleJson = await staleRes.json();
   assert.equal(staleJson.code, 'REAUTH_REQUIRED');
 });
+
+test('Cloudflare Worker: GET /api/version?refresh=1 falls back to github.com web redirect when api.github.com returns 403 rate limit', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const storage = createFakeDoStorage();
+  t.after(() => {
+    try {
+      storage.raw.close();
+    } catch {
+      // Ignore close errors.
+    }
+    cleanup();
+  });
+
+  const fakeFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.startsWith('https://api.github.com/repos/')) {
+      return Response.json({ message: 'API rate limit exceeded for shared egress IP' }, { status: 403 });
+    }
+    if (u.endsWith('/releases/latest') && u.startsWith('https://github.com/')) {
+      assert.equal(init.redirect, 'manual');
+      return new Response(null, {
+        status: 302,
+        headers: { Location: 'https://github.com/danielaicc/live-financial-dashboard/releases/tag/v9.9.0' },
+      });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const ctrl = createDashboardController(
+    { storage },
+    { APP_PASSWORD: PASSWORD, ASSETS: createFakeAssets(), DEPLOY_REPO: 'alice/my-finance-worker' },
+    { fetchImpl: fakeFetch }
+  );
+  const loginRes = await ctrl.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie = extractCookie(loginRes);
+
+  const ver = await (await ctrl.fetch(makeReq('/api/version?refresh=1', { cookie }))).json();
+  assert.equal(ver.updateAvailable, true);
+  assert.equal(ver.latest, '9.9.0');
+  assert.equal(ver.lastCheckOk, true);
+  assert.equal(ver.checkError, null);
+});
+

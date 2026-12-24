@@ -131,6 +131,20 @@ export function resolveInstallContext({
   };
 }
 
+const RELEASE_TAG_RE = /^v?\d+(?:\.\d+)*/;
+
+function extractTagFromReleaseUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  let candidate = rawUrl.trim();
+  try {
+    candidate = decodeURIComponent(candidate);
+  } catch {
+    // Keep raw value if malformed escape sequence.
+  }
+  const m = /\/releases\/tag\/(v?\d+(?:\.\d+)*(?:-[A-Za-z0-9.-]+)?)(?:[/?#]|$)/i.exec(candidate);
+  return m ? m[1] : null;
+}
+
 /**
  * Tells the dashboard whether a newer release exists. At most once a day it
  * asks GitHub for the latest release of this project: a plain public request
@@ -148,6 +162,7 @@ export function createUpdateChecker({
   awaitRefresh = false,
   readCache = null,
   writeCache = null,
+  getGithubToken = null,
   fetchImpl = globalThis.fetch,
   now = () => Date.now(),
   timeoutMs = 10_000,
@@ -164,6 +179,8 @@ export function createUpdateChecker({
 
   let latest = null;
   let checkedAt = 0;
+  let lastCheckOk = null;
+  let checkError = null;
   let inFlight = null;
   const active = Boolean(enabled && normalizedRepo && fetchImpl);
 
@@ -173,6 +190,9 @@ export function createUpdateChecker({
       if (cached && typeof cached === 'object') {
         if (typeof cached.checkedAt === 'number' && Number.isFinite(cached.checkedAt) && cached.checkedAt > 0) {
           checkedAt = cached.checkedAt;
+        }
+        if (typeof cached.lastCheckOk === 'boolean') {
+          lastCheckOk = cached.lastCheckOk;
         }
         if (
           cached.latest &&
@@ -192,40 +212,127 @@ export function createUpdateChecker({
     return active && now() - checkedAt > DAY_MS;
   }
 
+  async function fetchLatestFromWebRedirect() {
+    const webUrl = `https://github.com/${normalizedRepo}/releases/latest`;
+    for (const method of ['HEAD', 'GET']) {
+      const res = await fetchImpl(webUrl, {
+        method,
+        redirect: 'manual',
+        headers: { 'User-Agent': 'finance-dashboard-update-check' },
+        signal: AbortSignal.timeout(timeoutMs),
+        cf: { cacheTtl: 0, cacheEverything: false },
+      });
+      if (!res) continue;
+      const loc = (typeof res.headers?.get === 'function' ? res.headers.get('location') : null) || res.url || '';
+      const tag = extractTagFromReleaseUrl(loc);
+      if (tag) {
+        return {
+          ok: true,
+          latest: {
+            version: tag.replace(/^v/i, ''),
+            url: `https://github.com/${normalizedRepo}/releases/tag/${encodeURIComponent(tag)}`,
+          },
+        };
+      }
+      // If GitHub redirected straight to /releases, the repo exists with no published releases yet.
+      if (/\/releases(?:[/?#]|$)/i.test(loc) && !/\/releases\/latest(?:[/?#]|$)/i.test(loc)) {
+        return { ok: true, latest: null };
+      }
+      if (res.status !== 405) break;
+    }
+    return { ok: false, latest: null };
+  }
+
   async function refresh({ force = false } = {}) {
     if (!active) return;
     if (inFlight) return inFlight;
-    if (force && !needsRefresh() && checkedAt > 0 && now() - checkedAt < minManualRefreshMs) {
+    if (
+      force &&
+      !needsRefresh() &&
+      lastCheckOk !== false &&
+      checkedAt > 0 &&
+      now() - checkedAt < minManualRefreshMs
+    ) {
       return;
     }
     inFlight = (async () => {
+      let succeeded = false;
+      let apiStatus = null;
+      let usedAuth = false;
       try {
+        const apiHeaders = {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'finance-dashboard-update-check',
+        };
+        if (typeof getGithubToken === 'function') {
+          try {
+            const tok = getGithubToken();
+            if (typeof tok === 'string' && tok.trim()) {
+              apiHeaders.Authorization = `Bearer ${tok.trim()}`;
+              usedAuth = true;
+            }
+          } catch {
+            // Fall back to public request if token lookup fails.
+          }
+        }
         const res = await fetchImpl(`https://api.github.com/repos/${normalizedRepo}/releases/latest`, {
-          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'finance-dashboard-update-check' },
+          headers: apiHeaders,
           signal: AbortSignal.timeout(timeoutMs),
+          cf: { cacheTtl: 0, cacheEverything: false },
         });
-        if (res.ok) {
+        apiStatus = res?.status ?? null;
+        if (res?.ok) {
           const body = await res.json();
-          if (typeof body.tag_name === 'string' && /^v?\d+(\.\d+)*/.test(body.tag_name)) {
+          if (typeof body?.tag_name === 'string' && RELEASE_TAG_RE.test(body.tag_name)) {
             latest = {
               version: body.tag_name.replace(/^v/i, ''),
               url: `https://github.com/${normalizedRepo}/releases/tag/${encodeURIComponent(body.tag_name)}`,
             };
           }
+          succeeded = true;
+        } else if (apiStatus === 404 && !usedAuth) {
+          succeeded = true;
         }
       } catch {
-        // Offline, or GitHub is unreachable: try again tomorrow.
-      } finally {
-        checkedAt = now();
-        if (typeof writeCache === 'function') {
-          try {
-            writeCache({ latest, checkedAt });
-          } catch {
-            // Ignore cache write errors.
-          }
-        }
-        inFlight = null;
+        // Fall through to rate-limit-free web redirect fallback below.
       }
+
+      // Shared cloud egress IPs (Cloudflare Workers, Railway, Render) frequently hit
+      // GitHub's 60 req/hr unauthenticated REST API rate limit (403). Fall back to
+      // github.com/<repo>/releases/latest which redirects to /releases/tag/<tag>
+      // with no API IP rate limit and no-cache headers.
+      if (!succeeded) {
+        try {
+          const web = await fetchLatestFromWebRedirect();
+          if (web.ok) {
+            if (web.latest) latest = web.latest;
+            succeeded = true;
+          }
+        } catch {
+          // Offline, or GitHub is unreachable.
+        }
+      }
+
+      if (succeeded) {
+        lastCheckOk = true;
+        checkError = null;
+      } else {
+        lastCheckOk = false;
+        checkError =
+          apiStatus === 403 || apiStatus === 429
+            ? 'GitHub rate-limited the update check. Try again in a moment.'
+            : 'Could not reach GitHub to check for updates. Try again in a moment.';
+      }
+
+      checkedAt = now();
+      if (typeof writeCache === 'function') {
+        try {
+          writeCache({ latest, checkedAt, lastCheckOk });
+        } catch {
+          // Ignore cache write errors.
+        }
+      }
+      inFlight = null;
     })();
     return inFlight;
   }
@@ -249,6 +356,8 @@ export function createUpdateChecker({
       syncWorkflowUrl: ctx.syncWorkflowUrl,
       manageUrl: ctx.manageUrl,
       checkedAt: active && checkedAt > 0 ? new Date(checkedAt).toISOString() : null,
+      lastCheckOk: active ? lastCheckOk : null,
+      checkError: active ? checkError : null,
     };
   }
 

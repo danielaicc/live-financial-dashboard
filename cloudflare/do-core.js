@@ -319,6 +319,10 @@ export function createDashboardController(
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
       ).run(JSON.stringify(value));
     },
+    getGithubToken: () => {
+      const envTok = typeof env.GITHUB_UPDATE_TOKEN === 'string' ? env.GITHUB_UPDATE_TOKEN.trim() : '';
+      return envTok || store.read().updates?.githubToken || null;
+    },
     fetchImpl,
     now,
   });

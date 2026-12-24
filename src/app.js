@@ -198,6 +198,8 @@ export function createApp({
       p.startsWith('/api/connections/') ||
       p === '/api/backups' ||
       p.startsWith('/api/backups/') ||
+      p === '/api/version' ||
+      p.startsWith('/api/updates/') ||
       p === '/api/mcp' ||
       p.startsWith('/api/mcp/') ||
       p === '/mcp' ||
@@ -349,6 +351,8 @@ export function createApp({
         syncWorkflowUrl: null,
         manageUrl: null,
         checkedAt: null,
+        lastCheckOk: null,
+        checkError: null,
       });
     }
     const wantRefresh = req.query?.refresh === '1' || req.query?.refresh === 'true';
