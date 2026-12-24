@@ -11,9 +11,19 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# On macOS with Homebrew Node 22, prefer it so better-sqlite3 matches the LaunchAgent ABI.
+if [ "$(uname)" = Darwin ] && [ -x /opt/homebrew/opt/node@22/bin/node ]; then
+  export PATH="/opt/homebrew/opt/node@22/bin:$PATH"
+fi
+
 say() { printf '%s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 version() { sed -n 's/^  "version": "\(.*\)",\{0,1\}$/\1/p' package.json | head -n1; }
+upstream_url() {
+  # Read parent repository URL from package.json so forks automatically pull releases
+  # from the upstream project without needing a manual `git remote add upstream`.
+  sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n1 | sed 's/^git+//'
+}
 
 mode=update
 target_kind=release
@@ -35,13 +45,23 @@ $(git status --short --untracked-files=no | sed 's/^/  /')
 Undo them with 'git checkout -- .' or see 'If you changed the code' in docs/UPDATING.md."
 fi
 
-say "Checking for updates..."
-git fetch --quiet --tags origin main || die "Could not reach the download site. Check your internet connection and try again."
+fetch_src="$(upstream_url)"
+if [ -z "$fetch_src" ]; then
+  fetch_src="origin"
+fi
 
-target=origin/main
+say "Checking for updates..."
+git fetch --quiet --no-tags "$fetch_src" +refs/heads/main:refs/remotes/pfd-upstream/main || die "Could not reach the download site. Check your internet connection and try again."
+
+target=refs/remotes/pfd-upstream/main
+label="the latest code"
 if [ "$target_kind" = release ]; then
-  newest=$(git tag --merged origin/main --list 'v[0-9]*' --sort=-v:refname | head -n1)
-  [ -z "$newest" ] || target=$newest
+  newest=$(git ls-remote --tags --refs --sort=-v:refname "$fetch_src" 'v[0-9]*' 2>/dev/null | head -n1 | awk -F/ '{print $NF}')
+  if [ -n "$newest" ]; then
+    git fetch --quiet --no-tags --force "$fetch_src" "refs/tags/$newest:refs/tags/pfd-upstream-$newest"
+    target="refs/tags/pfd-upstream-$newest"
+    label="${newest#v}"
+  fi
 fi
 
 have=$(version)
@@ -49,8 +69,6 @@ if git merge-base --is-ancestor "$target" HEAD; then
   say "You are up to date (version $have)."
   exit 0
 fi
-label=${target#v}
-[ "$target" != origin/main ] || label="the latest code"
 
 if [ "$mode" = check ]; then
   say "An update is available: $label (you have $have). Run ./update.sh to install it."
@@ -58,7 +76,12 @@ if [ "$mode" = check ]; then
 fi
 
 before=$(git rev-parse HEAD)
-git merge --quiet --ff-only "$target" 2>/dev/null || die "This copy has changes of its own that the update cannot be placed on top of. See 'If you changed the code' in docs/UPDATING.md."
+if ! git merge --quiet --ff-only "$target" 2>/dev/null; then
+  if ! git merge --quiet --no-edit "$target" 2>/dev/null; then
+    git merge --abort 2>/dev/null || true
+    die "This copy has changes of its own that conflict with the update. Your files were left untouched. See 'If you changed the code' in docs/UPDATING.md."
+  fi
+fi
 say "Downloaded version $(version) (you had $have)."
 
 undo_hint() {

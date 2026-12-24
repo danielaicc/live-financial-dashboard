@@ -2265,6 +2265,120 @@ test('Cloudflare Worker: GET /api/version checks GitHub Releases, caches across 
   assert.equal(vOff.updateAvailable, false);
 });
 
+test('Cloudflare Worker: 1-click in-app updates connect GitHub token (write-only across hibernation), enforce D9 step-up, and trigger merge-upstream', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const storage = createFakeDoStorage();
+  t.after(() => {
+    try {
+      storage.raw.close();
+    } catch {
+      // Ignore close errors.
+    }
+    cleanup();
+  });
 
+  let nowMs = 1_760_000_000_000;
+  let mergeUpstreamCalls = 0;
+  const GH_TOKEN = 'github_pat_CF_SECRET_TOKEN_99441122';
+  const fakeFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/releases/latest')) {
+      return Response.json({ tag_name: 'v9.6.0' });
+    }
+    if (u === 'https://api.github.com/repos/alice/my-finance-worker' && (!init.method || init.method === 'GET')) {
+      return Response.json({
+        full_name: 'alice/my-finance-worker',
+        default_branch: 'main',
+        fork: true,
+        permissions: { push: true },
+      });
+    }
+    if (u === 'https://api.github.com/repos/alice/my-finance-worker/merge-upstream' && init.method === 'POST') {
+      mergeUpstreamCalls += 1;
+      return Response.json({ message: 'Successfully fetched and fast-forwarded from upstream.' }, { status: 200 });
+    }
+    return new Response('Not found', { status: 404 });
+  };
 
+  const env = {
+    APP_PASSWORD: PASSWORD,
+    ASSETS: createFakeAssets(),
+    DEPLOY_REPO: 'alice/my-finance-worker',
+  };
 
+  const ctrl1 = createDashboardController({ storage }, env, { fetchImpl: fakeFetch, now: () => nowMs });
+  const loginRes = await ctrl1.fetch(
+    makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } })
+  );
+  const cookie = extractCookie(loginRes);
+
+  // Capability is advertised and /api/version detects v9.6.0.
+  const statusJson = await (await ctrl1.fetch(makeReq('/api/status', { cookie }))).json();
+  assert.equal(statusJson.capabilities.inAppUpdates, true);
+
+  const ver = await (await ctrl1.fetch(makeReq('/api/version', { cookie }))).json();
+  assert.equal(ver.updateAvailable, true);
+  assert.equal(ver.latest, '9.6.0');
+
+  const before = await (await ctrl1.fetch(makeReq('/api/updates/status', { cookie }))).json();
+  assert.equal(before.updates.canApply, false);
+  assert.equal(before.updates.github.tokenSaved, false);
+
+  // Save GitHub token (write-only; must never echo token back).
+  const saveRes = await ctrl1.fetch(
+    makeReq('/api/updates/github', {
+      method: 'POST',
+      cookie,
+      body: { deployRepo: 'alice/my-finance-worker', token: GH_TOKEN },
+      headers: { Origin: ORIGIN },
+    })
+  );
+  assert.equal(saveRes.status, 200);
+  const saveText = await saveRes.text();
+  assert.ok(!saveText.includes(GH_TOKEN), 'POST /api/updates/github must not echo token');
+  const saved = JSON.parse(saveText);
+  assert.equal(saved.updates.canApply, true);
+  assert.equal(saved.updates.applyMode, 'github_sync');
+  assert.equal(saved.updates.github.tokenSaved, true);
+
+  // Recreate DO controller (hibernation) and verify token persists without leaking.
+  const ctrl2 = createDashboardController({ storage }, env, { fetchImpl: fakeFetch, now: () => nowMs + 60_000 });
+  const afterHibernateRes = await ctrl2.fetch(makeReq('/api/updates/status', { cookie }));
+  assert.equal(afterHibernateRes.status, 200);
+  const afterHibernateText = await afterHibernateRes.text();
+  assert.ok(!afterHibernateText.includes(GH_TOKEN), 'GET /api/updates/status must never leak token');
+  const afterHibernate = JSON.parse(afterHibernateText);
+  assert.equal(afterHibernate.updates.canApply, true);
+  assert.equal(afterHibernate.updates.github.tokenSaved, true);
+
+  // Apply update -> calls GitHub merge-upstream and returns syncing status.
+  const applyRes = await ctrl2.fetch(
+    makeReq('/api/updates/apply', {
+      method: 'POST',
+      cookie,
+      body: { confirm: true },
+      headers: { Origin: ORIGIN },
+    })
+  );
+  assert.equal(applyRes.status, 200);
+  const applyText = await applyRes.text();
+  assert.ok(!applyText.includes(GH_TOKEN), 'POST /api/updates/apply must never leak token');
+  const applyJson = JSON.parse(applyText);
+  assert.equal(applyJson.ok, true);
+  assert.equal(applyJson.strategy, 'merge_upstream');
+  assert.equal(mergeUpstreamCalls, 1);
+
+  // D9 step-up: after 16 minutes without fresh sign-in, update mutations return 403 REAUTH_REQUIRED.
+  nowMs += 16 * 60 * 1000;
+  const staleRes = await ctrl2.fetch(
+    makeReq('/api/updates/apply', {
+      method: 'POST',
+      cookie,
+      body: { confirm: true },
+      headers: { Origin: ORIGIN },
+    })
+  );
+  assert.equal(staleRes.status, 403);
+  const staleJson = await staleRes.json();
+  assert.equal(staleJson.code, 'REAUTH_REQUIRED');
+});

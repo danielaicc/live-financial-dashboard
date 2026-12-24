@@ -662,6 +662,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       backups: false,
       mcpSetup: false,
       realEstateSetup: false,
+      inAppUpdates: false,
     });
   } finally {
     linkSessions.retire();
@@ -1096,6 +1097,9 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
       s.plaid.secrets.production = CANARIES.plaidProductionSecret;
       s.plaid.verifiedAt.production = '2026-12-04T18:00:00Z';
       s.plaid.liveSince = '2026-12-04T18:05:00Z';
+      s.updates.githubToken = CANARIES.githubUpdateToken;
+      s.updates.deployRepo = 'canary-user/personal-finance-dashboard';
+      s.updates.verifiedAt = '2026-12-04T18:00:00Z';
       s.password = {
         algo: 'scrypt',
         N: 32768,
@@ -1127,6 +1131,10 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
       throw rawErr;
     };
 
+    const failingUpdateFetch = async (_url, init) => {
+      throw new Error(`GitHub connection refused with header ${init?.headers?.Authorization || ''}`);
+    };
+
     // Build through createRuntime the way src/server.js does (D6), so every
     // optional route group (including PR-06 Plaid setup routes) is mounted and swept.
     const runtime = createRuntime({
@@ -1141,6 +1149,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
       loadDotenv: false,
       dataDir: dir,
       plaidFactory: (cfg) => createPlaidClient({ ...cfg, adapter: failingAdapter }),
+      updateFetch: failingUpdateFetch,
     });
 
     try {
@@ -1177,6 +1186,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           CANARIES.accessToken,
           CANARIES.publicToken,
           CANARIES.rentcastApiKey,
+          CANARIES.githubUpdateToken,
         ],
         routeCases: {
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
@@ -1304,9 +1314,22 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           'POST /api/mcp/clients/revoke-all': {
             body: {},
           },
+          'GET /api/updates/status': {},
+          'POST /api/updates/github': {
+            body: { deployRepo: 'canary-user/personal-finance-dashboard', githubToken: CANARIES.githubUpdateToken },
+            failBody: { deployRepo: 'invalid-repo', githubToken: '' },
+          },
+          'POST /api/updates/github/remove': {
+            body: { confirm: true },
+            failBody: { confirm: false },
+          },
+          'POST /api/updates/apply': {
+            body: { confirm: true },
+            failBody: { confirm: false },
+          },
         },
       });
-      assert.equal(routeCount, 88, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 92, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }
