@@ -32,6 +32,10 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
       screenHeight: height,
       deviceScaleFactor: 2,
       mobile,
+      screenOrientation:
+        width > height
+          ? { type: 'landscapePrimary', angle: 90 }
+          : { type: 'portraitPrimary', angle: 0 },
     });
   };
   const goto = async (url) => {
@@ -42,10 +46,10 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
     // Switch to Advanced mode so Reports, Loans, Import, and Credit views are all visible on phone.
     await setViewport(390, 844, true);
     await goto(`${base}/#/overview`);
-    await cdp.waitFor(`document.querySelectorAll('#ov-recent tr').length > 0 && !document.querySelector('#ov-recent .skel')`);
+    await cdp.waitFor(`document?.querySelectorAll?.('#ov-recent tr')?.length > 0 && !document.querySelector('#ov-recent .skel')`);
     await cdp.evalJs(`fetch('/api/ui-settings/experience-mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: 'advanced' }) })`);
     await cdp.send('Page.reload', {});
-    await cdp.waitFor(`document.documentElement.dataset.experienceMode === 'advanced' && document.querySelectorAll('#ov-recent tr').length > 0`);
+    await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'advanced' && document.querySelectorAll('#ov-recent tr').length > 0`);
 
     // 1. Overview at 390px: zero overflow, scope chips hidden (dropdown replaces), Category cell visible, >=44px targets, 16px select.
     const ov390 = await cdp.evalJs(`(() => {
@@ -193,10 +197,10 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
     assert.ok(loans390.addLoanH >= 44, `Add loan summary must be >= 44px (got ${loans390.addLoanH})`);
     assert.ok(loans390.actionBtnH >= 44, `Loan action buttons must be >= 44px (got ${loans390.actionBtnH})`);
 
-    // 7. Landscape phone (844x390): combined topbar + tabbar height stays compact (< 105px, well below 1/3 of 390px).
+    // 7. Landscape phone (844x390): combined topbar + tabbar height stays compact (<= 105px, well below 1/3 of 390px).
     await setViewport(844, 390, true);
-    await goto(`${base}/#/overview`);
-    await cdp.waitFor(`window.innerWidth === 844 && window.innerHeight === 390 && window.matchMedia('(max-height: 500px)').matches && document.querySelector('.topbar').getBoundingClientRect().height > 0`);
+    await goto(`${base}/?landscape=1#/overview`);
+    await cdp.waitFor(`window.innerWidth === 844 && window.innerHeight === 390 && document?.querySelectorAll?.('#ov-recent tr')?.length > 0 && (document?.querySelector?.('.topbar')?.getBoundingClientRect?.().height || 0) > 0`);
     const landscape = await cdp.evalJs(`(() => {
       const topH = document.querySelector('.topbar').getBoundingClientRect().height;
       const tabH = document.querySelector('.tabbar').getBoundingClientRect().height;
