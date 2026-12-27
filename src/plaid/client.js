@@ -221,6 +221,12 @@ export function createPlaidClient({
         updateStatus: data.transactions_update_status,
       };
     },
+
+    /** Asks Plaid to pull fresh transaction history from the bank (/transactions/refresh). */
+    async refreshTransactions(accessToken, opts = {}) {
+      await call(() => api.transactionsRefresh({ access_token: accessToken }, reqOpts(opts)));
+      return { refreshed: true };
+    },
   };
 }
 
@@ -310,5 +316,6 @@ export function createDisabledPlaidClient(env = 'production') {
     getAccounts: off,
     getLiabilities: off,
     syncTransactions: off,
+    refreshTransactions: off,
   };
 }

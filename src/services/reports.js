@@ -31,6 +31,7 @@ import {
   currentMonth,
   monthRange,
   shiftMonth,
+  addDays,
 } from './classification.js';
 
 export { IS_INTEREST, IS_TRANSFER, IS_INCOME, IS_FEE, INTEREST_CATEGORY };
@@ -441,10 +442,13 @@ function paceWindow(series, today) {
 
 // --- Overview -------------------------------------------------------------------
 
+const TIMELINE_RECONSTRUCT_GROUPS = new Set(['cash', 'credit_cards', 'loans']);
+
 /**
  * The top-level dashboard for a selection of accounts (null = all): balances,
- * this month vs last, categories, 12-month trend, interest, cards, upcoming
- * payments, recent transactions and plain-English insights.
+ * live rolling 30-day cash flow, all accounts with timeline coverage, latest
+ * activity, 12-month trend, upcoming payments, sync freshness, and actionable
+ * insights (plus calendar-month fields for backward compatibility).
  */
 export function overview(db, environment, { month, accountIds = null, manual = null, today = localDate() } = {}) {
   const thisMonth = month ? assertMonth(month) : currentMonth(today);
@@ -456,6 +460,10 @@ export function overview(db, environment, { month, accountIds = null, manual = n
     all.map((a) => ({ ...a, current_cents: a.balance_cents, institution_name: a.institution })),
     manualSummary?.loansOutstandingCents ?? 0
   );
+  const selectedSheet = balanceSheet(
+    selected.map((a) => ({ ...a, current_cents: a.balance_cents, institution_name: a.institution })),
+    accountIds ? 0 : manualSummary?.loansOutstandingCents ?? 0
+  );
 
   const sel = { accountIds };
   const cur = report(db, environment, { ...sel, ...monthRange(thisMonth), limit: 10 });
@@ -464,6 +472,17 @@ export function overview(db, environment, { month, accountIds = null, manual = n
   const dayOfMonth = thisMonth === currentMonth(today) ? Number(today.slice(8, 10)) : 31;
   const prevSoFarTo = `${lastMonth}-${String(Math.min(dayOfMonth, Number(monthRange(lastMonth).to.slice(8)))).padStart(2, '0')}`;
   const prevSoFar = report(db, environment, { ...sel, from: monthRange(lastMonth).from, to: prevSoFarTo, limit: 1 });
+
+  // Live rolling 30-day window anchored on `today` (never empty on the 1st of a month).
+  const rollFrom = addDays(today, -29);
+  const priorRollFrom = addDays(today, -59);
+  const priorRollTo = addDays(today, -30);
+  const roll = report(db, environment, { ...sel, from: rollFrom, to: today, limit: 1 });
+  const priorRoll = report(db, environment, { ...sel, from: priorRollFrom, to: priorRollTo, limit: 1 });
+  const priorRollCats = new Map(priorRoll.by_category.map((c) => [c.category, c.spending_cents]));
+
+  // Always show the latest transactions across the selection regardless of month boundary.
+  const latestTx = report(db, environment, { ...sel, to: today, limit: 10, sort: 'date_desc' });
 
   const trendFrom = monthRange(shiftMonth(thisMonth, -11)).from;
   const trend = report(db, environment, { ...sel, from: trendFrom, to: monthRange(thisMonth).to, limit: 1 });
@@ -484,21 +503,76 @@ export function overview(db, environment, { month, accountIds = null, manual = n
   const ytd = report(db, environment, { ...sel, from: `${thisMonth.slice(0, 4)}-01-01`, to: monthRange(thisMonth).to, limit: 1 });
   const prevCats = new Map(prev.by_category.map((c) => [c.category, c.spending_cents]));
 
-  const cards = selected.filter((a) => a.is_card).map((a) => {
-    const spend = cur.by_account.find((x) => x.account_id === a.id);
+  // Per-account transaction spans and earliest snapshots so each account reports its real timeline coverage.
+  const txRangeRows = db
+    .prepare(
+      `SELECT t.account_id, MIN(t.date) AS first_tx_date, MAX(t.date) AS last_tx_date, COUNT(*) AS tx_count
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN connections c ON c.id = a.connection_id
+        WHERE ${VISIBLE_SQL} AND t.date <= @today
+        GROUP BY t.account_id`
+    )
+    .all({ environment, today });
+  const txMetaByAccount = new Map(txRangeRows.map((r) => [r.account_id, r]));
+
+  const snapRangeRows = db
+    .prepare(
+      `SELECT s.account_id, MIN(s.as_of_date) AS first_snap_date
+         FROM balance_snapshots s
+         JOIN accounts a ON a.id = s.account_id
+         LEFT JOIN connections c ON c.id = a.connection_id
+        WHERE ${VISIBLE_SQL} AND s.as_of_date <= @today AND s.current_cents IS NOT NULL
+        GROUP BY s.account_id`
+    )
+    .all({ environment, today });
+  const snapMetaByAccount = new Map(snapRangeRows.map((r) => [r.account_id, r.first_snap_date]));
+
+  const rollByAccount = new Map(roll.by_account.map((x) => [x.account_id, x]));
+  const trendByAccount = new Map(trend.by_account.map((x) => [x.account_id, x]));
+  const curByAccount = new Map(cur.by_account.map((x) => [x.account_id, x]));
+
+  const enrichedAccounts = selected.map((a) => {
+    const group = accountGroup(a);
+    const txMeta = txMetaByAccount.get(a.id);
+    const firstSnap = snapMetaByAccount.get(a.id) ?? null;
+    const firstTx = txMeta?.first_tx_date ?? null;
+    const historyStartsOn =
+      TIMELINE_RECONSTRUCT_GROUPS.has(group) && firstTx && (!firstSnap || firstTx < firstSnap)
+        ? firstTx
+        : firstSnap ?? firstTx ?? a.balance_date ?? null;
+    const rollSpend = rollByAccount.get(a.id);
+    const curSpend = curByAccount.get(a.id);
+    const trendAcct = trendByAccount.get(a.id);
     return {
       ...a,
-      spending_this_month_cents: spend?.spending_cents ?? 0,
-      interest_this_month_cents: spend?.interest_cents ?? 0,
-      interest_12m_cents: trend.by_account.find((x) => x.account_id === a.id)?.interest_cents ?? 0,
+      group,
+      spending_30d_cents: rollSpend?.spending_cents ?? 0,
+      spending_this_month_cents: curSpend?.spending_cents ?? 0,
+      interest_this_month_cents: curSpend?.interest_cents ?? 0,
+      interest_12m_cents: trendAcct?.interest_cents ?? 0,
+      first_transaction_date: firstTx,
+      last_transaction_date: txMeta?.last_tx_date ?? null,
+      transaction_count: txMeta?.tx_count ?? 0,
+      first_snapshot_date: firstSnap,
+      history_starts_on: historyStartsOn,
     };
   });
+
+  const cards = enrichedAccounts.filter((a) => a.is_card);
   const selection = {
     count: selected.length,
     cards: cards.length,
     card_debt_cents: cards.reduce((s, c) => s + (c.balance_cents ?? 0), 0),
     credit_limit_cents: cards.reduce((s, c) => s + (c.credit_limit_cents ?? 0), 0),
-    cash_cents: selected.filter((a) => a.type === 'depository').reduce((s, a) => s + (a.balance_cents ?? 0), 0),
+    cash_cents: selectedSheet.cash_cents,
+    investments_cents: selectedSheet.investments_cents,
+    real_estate_cents: selectedSheet.real_estate_cents,
+    other_assets_cents: selectedSheet.other_assets_cents,
+    loans_cents: selectedSheet.loans_cents,
+    total_assets_cents: selectedSheet.total_assets_cents,
+    total_debt_cents: selectedSheet.total_debt_cents,
+    net_worth_cents: selectedSheet.net_worth_cents,
   };
   selection.utilization = selection.credit_limit_cents > 0
     ? Math.round((selection.card_debt_cents / selection.credit_limit_cents) * 1000) / 1000
@@ -515,6 +589,45 @@ export function overview(db, environment, { month, accountIds = null, manual = n
     }))
     .sort((x, y) => x.due_date.localeCompare(y.due_date));
 
+  const connections = listConnectionsWithLiabilities(db, environment);
+  let earliestTxDate = null;
+  let latestTxDate = null;
+  let totalTxCount = 0;
+  for (const a of enrichedAccounts) {
+    if (a.first_transaction_date && (!earliestTxDate || a.first_transaction_date < earliestTxDate)) {
+      earliestTxDate = a.first_transaction_date;
+    }
+    if (a.last_transaction_date && (!latestTxDate || a.last_transaction_date > latestTxDate)) {
+      latestTxDate = a.last_transaction_date;
+    }
+    totalTxCount += a.transaction_count;
+  }
+  const lastSyncedAt = connections.map((c) => c.last_synced_at).filter(Boolean).sort().pop() ?? null;
+  const syncStatus = {
+    last_synced_at: lastSyncedAt,
+    total_connections: connections.length,
+    active_connections: connections.filter((c) => c.status === 'active').length,
+    needs_attention_count: connections.filter((c) => c.status !== 'active').length,
+    earliest_transaction_date: earliestTxDate,
+    latest_transaction_date: latestTxDate,
+    total_transactions: totalTxCount,
+  };
+
+  const rolling30d = {
+    from: rollFrom,
+    to: today,
+    ...pick(roll.summary),
+    savings_rate:
+      roll.summary.income_cents > 0
+        ? Math.round((roll.summary.net_cents / roll.summary.income_cents) * 1000) / 1000
+        : null,
+    prior_30d: {
+      from: priorRollFrom,
+      to: priorRollTo,
+      ...pick(priorRoll.summary),
+    },
+  };
+
   const result = {
     as_of: today,
     month: thisMonth,
@@ -526,17 +639,26 @@ export function overview(db, environment, { month, accountIds = null, manual = n
       last_month: pick(prev.summary),
       last_month_same_point: pick(prevSoFar.summary),
     },
+    rolling_30d: rolling30d,
     year_to_date: pick(ytd.summary),
     last_12_months: pick(trend.summary),
     categories: cur.by_category.slice(0, 10).map((c) => ({ ...c, last_month_cents: prevCats.get(c.category) ?? 0 })),
+    rolling_categories: roll.by_category
+      .slice(0, 10)
+      .map((c) => ({ ...c, prior_30d_cents: priorRollCats.get(c.category) ?? 0 })),
     months,
+    accounts: enrichedAccounts,
     cards,
     upcoming_payments: upcoming,
     recent_transactions: cur.transactions,
+    latest_transactions: latestTx.transactions,
     top_merchants: cur.top_merchants.slice(0, 8),
-    connections: listConnectionsWithLiabilities(db, environment),
+    rolling_merchants: roll.top_merchants.slice(0, 8),
+    connections,
+    sync_status: syncStatus,
   };
   result.insights = insights(result);
+  result.live_insights = liveInsights(result);
   return result;
 }
 
@@ -556,7 +678,7 @@ const dollars = (cents) =>
 const monthDisplay = (ym) =>
   new Date(`${ym}-15T12:00:00Z`).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
-/** Short, plain-English observations for the top of the dashboard. */
+/** Short, plain-English observations for calendar-month callers (API/MCP compatibility). */
 export function insights(o) {
   const out = [];
   const tm = o.this_month;
@@ -627,6 +749,116 @@ export function insights(o) {
   if (o.cards.length && o.connections.some((c) => c.liabilities_status === 'consent_required')) {
     out.push({ level: 'info', text: 'Turn on interest rates in Banks & sync to see each card\'s APR, minimum payment and due date.' });
   }
+  return out;
+}
+
+/** Prioritized, live-oriented observations with optional quick actions for the homepage. */
+export function liveInsights(o) {
+  const out = [];
+
+  if (o.connections.some((c) => c.status !== 'active')) {
+    const broken = o.connections.filter((c) => c.status !== 'active');
+    const names = broken.map((c) => c.display_name || c.institution_name || 'A bank').slice(0, 2).join(', ');
+    out.push({
+      level: 'warning',
+      text: `${names} ${broken.length === 1 ? 'needs' : 'need'} a fresh login to stay live.`,
+      action: { kind: 'link', label: 'Reconnect', hash: '#/settings' },
+    });
+  }
+
+  for (const c of o.cards) {
+    if (c.card_details?.is_overdue) {
+      out.push({
+        level: 'warning',
+        text: `${c.display_name} has an overdue payment.`,
+        action: { kind: 'link', label: 'Payoff plan', hash: '#/payoff' },
+      });
+    }
+  }
+
+  for (const p of o.upcoming_payments) {
+    const days = Math.round((Date.parse(p.due_date) - Date.parse(o.as_of)) / 86400000);
+    if (days >= 0 && days <= 14) {
+      const duePhrase = days === 0 ? 'due today' : `due in ${days} day${days === 1 ? '' : 's'}`;
+      out.push({
+        level: days <= 3 ? 'warning' : 'info',
+        text: `${p.display_name} ${duePhrase}` +
+          (p.minimum_payment_cents != null ? ` (minimum ${dollars(p.minimum_payment_cents)}).` : '.'),
+        action: { kind: 'link', label: 'Payoff plan', hash: '#/payoff' },
+      });
+    }
+  }
+
+  for (const c of o.cards) {
+    if (c.utilization != null && c.utilization >= 0.7) {
+      out.push({
+        level: 'warning',
+        text: `${c.display_name} is at ${Math.round(c.utilization * 100)}% of its credit limit.`,
+        action: { kind: 'link', label: 'Payoff plan', hash: '#/payoff' },
+      });
+    }
+  }
+
+  const r30 = o.rolling_30d;
+  if (r30) {
+    const prevSpend = r30.prior_30d?.spending_cents ?? 0;
+    if (prevSpend > 0 && r30.spending_cents > 0) {
+      const diff = r30.spending_cents - prevSpend;
+      const change = diff / prevSpend;
+      const useDollars = prevSpend < 5000 || Math.abs(change) >= 3;
+      if (useDollars) {
+        if (Math.abs(diff) >= 2500) {
+          out.push({
+            level: diff > 0 ? 'warning' : 'good',
+            text: `Last 30 days spending is ${dollars(r30.spending_cents)}, ${dollars(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} than the prior 30 days (${dollars(prevSpend)}).`,
+          });
+        }
+      } else if (Math.abs(change) >= 0.1) {
+        out.push({
+          level: change > 0 ? 'warning' : 'good',
+          text: `Last 30 days spending is ${dollars(r30.spending_cents)}, ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? 'more' : 'less'} than the prior 30 days.`,
+        });
+      }
+    }
+  }
+
+  if (o.last_12_months.interest_cents > 0) {
+    const top = [...o.cards].sort((a, b) => b.interest_12m_cents - a.interest_12m_cents)[0];
+    out.push({
+      level: 'warning',
+      text: `You paid ${dollars(o.last_12_months.interest_cents)} in card interest over the last 12 months` +
+        (top && top.interest_12m_cents > 0 ? `, most on ${top.display_name} (${dollars(top.interest_12m_cents)}).` : '.'),
+      action: { kind: 'link', label: 'Payoff plan', hash: '#/payoff' },
+    });
+  }
+
+  if (o.sync_status?.active_connections > 0 && o.sync_status.earliest_transaction_date) {
+    const spanDays = Math.round((Date.parse(o.as_of) - Date.parse(o.sync_status.earliest_transaction_date)) / 86400000);
+    if (spanDays >= 0 && spanDays <= 45) {
+      out.push({
+        level: 'info',
+        text: `Only ${Math.max(1, spanDays)} days of bank history loaded so far. Pull full history to extend your timeline up to 2 years.`,
+        action: { kind: 'full_history', label: 'Pull full history' },
+      });
+    }
+  }
+
+  if (o.cards.length && o.connections.some((c) => c.liabilities_status === 'consent_required')) {
+    out.push({
+      level: 'info',
+      text: 'Turn on interest rates in Banks & sync to see each card\'s APR, minimum payment and due date.',
+      action: { kind: 'link', label: 'Banks & sync', hash: '#/settings' },
+    });
+  }
+
+  const topCat = o.rolling_categories?.[0];
+  if (topCat && topCat.spending_cents > 0 && out.length < 4) {
+    out.push({
+      level: 'info',
+      text: `Top category over the last 30 days: ${topCat.label} (${dollars(topCat.spending_cents)}).`,
+    });
+  }
+
   return out;
 }
 

@@ -51,6 +51,32 @@ const monthEnd = (m) => {
   const [y, mo] = m.split('-').map(Number);
   return `${m}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, '0')}`;
 };
+const signedMoney0 = (cents) => `${cents >= 0 ? '+' : '−'}${money0(Math.abs(cents))}`;
+const relativeSyncText = (iso) => {
+  if (!iso) return null;
+  const normalized = iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`;
+  const ms = Date.parse(normalized);
+  if (!Number.isFinite(ms)) return null;
+  const mins = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  if (mins < 2) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.round(hrs / 24);
+  if (days === 1) return 'yesterday';
+  if (days < 14) return `${days}d ago`;
+  return shortDate(new Date(ms).toISOString().slice(0, 10));
+};
+const spanLabel = (startIso, endIso = today()) => {
+  if (!startIso) return null;
+  const days = Math.max(0, Math.round((Date.parse(`${endIso}T12:00:00Z`) - Date.parse(`${startIso}T12:00:00Z`)) / 86400000));
+  if (days < 2) return 'Today';
+  if (days < 45) return `${days}d`;
+  const months = Math.max(1, Math.round(days / 30.44));
+  if (months < 24) return `${months} mo`;
+  const years = (months / 12).toFixed(months % 12 === 0 ? 0 : 1);
+  return `${years} yr`;
+};
 
 function h(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
@@ -704,23 +730,25 @@ new MutationObserver((mutations) => {
 // Overview: a grid of panels you can reorder, resize, hide and add back.
 
 const WIDGETS = {
-  balance: 'Balances', insights: 'Heads-up', month: 'Month summary', networth: 'Net worth over time',
-  trend: 'Last 12 months', categories: 'Spending by category', merchants: 'Top merchants', cards: 'Cards',
-  credit: 'Credit', upcoming: 'Upcoming payments', loans: 'Loans & gifts', recent: 'Recent transactions',
+  balance: 'Balances', insights: 'Heads-up', month: 'Cash flow (30 days)', networth: 'Net worth & account timeline',
+  accounts: 'Accounts', recent: 'Recent activity', trend: '12-month cash flow',
+  categories: 'Spending by category (30d)', merchants: 'Top merchants (30d)', cards: 'Cards',
+  credit: 'Credit', upcoming: 'Upcoming payments', loans: 'Loans & gifts',
 };
 const DEFAULT_LAYOUT = [
   { id: 'balance', size: 'two-thirds' },
   { id: 'insights', size: 'third' },
   { id: 'month', size: 'full' },
   { id: 'networth', size: 'full' },
+  { id: 'accounts', size: 'full' },
+  { id: 'recent', size: 'full' },
   { id: 'trend', size: 'full' },
   { id: 'categories', size: 'half' },
   { id: 'merchants', size: 'half' },
-  { id: 'cards', size: 'full' },
   { id: 'credit', size: 'half' },
   { id: 'upcoming', size: 'half' },
+  { id: 'cards', size: 'full', hidden: true },
   { id: 'loans', size: 'half', hidden: true },
-  { id: 'recent', size: 'full' },
 ];
 const SIZES = [['third', '⅓'], ['half', '½'], ['two-thirds', '⅔'], ['full', 'Full']];
 let layout = structuredClone(DEFAULT_LAYOUT);
@@ -792,7 +820,7 @@ function applyLayout() {
     const el = widgetEl(w.id);
     if (!el) continue;
     el.dataset.size = w.size;
-    el.hidden = w.hidden || ((w.id === 'cards' || w.id === 'upcoming') && el.dataset.empty === 'true' && !editing);
+    el.hidden = w.hidden || ((w.id === 'cards' || w.id === 'upcoming' || w.id === 'accounts') && el.dataset.empty === 'true' && !editing);
     grid.append(el);
   }
   renderTray();
@@ -975,66 +1003,125 @@ $('ov-reset').onclick = async () => {
   saveLayout();
 };
 
-const overviewUrl = (scope, month) => {
+const overviewUrl = (scope = 'all') => {
   const q = scopeQuery(scope);
-  q.set('month', month);
-  return `/api/overview?${q}`;
+  const qs = q.toString();
+  return qs ? `/api/overview?${qs}` : '/api/overview';
 };
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+let lastOverviewScope = null;
+
+const ACCOUNT_GROUPS = [
+  { key: 'cash', label: 'Cash' },
+  { key: 'credit_cards', label: 'Credit cards' },
+  { key: 'investments', label: 'Investments' },
+  { key: 'assets', label: 'Real estate & assets', match: (g) => g === 'real_estate' || g === 'other_assets' },
+  { key: 'loans', label: 'Loans' },
+];
 
 async function renderOverview(params) {
   const scope = params.get('scope') || 'all';
   const curMonth = today().slice(0, 7);
   const rawMonth = params.get('month');
-  const month = rawMonth && MONTH_RE.test(rawMonth) && rawMonth <= curMonth ? rawMonth : curMonth;
-  if (rawMonth && month !== rawMonth) {
-    history.replaceState(null, '', hashFor('overview', { scope: scope === 'all' ? null : scope, month: month === curMonth ? null : month }));
+  // Legacy month bookmarks route cleanly to Reports, where date browsing lives.
+  if (rawMonth) {
+    if (MONTH_RE.test(rawMonth) && rawMonth <= curMonth) {
+      go('reports', {
+        range: 'custom',
+        from: `${rawMonth}-01`,
+        to: rawMonth === curMonth ? today() : monthEnd(rawMonth),
+        scope,
+      }, { replace: true });
+      return;
+    }
+    history.replaceState(null, '', hashFor('overview', { scope: scope === 'all' ? null : scope }));
   }
-  const isCurrent = month === curMonth;
+
   fillScopeSelect($('ov-scope'), scope);
-  $('ov-scope').onchange = (e) => go('overview', { scope: e.target.value, month: isCurrent ? null : month });
-  $('ov-month').textContent = monthLabel(month, true);
-  $('ov-prev').onclick = () => go('overview', { scope, month: shiftMonth(month, -1) });
-  $('ov-next').disabled = isCurrent;
-  $('ov-next').onclick = () => { if (!isCurrent) go('overview', { scope, month: shiftMonth(month, 1) }); };
+  $('ov-scope').onchange = (e) => go('overview', { scope: e.target.value });
+
+  const titleEl = $('ov-title');
+  if (titleEl) titleEl.textContent = scope === 'all' ? 'Overview' : scopeLabel(scope);
+  const reportsLink = $('ov-reports-link');
+  if (reportsLink) {
+    const rq = new URLSearchParams();
+    if (scope !== 'all') rq.set('scope', scope);
+    reportsLink.href = rq.toString() ? `#/reports?${rq}` : '#/reports';
+  }
 
   // First run: nothing to show yet, so say how to get data in.
   $('ov-welcome').hidden = meta.accounts.length > 0;
   $('ov-welcome-link').hidden = !status?.plaidEnabled;
 
-  // Quick chips: all, all cards, your groups, each card.
+  // Quick chips: all, all cards, your groups, then accounts.
   const chips = [
     ['all', 'All'], ['cards', 'All cards'],
     ...meta.groups.map((g) => [`group:${g.id}`, g.name]),
-    ...meta.accounts.filter((a) => a.is_card).map((a) => [`acct:${a.id}`, a.display_name]),
+    ...meta.accounts.map((a) => [`acct:${a.id}`, a.display_name]),
   ];
   $('ov-chips').replaceChildren(...chips.map(([value, label]) => {
     const b = h('button', { type: 'button', class: `chip${value === scope ? ' active' : ''}`, text: label, 'aria-pressed': String(value === scope),
-      onclick: () => go('overview', { scope: value, month: isCurrent ? null : month }) });
-    const warm = () => prefetch(overviewUrl(value, month));
+      onclick: () => go('overview', { scope: value }) });
+    const warm = () => prefetch(overviewUrl(value));
     b.addEventListener('pointerenter', warm);
     b.addEventListener('focus', warm);
     return b;
   }));
 
-  const o = await api(overviewUrl(scope, month));
-  // Make the next tap instant: the months either side, same accounts.
-  prefetch(overviewUrl(scope, shiftMonth(month, -1)));
-  if (!isCurrent) prefetch(overviewUrl(scope, shiftMonth(month, 1)));
+  const o = await api(overviewUrl(scope));
+  const syncBtn = $('ov-sync');
+  if (syncBtn) {
+    const hasPlaid = Boolean(status?.plaidEnabled || (o.connections?.length > 0));
+    syncBtn.hidden = !hasPlaid;
+    syncBtn.disabled = !(o.connections?.length > 0);
+    syncBtn.onclick = (e) => syncNow(e.currentTarget);
+  }
 
-  const tm = o.this_month;
-  const cmp = isCurrent ? tm.last_month_same_point : tm.last_month;
+  // Live freshness header subtitle
+  const liveMeta = $('ov-live-meta');
+  if (liveMeta) {
+    const ss = o.sync_status || {};
+    const acctList = o.accounts || [];
+    if (ss.needs_attention_count > 0) {
+      liveMeta.replaceChildren(
+        h('span', { class: 'live-dot warn', 'aria-hidden': 'true' }),
+        `${plural(ss.needs_attention_count, 'bank')} need${ss.needs_attention_count === 1 ? 's' : ''} a fresh login · `,
+        h('a', { href: '#/settings', text: 'Reconnect' })
+      );
+    } else if (ss.last_synced_at) {
+      const ago = relativeSyncText(ss.last_synced_at);
+      const span = ss.earliest_transaction_date ? ` · history from ${shortDate(ss.earliest_transaction_date)}` : '';
+      liveMeta.replaceChildren(
+        h('span', { class: 'live-dot ok', 'aria-hidden': 'true' }),
+        `Live · Synced ${ago || 'recently'}${span}`
+      );
+    } else if (acctList.length) {
+      const span = ss.earliest_transaction_date ? ` · history from ${shortDate(ss.earliest_transaction_date)}` : '';
+      liveMeta.replaceChildren(
+        h('span', { class: 'live-dot ok', 'aria-hidden': 'true' }),
+        `Live balances · ${plural(acctList.length, 'account')}${span}`
+      );
+    } else {
+      liveMeta.replaceChildren(
+        h('span', { class: 'live-dot muted', 'aria-hidden': 'true' }),
+        'Connect a bank or import statements to get started'
+      );
+    }
+  }
+
+  const r30 = o.rolling_30d || { ...o.this_month, prior_30d: o.this_month.last_month };
+  const prior30 = r30.prior_30d || o.this_month.last_month;
   const k = (name) => `ov:${name}`;
 
-  // Balances
+  // Balances hero
   const bs = o.balance_sheet;
   const sel = o.selection;
   const balance = $('ov-balance');
-  const asOfSuffix = isCurrent ? '' : ' · as of today';
   if (scope === 'all') {
     const figure = h('div', { class: 'balance-figure' });
     rollNumber(figure, k('net'), bs.net_worth_cents);
+    const nwDeltaSlot = h('span', { id: 'ov-nw-delta', class: 'delta', hidden: true });
     const rawParts = [
       ['cash', 'Cash', bs.cash_cents || 0, 'c-income'],
       ['investments', 'Investments', bs.investments_cents || 0, 'c-spend'],
@@ -1056,7 +1143,9 @@ async function renderOverview(params) {
     }));
     const paidOff = sel.cards > 0 && sel.card_debt_cents === 0;
     balance.replaceChildren(...[
-      h('div', {}, h('div', { class: 'balance-label', text: `Net worth${asOfSuffix}` }), figure),
+      h('div', {},
+        h('div', { class: 'balance-label', text: 'Net worth' }),
+        h('div', { class: 'balance-figure-row' }, figure, nwDeltaSlot)),
       bar, legend,
       bs.real_estate_cents > 0 ? h('div', { class: 'balance-sub' },
         'Includes real estate. ', h('a', { href: '#/assets', text: 'View home equity & estimates' })) : null,
@@ -1067,63 +1156,179 @@ async function renderOverview(params) {
           `${pct(sel.utilization)} of ${money0(sel.credit_limit_cents)}`)) : null,
       paidOff ? h('div', { class: 'paid-off' }, icon('check'), 'Every card is paid off. No interest is building.') : null].filter(Boolean));
   } else {
-    const isCards = sel.cards > 0 && !sel.cash_cents;
+    const isCards = scopeIsCardsOnly(scope);
+    const singleAcct = scope.startsWith('acct:') ? (o.accounts || []).find((a) => String(a.id) === scope.slice(5)) : null;
+    const isLiab = isCards || singleAcct?.kind === 'liability';
+    const primaryVal = singleAcct
+      ? (singleAcct.balance_cents ?? 0)
+      : isCards
+        ? sel.card_debt_cents
+        : (sel.net_worth_cents ?? sel.cash_cents);
+    const primaryLabel = singleAcct
+      ? `${singleAcct.display_name} · ${singleAcct.kind === 'liability' ? 'current balance owed' : 'current balance'}`
+      : isCards
+        ? `${scopeLabel(scope)} · owed on cards`
+        : `${scopeLabel(scope)} · live balance`;
     const figure = h('div', { class: 'balance-figure' });
-    rollNumber(figure, k(`sel:${isCards}`), isCards ? sel.card_debt_cents : sel.cash_cents);
+    rollNumber(figure, k(`sel:${scope}`), primaryVal);
+    const nwDeltaSlot = h('span', { id: 'ov-nw-delta', class: 'delta', hidden: true });
     const util = sel.utilization;
+    const histStart = singleAcct?.history_starts_on;
     balance.replaceChildren(...[
-      h('div', {}, h('div', { class: 'balance-label', text: `${scopeLabel(scope)} · ${isCards ? 'owed on cards' : 'cash'}${asOfSuffix}` }), figure),
+      h('div', {},
+        h('div', { class: 'balance-label', text: primaryLabel }),
+        h('div', { class: 'balance-figure-row' }, figure, nwDeltaSlot)),
       isCards && util != null ? h('div', { class: 'util-wrap' },
         h('div', { class: 'util' }, h('div', { class: `util-fill${util >= 0.9 ? ' bad' : util >= 0.3 ? ' warn' : ''}`, style: `transform:scaleX(${Math.min(1, util)})` })),
         `${pct(util)} of ${money0(sel.credit_limit_cents)} limit`) : null,
-      !isCards && sel.cards ? h('div', { class: 'balance-sub', text: `Card balances ${money0(sel.card_debt_cents)}` }) : null,
+      !isLiab && sel.cards ? h('div', { class: 'balance-sub', text: `Card balances ${money0(sel.card_debt_cents)}` }) : null,
+      histStart ? h('div', { class: 'balance-sub', text: `History from ${shortDate(histStart)} (${spanLabel(histStart, o.as_of)}) · ${plural(singleAcct.transaction_count || 0, 'transaction')}` }) : null,
       isCards && sel.card_debt_cents === 0 ? h('div', { class: 'paid-off' }, icon('check'), 'Paid off.') : null].filter(Boolean));
   }
 
-  // Heads-up
+  // Actionable Heads-up
   const insightIcon = { warning: 'alert', good: 'check', info: 'info' };
-  $('ov-insights').replaceChildren(...(o.insights.length
-    ? o.insights.map((i) => h('li', { class: `insight ${i.level}` }, icon(insightIcon[i.level] || 'info'), h('span', { text: i.text })))
+  const liveIns = Array.isArray(o.live_insights) ? o.live_insights : (o.insights || []);
+  $('ov-insights').replaceChildren(...(liveIns.length
+    ? liveIns.map((i) => {
+        const body = h('div', { class: 'insight-body' }, h('span', { text: i.text }));
+        if (i.action?.kind === 'link' && i.action.hash) {
+          body.append(' ', h('a', { class: 'insight-link', href: i.action.hash, text: i.action.label }));
+        } else if (i.action?.kind === 'full_history' && status?.plaidEnabled) {
+          body.append(' ', h('button', {
+            type: 'button',
+            class: 'link-btn insight-action',
+            text: i.action.label,
+            onclick: (e) => pullFullHistory(e.currentTarget),
+          }));
+        }
+        return h('li', { class: `insight ${i.level}` }, icon(insightIcon[i.level] || 'info'), body);
+      })
     : [h('li', { class: 'insight empty', text: 'Nothing needs your attention right now.' })]));
 
-  // Monthly summary tiles
-  const spendChange = change(tm.spending_cents, cmp.spending_cents);
-  const showIncome = !(scopeIsCardsOnly(scope) && tm.income_cents === 0);
+  // Live rolling 30-day cash flow strip (with month-to-date context)
+  const spendChange = change(r30.spending_cents, prior30.spending_cents);
+  const showIncome = !(scopeIsCardsOnly(scope) && r30.income_cents === 0);
   const deltaClass = spendChange ? (spendChange.neutral ? 'delta muted' : `delta ${spendChange.bad ? 'bad' : 'good'}`) : '';
+  const spendSub = spendChange
+    ? [h('span', { class: deltaClass, text: spendChange.text }), ' vs prior 30d']
+    : prior30.spending_cents > 0
+      ? `Prior 30d ${money0(prior30.spending_cents)}`
+      : `This month ${money0(o.this_month.spending_cents)}`;
+  const incomeSub = r30.savings_rate != null
+    ? `${Math.round(r30.savings_rate * 100)}% net cash flow`
+    : o.this_month.income_cents > 0 ? `This month ${money0(o.this_month.income_cents)}` : null;
   $('ov-tiles').replaceChildren(...[
-    stat(k('spent'), isCurrent ? 'Spent so far' : 'Spent', tm.spending_cents,
-      spendChange ? [h('span', { class: deltaClass, text: spendChange.text }), ` vs ${isCurrent ? 'this point last month' : 'last month'}`]
-        : `Last month ${money0(tm.last_month.spending_cents)}`),
-    showIncome ? stat(k('income'), 'Income', tm.income_cents, null) : null,
-    showIncome ? stat(k('netflow'), 'Left over', tm.net_cents, null, tm.net_cents < 0 ? 'bad' : '') : null,
-    stat(k('interest'), 'Interest & fees', tm.interest_and_fees_cents,
-      `${money0(o.last_12_months.interest_and_fees_cents)} in 12 months`, tm.interest_and_fees_cents > 0 ? 'bad' : ''),
+    stat(k('spent30'), 'Spent (30d)', r30.spending_cents, spendSub),
+    showIncome ? stat(k('income30'), 'Income (30d)', r30.income_cents, incomeSub) : null,
+    showIncome ? stat(k('netflow30'), 'Net cash flow (30d)', r30.net_cents, 'Left over after spending', r30.net_cents < 0 ? 'bad' : r30.net_cents > 0 ? 'good' : '') : null,
+    stat(k('interest30'), 'Interest & fees (30d)', r30.interest_and_fees_cents,
+      `${money0(o.last_12_months.interest_and_fees_cents)} in 12 months`, r30.interest_and_fees_cents > 0 ? 'bad' : ''),
   ].filter(Boolean));
 
-  // Trend
-  const selIndex = o.months.findIndex((m) => m.month === month);
+  // Live Accounts grouped overview (checking, savings, cards, investments, real estate, loans)
+  const acctList = o.accounts || [];
+  const accountsWidget = widgetEl('accounts');
+  if (accountsWidget) accountsWidget.dataset.empty = String(!acctList.length);
+  const accountsBox = $('ov-accounts');
+  if (accountsBox) {
+    if (!acctList.length) {
+      accountsBox.replaceChildren(h('p', { class: 'muted', text: 'No accounts yet.' }));
+    } else {
+      const groupsDom = [];
+      for (const grp of ACCOUNT_GROUPS) {
+        const rows = acctList.filter((a) => (grp.match ? grp.match(a.group) : a.group === grp.key));
+        if (!rows.length) continue;
+        const grpTotal = rows.reduce((s, a) => s + (a.balance_cents ?? 0), 0);
+        const listEl = h('div', { class: 'acct-group-list' }, ...rows.map((a) => {
+          const isFocused = scope === `acct:${a.id}`;
+          const span = spanLabel(a.history_starts_on, o.as_of);
+          const d = a.card_details || {};
+          const u = a.utilization;
+          const due = d.next_payment_due_date;
+          const paidCard = a.is_card && a.balance_cents === 0;
+          const subParts = [];
+          if (a.institution && a.institution !== a.display_name) subParts.push(a.institution);
+          if (a.mask && !String(a.display_name || '').includes(a.mask)) subParts.push(`••${a.mask}`);
+          if (a.is_card && d.purchase_apr != null) subParts.push(`${d.purchase_apr.toFixed(2)}% APR`);
+          if (due && !paidCard) subParts.push(`due ${shortDate(due)}`);
+          if (span) subParts.push(`${span} history`);
+          const metaEl = h('div', { class: 'acct-meta' },
+            a.is_card && u != null
+              ? h('span', { class: 'util-wrap' },
+                  h('span', { class: 'util' }, h('span', { class: `util-fill${u >= 0.9 ? ' bad' : u >= 0.3 ? ' warn' : ''}`, style: `transform:scaleX(${Math.min(1, u)})` })),
+                  h('span', { text: `${pct(u)} used` }))
+              : (a.available_cents != null && a.available_cents !== a.balance_cents && !a.is_card
+                  ? h('span', { class: 'muted', text: `${money0(a.available_cents)} available` })
+                  : null)
+          );
+          return h('button', {
+            type: 'button',
+            class: `acct-row${isFocused ? ' active' : ''}`,
+            'aria-pressed': String(isFocused),
+            onclick: () => go('overview', { scope: isFocused ? 'all' : `acct:${a.id}` }),
+          },
+            h('span', { class: 'acct-name' },
+              h('strong', { text: a.display_name }),
+              h('small', { text: subParts.join(' · ') || ' ' })),
+            metaEl,
+            h('span', { class: `acct-bal${paidCard ? ' pos' : ''}`, text: money(a.balance_cents) })
+          );
+        }));
+        groupsDom.push(
+          h('div', { class: 'acct-group' },
+            h('div', { class: 'acct-group-head' },
+              h('span', { text: grp.label }),
+              h('strong', { class: 'num', text: money0(grpTotal) })),
+            listEl)
+        );
+      }
+      accountsBox.replaceChildren(...groupsDom);
+    }
+    if (!editing && accountsWidget) {
+      accountsWidget.hidden = layout.find((w) => w.id === 'accounts')?.hidden || !acctList.length;
+    }
+  }
+
+  // 12-month cash flow: clicking any month opens that exact month in Reports.
   Charts.bars($('ov-trend'), {
     labels: o.months.map((m) => monthLabel(m.month)),
-    selected: selIndex >= 0 ? selIndex : undefined,
+    selected: o.months.length ? o.months.length - 1 : undefined,
     ariaLabel: 'Spending, interest and income for the last 12 months',
     series: [
       { name: 'Spending', stack: 'out', className: 'c-spend', values: o.months.map((m) => m.spending_cents - m.interest_cents - m.fees_cents) },
       { name: 'Interest & fees', stack: 'out', className: 'c-interest', values: o.months.map((m) => m.interest_cents + m.fees_cents) },
       { name: 'Income', stack: 'in', className: 'c-income', values: o.months.map((m) => m.income_cents) },
     ],
-    onClick: (i) => go('overview', { scope, month: o.months[i].month }),
+    onClick: (i) => {
+      const m = o.months[i].month;
+      go('reports', {
+        range: 'custom',
+        from: `${m}-01`,
+        to: m === curMonth ? today() : monthEnd(m),
+        scope,
+      });
+    },
   });
 
-  Charts.hbars($('ov-categories'), o.categories.filter((c) => c.spending_cents > 0).map((c) => ({
-    label: c.label, value: c.spending_cents, compare: c.last_month_cents, tone: c.category === 'CARD_INTEREST' ? 'interest' : null,
-    onClick: () => go('reports', { range: 'custom', from: `${month}-01`, to: monthEnd(month), scope, category: c.category, type: 'spending' }),
+  // Categories & merchants over rolling 30 days; clicking opens Reports for that exact 30d slice.
+  const cats = o.rolling_categories ?? o.categories ?? [];
+  const merchs = o.rolling_merchants ?? o.top_merchants ?? [];
+  Charts.hbars($('ov-categories'), cats.filter((c) => c.spending_cents > 0).map((c) => ({
+    label: c.label,
+    value: c.spending_cents,
+    compare: c.prior_30d_cents ?? c.last_month_cents,
+    tone: c.category === 'CARD_INTEREST' ? 'interest' : null,
+    onClick: () => go('reports', { range: 'last_30', scope, category: c.category, type: 'spending' }),
   })));
-  Charts.hbars($('ov-merchants'), o.top_merchants.filter((m) => m.spending_cents > 0).map((m) => ({
-    label: m.merchant, value: m.spending_cents, note: plural(m.transaction_count, 'transaction'),
-    onClick: () => go('reports', { range: 'custom', from: `${month}-01`, to: monthEnd(month), scope, text: m.merchant }),
+  Charts.hbars($('ov-merchants'), merchs.filter((m) => m.spending_cents > 0).map((m) => ({
+    label: m.merchant,
+    value: m.spending_cents,
+    note: plural(m.transaction_count, 'transaction'),
+    onClick: () => go('reports', { range: 'last_30', scope, text: m.merchant }),
   })));
 
-  // Cards
+  // Legacy standalone Cards widget (kept for Customize / existing saved layouts)
   const cardsWidget = widgetEl('cards');
   cardsWidget.dataset.empty = String(!o.cards.length);
   $('ov-cards').replaceChildren(...o.cards.map((c) => {
@@ -1131,7 +1336,7 @@ async function renderOverview(params) {
     const u = c.utilization;
     const due = d.next_payment_due_date;
     const paid = c.balance_cents === 0;
-    return h('button', { type: 'button', class: 'card-row', onclick: () => go('overview', { scope: `acct:${c.id}`, month: isCurrent ? null : month }),
+    return h('button', { type: 'button', class: 'card-row', onclick: () => go('overview', { scope: `acct:${c.id}` }),
       'aria-label': `${c.display_name}, balance ${money(c.balance_cents)}. Focus on this card.` },
     h('span', { class: 'name' }, c.display_name,
       h('small', { text: [d.purchase_apr != null ? `${d.purchase_apr.toFixed(2)}% APR` : null, c.interest_12m_cents > 0 ? `${money0(c.interest_12m_cents)} interest in 12 mo` : null].filter(Boolean).join(' · ') || ' ' })),
@@ -1198,8 +1403,19 @@ async function renderOverview(params) {
     }).catch(() => {});
   }
 
-  renderTxRows($('ov-recent'), o.recent_transactions, 5, isCurrent ? 'No transactions this month yet.' : `No transactions in ${monthLabel(month, true)}.`);
-  $('ov-see-all').href = `#/reports?${new URLSearchParams({ range: 'custom', from: `${month}-01`, to: monthEnd(month), scope })}`;
+  // Always show the latest transactions regardless of calendar month boundary.
+  const latestRows = o.latest_transactions ?? o.recent_transactions ?? [];
+  renderTxRows($('ov-recent'), latestRows, 5, 'No transactions recorded yet.');
+  const seeAllParams = new URLSearchParams({ range: 'last_30' });
+  if (scope !== 'all') seeAllParams.set('scope', scope);
+  $('ov-see-all').href = `#/reports?${seeAllParams}`;
+
+  // Sync chart account focus when the Overview scope changes to/from a specific account.
+  if (scope !== lastOverviewScope) {
+    lastOverviewScope = scope;
+    nwState.accountId = scope.startsWith('acct:') ? scope.slice(5) : '';
+    if ($('nw-account')) $('nw-account').value = nwState.accountId;
+  }
 
   if (!layout.find((w) => w.id === 'networth')?.hidden) {
     renderNetWorthChart().catch(() => {});
@@ -1360,6 +1576,90 @@ function readReportTextInputs() {
   };
 }
 
+function describeReportPeriod(s) {
+  const now = today();
+  const curMonth = now.slice(0, 7);
+  const curYear = Number(now.slice(0, 4));
+  if (s.range === 'all' || (!s.from && !s.to)) {
+    return { label: 'All time', sub: 'Every recorded transaction', canPrev: false, canNext: false, step: null };
+  }
+  const reversed = Boolean(s.from && s.to && s.from > s.to);
+  if (reversed || !s.from || !s.to) {
+    const label = s.from && s.to
+      ? `${shortDate(s.from)} – ${shortDate(s.to)}`
+      : s.from ? `Since ${shortDate(s.from)}` : `Through ${shortDate(s.to)}`;
+    return { label, sub: reversed ? 'Adjust dates below' : 'Custom dates', canPrev: false, canNext: false, step: null };
+  }
+
+  const ym = s.from.slice(0, 7);
+  const isSingleMonth =
+    s.range === 'this_month' ||
+    s.range === 'last_month' ||
+    (s.from.endsWith('-01') &&
+      ym === s.to.slice(0, 7) &&
+      (s.to === monthEnd(ym) || (ym === curMonth && s.to === now)));
+  if (isSingleMonth) {
+    return {
+      label: monthLabel(ym, true),
+      sub: `${shortDate(s.from)} – ${shortDate(s.to)}`,
+      canPrev: true,
+      canNext: ym < curMonth,
+      step: (dir) => {
+        const nextM = shiftMonth(ym, dir);
+        if (nextM >= curMonth) return { range: 'this_month', from: '', to: '' };
+        if (nextM === shiftMonth(curMonth, -1)) return { range: 'last_month', from: '', to: '' };
+        return { range: 'custom', from: `${nextM}-01`, to: monthEnd(nextM) };
+      },
+    };
+  }
+
+  const yr = Number(s.from.slice(0, 4));
+  const isFullYear =
+    s.range === 'ytd' ||
+    s.range === 'last_year' ||
+    (s.from.endsWith('-01-01') && s.to.endsWith('-12-31') && s.from.slice(0, 4) === s.to.slice(0, 4));
+  if (isFullYear) {
+    return {
+      label: yr === curYear ? `${yr} (Year to date)` : String(yr),
+      sub: `${shortDate(s.from)} – ${shortDate(s.to)}`,
+      canPrev: true,
+      canNext: yr < curYear,
+      step: (dir) => {
+        const nextYr = yr + dir;
+        if (nextYr >= curYear) return { range: 'ytd', from: '', to: '' };
+        if (nextYr === curYear - 1) return { range: 'last_year', from: '', to: '' };
+        return { range: 'custom', from: `${nextYr}-01-01`, to: `${nextYr}-12-31` };
+      },
+    };
+  }
+
+  const spanDays = Math.max(
+    1,
+    Math.round((Date.parse(`${s.to}T12:00:00Z`) - Date.parse(`${s.from}T12:00:00Z`)) / 86400000) + 1
+  );
+  const presetSub =
+    s.range === 'last_30' ? 'Rolling 30 days'
+      : s.range === 'last_90' ? 'Rolling 90 days'
+        : s.range === 'last_12m' ? 'Last 12 months'
+          : plural(spanDays, 'day');
+  return {
+    label: `${shortDate(s.from)} – ${shortDate(s.to)}`,
+    sub: presetSub,
+    canPrev: true,
+    canNext: s.to < now,
+    step: (dir) => {
+      const shift = dir * spanDays;
+      let nextFrom = addDays(s.from, shift);
+      let nextTo = addDays(s.to, shift);
+      if (nextTo > now) {
+        nextTo = now;
+        nextFrom = addDays(now, -(spanDays - 1));
+      }
+      return { range: 'custom', from: nextFrom, to: nextTo };
+    },
+  };
+}
+
 function setupReportControls(s) {
   const fromInput = reportSyncingFromInput;
   reportSyncingFromInput = false;
@@ -1439,6 +1739,33 @@ function setupReportControls(s) {
     if (syncFromInput) reportSyncingFromInput = true;
     go('reports', next, { replace: true });
   };
+
+  // Always-visible Reports Date Bar (period stepper + quick presets)
+  const period = describeReportPeriod(s);
+  const periodLabelEl = $('rp-period-label');
+  if (periodLabelEl) periodLabelEl.textContent = period.label;
+  const periodSubEl = $('rp-period-sub');
+  if (periodSubEl) periodSubEl.textContent = period.sub;
+  const prevBtn = $('rp-prev');
+  const nextBtn = $('rp-next');
+  if (prevBtn) {
+    prevBtn.disabled = !period.canPrev;
+    prevBtn.onclick = () => { if (period.canPrev && period.step) update(period.step(-1)); };
+  }
+  if (nextBtn) {
+    nextBtn.disabled = !period.canNext;
+    nextBtn.onclick = () => { if (period.canNext && period.step) update(period.step(1)); };
+  }
+  const quickRanges = $('rp-quick-ranges');
+  if (quickRanges) {
+    for (const btn of quickRanges.querySelectorAll('button[data-range]')) {
+      const isAct = btn.dataset.range === s.range;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+      btn.onclick = () => update({ range: btn.dataset.range, from: '', to: '' });
+    }
+  }
+
   $('rp-range').onchange = (e) => {
     const range = e.target.value;
     update(range === 'custom' ? { range } : { range, from: '', to: '' });
@@ -3900,6 +4227,16 @@ async function renderSettings() {
       } else {
         right.append(h('span', { class: 'status-pill', text: 'Working' }));
       }
+      if (status.plaidEnabled) {
+        right.append(h('button', {
+          type: 'button',
+          class: 'small ghost',
+          'data-focus-key': `history-conn-${c.id}`,
+          'aria-label': `Pull full history for ${connName}`,
+          text: 'Pull history',
+          onclick: (e) => pullFullHistory(e.currentTarget, { connectionId: c.id, name: connName }),
+        }));
+      }
       right.append(h('button', {
         type: 'button',
         class: 'small ghost',
@@ -6067,6 +6404,35 @@ async function syncNow(button) {
     } catch (err) {
       showMessage(err.message, true);
     } finally {
+      cache.clear();
+      await loadMeta();
+      route();
+    }
+  };
+  return button ? busy(button, run) : run();
+}
+
+async function pullFullHistory(button, { connectionId, name } = {}) {
+  const run = async () => {
+    try {
+      const payload = { fullHistory: true };
+      if (connectionId != null) payload.connectionId = connectionId;
+      const { results } = await api('/api/sync', payload);
+      const failed = results.filter((r) => !r.ok);
+      const synced = results.reduce((n, r) => n + (r.added || 0) + (r.modified || 0), 0);
+      const pendingHistory = results.some((r) => r.ok && r.updateStatus && r.updateStatus !== 'HISTORICAL_UPDATE_COMPLETE');
+      const target = name ? ` for ${name}` : '';
+      if (failed.length) {
+        showMessage(`History sync${target} had a problem on ${plural(failed.length, 'connection')}; check Banks & sync.`, true);
+      } else if (pendingHistory) {
+        showMessage(`Pulled ${plural(synced, 'transaction')}${target}. Your bank is still preparing older history — try again in a few minutes.`);
+      } else {
+        showMessage(`Full history synced${target} (${plural(synced, 'transaction')} checked).`);
+      }
+    } catch (err) {
+      showMessage(err.message, true);
+    } finally {
+      cache.clear();
       await loadMeta();
       route();
     }
@@ -6963,17 +7329,24 @@ function paletteSource() {
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
     if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
     add('Go to', title, { overview: 'overview', reports: 'reports', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
-      () => go(view), { keywords: VIEW_KEYWORDS[view] || '', warm: view === 'overview' ? overviewUrl('all', today().slice(0, 7)) : view === 'credit' ? '/api/credit-profile' : null });
+      () => go(view), { keywords: VIEW_KEYWORDS[view] || '', warm: view === 'overview' ? overviewUrl('all') : view === 'credit' ? '/api/credit-profile' : null });
   }
-  const month = parseHash().view === 'overview' ? (parseHash().params.get('month') || today().slice(0, 7)) : today().slice(0, 7);
-  for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`, month) });
+  for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`) });
   for (const a of meta.accounts) {
     add('Accounts', a.display_name, a.is_card ? 'cards' : 'settings', () => go('overview', { scope: `acct:${a.id}` }),
-      { hint: a.institution, keywords: `${a.name} ${a.mask ?? ''}`, warm: overviewUrl(`acct:${a.id}`, month) });
+      { hint: a.institution, keywords: `${a.name} ${a.mask ?? ''}`, warm: overviewUrl(`acct:${a.id}`) });
   }
   for (let i = 0; i < 12; i++) {
     const m = shiftMonth(today().slice(0, 7), -i);
-    add('Months', monthLabel(m, true), 'calendar', () => go('overview', { month: m }), { hint: i === 0 ? 'This month' : null, warm: overviewUrl('all', m) });
+    const params = i === 0
+      ? { range: 'this_month' }
+      : i === 1
+        ? { range: 'last_month' }
+        : { range: 'custom', from: `${m}-01`, to: monthEnd(m) };
+    add('Months', monthLabel(m, true), 'calendar', () => go('reports', params), {
+      hint: i === 0 ? 'This month' : null,
+      warm: reportUrl(new URLSearchParams(params)),
+    });
   }
   const report = (label, params, extra = {}) => add('Reports', label, 'reports', () => go('reports', params), { warm: reportUrl(new URLSearchParams(params)), ...extra });
   report('Monthly spending breakdown', { range: 'this_month', type: 'spending' }, { keywords: 'budget spending categories breakdown' });
@@ -6984,6 +7357,7 @@ function paletteSource() {
   report('Income this year', { range: 'ytd', type: 'income' });
   if (status?.plaidEnabled && status?.connections?.length) {
     add('Actions', 'Sync now', 'sync', () => syncNow());
+    add('Actions', 'Pull full bank history', 'sync', () => pullFullHistory(), { keywords: 'backfill timeline transactions plaid history' });
   }
   add('Actions', 'Export transactions (CSV)', 'download', () => triggerCsvDownload(), { keywords: 'export csv download spreadsheet transactions report' });
   add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid connect' });
@@ -7138,17 +7512,17 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape' && editing) setEditing(false);
-  // On the overview, [ and ] step through months.
-  if (currentView === 'overview' && (e.key === '[' || e.key === ']')) {
-    const btn = e.key === '[' ? $('ov-prev') : $('ov-next');
-    if (!btn.disabled) btn.click();
+  // On Reports, [ and ] step through periods.
+  if (currentView === 'reports' && (e.key === '[' || e.key === ']')) {
+    const btn = e.key === '[' ? $('rp-prev') : $('rp-next');
+    if (btn && !btn.disabled) btn.click();
   }
 });
 
 // Hovering a menu item starts loading that page.
 for (const a of document.querySelectorAll('a[data-view]')) {
   a.addEventListener('pointerenter', () => {
-    if (a.dataset.view === 'overview') prefetch(overviewUrl('all', today().slice(0, 7)));
+    if (a.dataset.view === 'overview') prefetch(overviewUrl('all'));
     if (a.dataset.view === 'reports') prefetch(reportUrl(new URLSearchParams()));
     if (a.dataset.view === 'credit') prefetch('/api/credit-profile');
   });
@@ -7156,10 +7530,10 @@ for (const a of document.querySelectorAll('a[data-view]')) {
 for (const a of $('more-sheet').querySelectorAll('a')) a.addEventListener('click', () => $('more-sheet').hidePopover());
 
 // ---------------------------------------------------------------------------
-// Net worth over time (#20)
+// Net worth & account timeline (#20 + full transaction reconstruction)
 
 const nwState = {
-  days: '90',
+  days: 'all',
   accountId: '',
   showBreakdown: true,
 };
@@ -7170,6 +7544,11 @@ function bindNetWorthControls() {
   nwBound = true;
   const ranges = $('nw-ranges');
   if (ranges) {
+    for (const b of ranges.querySelectorAll('button[data-days]')) {
+      const isAct = b.dataset.days === nwState.days;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-pressed', String(isAct));
+    }
     ranges.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-days]');
       if (!btn) return;
@@ -7195,6 +7574,10 @@ function bindNetWorthControls() {
       nwState.showBreakdown = brk.checked;
       renderNetWorthChart().catch((err) => showMessage(err.message, true));
     });
+  }
+  const pullBtn = $('nw-pull-history');
+  if (pullBtn) {
+    pullBtn.addEventListener('click', () => pullFullHistory(pullBtn));
   }
 }
 
@@ -7224,29 +7607,93 @@ async function renderNetWorthChart() {
 
   const title = $('nw-title');
   const metaEl = $('nw-meta');
+  const deltaEl = $('nw-delta');
   const selectedAcct = (data.accounts || []).find((a) => String(a.id) === String(nwState.accountId));
+  const isSingleAccount = Boolean(nwState.accountId);
+  const isLiab = Boolean(selectedAcct?.kind === 'liability');
+
   if (title) {
-    title.textContent = nwState.accountId && selectedAcct
-      ? `${selectedAcct.name} over time`
+    title.textContent = isSingleAccount && selectedAcct
+      ? `${selectedAcct.name} timeline`
       : 'Net worth over time';
   }
-  if (metaEl) {
-    const latestPoint = points.at(-1);
-    const pieces = [];
-    if (data.starts_on) pieces.push(`History starts ${data.starts_on}`);
-    if (latestPoint) {
-      const val = nwState.accountId && selectedAcct
-        ? (selectedAcct.kind === 'liability' ? latestPoint.total_debt_cents : latestPoint.total_assets_cents)
-        : latestPoint.net_worth_cents;
-      pieces.push(`Latest ${money0(val)}`);
+
+  const metricOf = (p) =>
+    isSingleAccount && selectedAcct
+      ? (isLiab ? p.total_debt_cents : p.total_assets_cents)
+      : p.net_worth_cents;
+
+  // Period change pill for the displayed chart window (exclude mid-window new-account step jumps)
+  if (deltaEl) {
+    if (points.length >= 2) {
+      const startVal = metricOf(points[0]);
+      const endVal = metricOf(points[points.length - 1]);
+      const rawDiff = endVal - startVal;
+      const stepDelta = !isSingleAccount
+        ? (data.events || []).reduce((sum, ev) => sum + (ev.date > points[0].date ? (ev.delta_cents || 0) : 0), 0)
+        : 0;
+      const diff = rawDiff - stepDelta;
+      const pctNum = Math.abs(startVal) >= 100 ? (diff / Math.abs(startVal)) * 100 : null;
+      const pctStr = pctNum != null && Math.abs(pctNum) < 300 && stepDelta === 0
+        ? ` (${diff >= 0 ? '+' : '−'}${Math.abs(pctNum).toFixed(1)}%)`
+        : '';
+      const rangeWord = nwState.days === 'all' ? 'all time' : nwState.days === '365' ? '1y' : `${nwState.days}d`;
+      const good = isLiab ? diff < 0 : diff > 0;
+      const bad = isLiab ? diff > 0 : diff < 0;
+      deltaEl.hidden = false;
+      deltaEl.className = `delta ${diff === 0 ? 'muted' : good ? 'good' : bad ? 'bad' : 'muted'}`;
+      deltaEl.textContent = diff === 0 ? `Unchanged (${rangeWord})` : `${signedMoney0(diff)}${pctStr} · ${rangeWord}`;
+    } else {
+      deltaEl.hidden = true;
     }
-    metaEl.textContent = pieces.join(' · ') || 'No balance snapshots recorded yet.';
   }
 
-  const isSingleAccount = Boolean(nwState.accountId);
+  // Update the hero 30-day trend pill inside #ov-balance when we have >= 2 points.
+  const heroDelta = $('ov-nw-delta');
+  if (heroDelta && points.length >= 2) {
+    const latestPt = points[points.length - 1];
+    const cutoff30 = addDays(latestPt.date, -30);
+    let refPt = points[0];
+    for (let idx = points.length - 1; idx >= 0; idx--) {
+      if (points[idx].date <= cutoff30) {
+        refPt = points[idx];
+        break;
+      }
+    }
+    if (refPt && refPt !== latestPt) {
+      const refVal = metricOf(refPt);
+      const curVal = metricOf(latestPt);
+      const diff30 = curVal - refVal;
+      const daysDiff = Math.max(1, Math.round((Date.parse(`${latestPt.date}T12:00:00Z`) - Date.parse(`${refPt.date}T12:00:00Z`)) / 86400000));
+      const winLabel = daysDiff >= 25 ? 'past 30d' : `past ${daysDiff}d`;
+      const good = isLiab ? diff30 < 0 : diff30 > 0;
+      const bad = isLiab ? diff30 > 0 : diff30 < 0;
+      heroDelta.hidden = false;
+      heroDelta.className = `delta ${diff30 === 0 ? 'muted' : good ? 'good' : bad ? 'bad' : 'muted'}`;
+      heroDelta.textContent = diff30 === 0 ? `Unchanged ${winLabel}` : `${signedMoney0(diff30)} ${winLabel}`;
+    }
+  }
+
+  if (metaEl) {
+    const firstPoint = points[0];
+    const latestPoint = points.at(-1);
+    const pieces = [];
+    if (firstPoint && latestPoint) {
+      const span = spanLabel(firstPoint.date, latestPoint.date);
+      pieces.push(`History starts ${shortDate(firstPoint.date)}${span ? ` (${span})` : ''}`);
+    } else if (data.starts_on) {
+      pieces.push(`History starts ${shortDate(data.starts_on)}`);
+    }
+    if (data.has_reconstructed_history && data.reconstructed_before && firstPoint && firstPoint.date < data.reconstructed_before) {
+      pieces.push(`Estimated from transactions before ${shortDate(data.reconstructed_before)}`);
+    } else if (latestPoint) {
+      pieces.push(`Latest ${money0(metricOf(latestPoint))}`);
+    }
+    metaEl.textContent = pieces.join(' · ') || 'No balance history recorded yet.';
+  }
+
   let series;
   if (isSingleAccount) {
-    const isLiab = selectedAcct?.kind === 'liability';
     series = [{
       name: isLiab ? 'Balance owed' : 'Balance',
       className: isLiab ? 'c-debt' : 'c-net',
@@ -7303,7 +7750,7 @@ async function renderNetWorthChart() {
             h('span', { class: 'event-tag', text: ev.date }),
             h('span', {},
               h('strong', { text: ev.raw.name }),
-              ` added (${ev.detail}) — step change marked on chart.`
+              ` started in history (${ev.detail}) — step change marked on chart.`
             )
           )
         )
@@ -7311,23 +7758,23 @@ async function renderNetWorthChart() {
     }
   }
 
-  // Quick account pills to click an account and inspect its balance history.
+  // Quick account pills with each account's timeline span.
   const pillsWrap = $('nw-accounts');
   if (pillsWrap) {
     if (!nwState.accountId && Array.isArray(data.accounts) && data.accounts.length) {
       pillsWrap.replaceChildren(
-        ...data.accounts.map((a) =>
-          h('button', {
+        ...data.accounts.map((a) => {
+          const span = spanLabel(a.history_starts_on);
+          return h('button', {
             type: 'button',
             class: 'nw-acct-pill',
-            text: a.name,
             onclick: () => {
               nwState.accountId = String(a.id);
               if ($('nw-account')) $('nw-account').value = nwState.accountId;
               renderNetWorthChart().catch((err) => showMessage(err.message, true));
             },
-          })
-        )
+          }, a.name, span ? h('small', { class: 'muted', text: span }) : null);
+        })
       );
     } else if (nwState.accountId) {
       pillsWrap.replaceChildren(
@@ -7344,6 +7791,22 @@ async function renderNetWorthChart() {
       );
     } else {
       pillsWrap.replaceChildren();
+    }
+  }
+
+  // History utility bar: 1-click Plaid full-history backfill & older statement import.
+  const histBar = $('nw-history-bar');
+  const histNote = $('nw-history-note');
+  const pullBtn = $('nw-pull-history');
+  if (histBar && histNote && pullBtn) {
+    const hasAccounts = Array.isArray(data.accounts) && data.accounts.length > 0;
+    const canPullPlaid = Boolean(status?.plaidEnabled && (status?.connections?.length > 0));
+    histBar.hidden = !hasAccounts;
+    pullBtn.hidden = !canPullPlaid;
+    if (hasAccounts) {
+      histNote.textContent = data.has_reconstructed_history
+        ? 'Past balances are rebuilt from posted transactions. Want even older years?'
+        : 'Timeline grows with every sync and imported statement.';
     }
   }
 }

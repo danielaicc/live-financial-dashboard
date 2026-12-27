@@ -516,9 +516,14 @@
     for (let k = 1; k < labelCount - 1; k++) {
       labelIndices.add(Math.round((k / (labelCount - 1)) * (points.length - 1)));
     }
+    const spansYears = points.length > 1 && points[0].date.slice(0, 4) !== points[points.length - 1].date.slice(0, 4);
     const fmtDate = (iso) => {
       const [yy, mm, dd] = iso.split('-').map(Number);
-      return new Date(Date.UTC(yy, mm - 1, dd)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+      const dt = new Date(Date.UTC(yy, mm - 1, dd));
+      if (spansYears) {
+        return `${dt.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' })} '${String(yy).slice(2)}`;
+      }
+      return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
     };
     for (const idx of [...labelIndices].sort((a, b) => a - b)) {
       const anchor = idx === 0 ? 'start' : idx === points.length - 1 ? 'end' : 'middle';
