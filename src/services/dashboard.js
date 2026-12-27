@@ -114,10 +114,18 @@ export function balanceHistory(db, environment, { days = 90, accountId, today = 
   return balanceHistoryDetailed(db, environment, { days, accountId, today }).points;
 }
 
+const RECONSTRUCTABLE_GROUPS = new Set(['cash', 'credit_cards', 'loans']);
+
 /**
  * Full balance history payload including all balance-sheet buckets, the date
  * history starts, and events marking accounts that first appeared part-way
  * through the series (so charts can explain step changes instead of faking gains).
+ *
+ * For transaction-driven accounts (checking/savings, credit cards, loans),
+ * daily balances earlier than the first saved balance snapshot — as well as
+ * gaps between snapshots — are reconstructed from posted transactions so an
+ * account's timeline spans as far back as its transaction history rather than
+ * starting only on the day the account was added.
  */
 export function balanceHistoryDetailed(db, environment, { days = 90, accountId, manual = null, today = localDate() } = {}) {
   const filterId = accountId != null && accountId !== '' ? Number(accountId) : null;
@@ -130,6 +138,11 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
     return {
       points: [],
       starts_on: null,
+      first_snapshot_on: null,
+      has_reconstructed_history: false,
+      reconstructed_before: null,
+      period_change_cents: 0,
+      period_change_pct: null,
       events: [],
       current_net_worth_cents: -owedToPeopleCents,
       accounts: [],
@@ -138,7 +151,7 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const placeholders = ids.map(() => '?').join(',');
 
-  const snaps = db
+  const rawSnaps = db
     .prepare(
       `SELECT account_id, as_of_date, current_cents FROM balance_snapshots
         WHERE account_id IN (${placeholders}) AND as_of_date <= ?
@@ -146,10 +159,129 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
     )
     .all(...ids, today);
 
-  // Track the true first appearance of every account in the DB.
+  const txDays = db
+    .prepare(
+      `SELECT account_id, date, SUM(amount_cents) AS net_cents, COUNT(*) AS tx_count
+         FROM transactions
+        WHERE account_id IN (${placeholders}) AND pending = 0 AND date <= ?
+        GROUP BY account_id, date
+        ORDER BY account_id, date`
+    )
+    .all(...ids, today);
+
+  const realSnapsByAccount = new Map();
+  let firstSnapshotOn = null;
+  for (const s of rawSnaps) {
+    if (s.current_cents == null) continue;
+    if (!firstSnapshotOn || s.as_of_date < firstSnapshotOn) firstSnapshotOn = s.as_of_date;
+    let list = realSnapsByAccount.get(s.account_id);
+    if (!list) {
+      list = [];
+      realSnapsByAccount.set(s.account_id, list);
+    }
+    // Keep the last snapshot if multiple rows ever share a date.
+    if (list.length && list[list.length - 1].as_of_date === s.as_of_date) {
+      list[list.length - 1] = s;
+    } else {
+      list.push(s);
+    }
+  }
+
+  const txDaysByAccount = new Map();
+  const txMetaByAccount = new Map();
+  for (const row of txDays) {
+    let list = txDaysByAccount.get(row.account_id);
+    if (!list) {
+      list = [];
+      txDaysByAccount.set(row.account_id, list);
+    }
+    list.push(row);
+    const meta = txMetaByAccount.get(row.account_id);
+    if (!meta) {
+      txMetaByAccount.set(row.account_id, { firstDate: row.date, count: row.tx_count });
+    } else {
+      meta.count += row.tx_count;
+    }
+  }
+
+  const effectiveSnaps = [];
+  const accountTimelineMeta = new Map();
+  let hasReconstructedHistory = false;
+  let reconstructedBefore = null;
+
+  for (const acct of accounts) {
+    const group = accountGroup(acct);
+    const canReconstruct = RECONSTRUCTABLE_GROUPS.has(group);
+    const realSnaps = realSnapsByAccount.get(acct.id) ?? [];
+    const anchors = realSnaps.length
+      ? realSnaps
+      : acct.current_cents != null
+        ? [{ account_id: acct.id, as_of_date: acct.balance_date && acct.balance_date <= today ? acct.balance_date : today, current_cents: acct.current_cents }]
+        : [];
+    const acctTxDays = txDaysByAccount.get(acct.id) ?? [];
+    const txMeta = txMetaByAccount.get(acct.id) ?? { firstDate: null, count: 0 };
+    const firstRealDate = realSnaps[0]?.as_of_date ?? anchors[0]?.as_of_date ?? null;
+
+    const acctEffective = anchors.map((s) => ({
+      account_id: acct.id,
+      as_of_date: s.as_of_date,
+      current_cents: s.current_cents,
+      reconstructed: false,
+    }));
+
+    let isReconstructed = false;
+
+    if (canReconstruct && anchors.length > 0 && acctTxDays.length > 0) {
+      // Transactions use +amount_cents for money IN and -amount_cents for money OUT:
+      //   asset (checking/savings): bal(D) = bal(D-1) + net(D)  => bal(D-1) = bal(D) - net(D)
+      //   liability (card/loan):    owed(D) = owed(D-1) - net(D) => owed(D-1) = owed(D) + net(D)
+      const sign = acct.kind === 'liability' ? -1 : 1;
+      const txByDate = new Map(acctTxDays.map((r) => [r.date, r.net_cents]));
+
+      // Reconstruct backward prior to the earliest anchor snapshot.
+      const s0 = anchors[0];
+      const strictlyBefore = acctTxDays.filter((r) => r.date < s0.as_of_date);
+      if (strictlyBefore.length > 0) {
+        isReconstructed = true;
+        hasReconstructedHistory = true;
+        if (!reconstructedBefore || s0.as_of_date > reconstructedBefore) {
+          reconstructedBefore = s0.as_of_date;
+        }
+        let bal = s0.current_cents;
+        if (txByDate.has(s0.as_of_date)) {
+          bal -= sign * txByDate.get(s0.as_of_date);
+        }
+        for (let k = strictlyBefore.length - 1; k >= 0; k--) {
+          acctEffective.push({
+            account_id: acct.id,
+            as_of_date: strictlyBefore[k].date,
+            current_cents: bal,
+            reconstructed: true,
+          });
+          bal -= sign * strictlyBefore[k].net_cents;
+        }
+      }
+    }
+
+    acctEffective.sort((a, b) => (a.as_of_date < b.as_of_date ? -1 : a.as_of_date > b.as_of_date ? 1 : 0));
+    accountTimelineMeta.set(acct.id, {
+      history_starts_on: acctEffective[0]?.as_of_date ?? null,
+      first_snapshot_date: firstRealDate,
+      first_transaction_date: txMeta.firstDate,
+      transaction_count: txMeta.count,
+      is_reconstructed: isReconstructed,
+    });
+    effectiveSnaps.push(...acctEffective);
+  }
+
+  effectiveSnaps.sort((a, b) =>
+    a.as_of_date !== b.as_of_date ? (a.as_of_date < b.as_of_date ? -1 : 1) : a.account_id - b.account_id
+  );
+
+  // Track the first effective appearance of every account in the timeline.
   const firstSeenByAccount = new Map();
   let globalStartsOn = null;
-  for (const s of snaps) {
+  for (const s of effectiveSnaps) {
     if (s.current_cents == null) continue;
     if (!globalStartsOn || s.as_of_date < globalStartsOn) globalStartsOn = s.as_of_date;
     if (!firstSeenByAccount.has(s.account_id)) {
@@ -177,9 +309,9 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
   const points = [];
   for (let d = 0; d < n; d++) {
     const date = addDays(start, d);
-    while (i < snaps.length && snaps[i].as_of_date <= date) {
-      if (snaps[i].current_cents != null) {
-        latest.set(snaps[i].account_id, snaps[i].current_cents);
+    while (i < effectiveSnaps.length && effectiveSnaps[i].as_of_date <= date) {
+      if (effectiveSnaps[i].current_cents != null) {
+        latest.set(effectiveSnaps[i].account_id, effectiveSnaps[i].current_cents);
       }
       i++;
     }
@@ -205,7 +337,7 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
   const events = [];
   if (globalStartsOn && windowStart) {
     for (const [acctId, info] of firstSeenByAccount.entries()) {
-      // Flag accounts added after history started so jumps are explained clearly.
+      // Flag accounts whose timeline starts after overall history began so step changes are explained.
       if (info.date > globalStartsOn && info.date >= windowStart && info.date <= today) {
         const acct = byId.get(acctId);
         const signedDelta = acct.kind === 'liability' ? -info.cents : info.cents;
@@ -223,18 +355,39 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
   }
 
   const currentSheet = balanceSheet(accounts, owedToPeopleCents);
+  const firstPt = points[0] ?? null;
+  const lastPt = points[points.length - 1] ?? null;
+  const periodChangeCents = firstPt && lastPt ? lastPt.net_worth_cents - firstPt.net_worth_cents : 0;
+  const periodChangePct =
+    firstPt && lastPt && Math.abs(firstPt.net_worth_cents) > 0
+      ? Number(((periodChangeCents / Math.abs(firstPt.net_worth_cents)) * 100).toFixed(1))
+      : null;
+
   return {
     points,
     starts_on: globalStartsOn,
+    first_snapshot_on: firstSnapshotOn,
+    has_reconstructed_history: hasReconstructedHistory,
+    reconstructed_before: reconstructedBefore,
+    period_change_cents: periodChangeCents,
+    period_change_pct: periodChangePct,
     events,
     current_net_worth_cents: currentSheet.net_worth_cents,
-    accounts: accounts.map((a) => ({
-      id: a.id,
-      name: displayName(a),
-      group: accountGroup(a),
-      kind: a.kind,
-      balance_cents: a.current_cents,
-    })),
+    accounts: accounts.map((a) => {
+      const meta = accountTimelineMeta.get(a.id) ?? {};
+      return {
+        id: a.id,
+        name: displayName(a),
+        group: accountGroup(a),
+        kind: a.kind,
+        balance_cents: a.current_cents,
+        history_starts_on: meta.history_starts_on ?? null,
+        first_snapshot_date: meta.first_snapshot_date ?? null,
+        first_transaction_date: meta.first_transaction_date ?? null,
+        transaction_count: meta.transaction_count ?? 0,
+        is_reconstructed: Boolean(meta.is_reconstructed),
+      };
+    }),
   };
 }
 

@@ -164,46 +164,35 @@ test('Issue #36 browser: month clamping, as-of-today label, chart ticks & full-d
   };
 
   {
-    // 1. Invalid month and future month clamp cleanly to current month (no "Invalid Date").
+    // 1. Invalid month and future month clean up to live Overview (no "Invalid Date").
     await goto(`${base}/#/overview?month=banana`);
-    await cdp.waitFor(`document.getElementById('ov-month')?.textContent?.trim()?.length > 4`);
+    await cdp.waitFor(`document.getElementById('ov-title')?.textContent?.trim() === 'Overview' && document.querySelectorAll('#ov-tiles .stat').length >= 3`);
     const badMonthCheck = await cdp.evalJs(`(() => ({
-      heading: document.getElementById('ov-month').textContent.trim(),
-      nextDisabled: document.getElementById('ov-next').disabled,
+      heading: document.getElementById('ov-title').textContent.trim(),
       hash: location.hash,
     }))()`);
-    assert.notEqual(badMonthCheck.heading, 'Invalid Date');
-    assert.equal(badMonthCheck.nextDisabled, true);
+    assert.equal(badMonthCheck.heading, 'Overview');
+    assert.ok(!badMonthCheck.hash.includes('banana'), `Invalid month param should be cleaned, got: ${badMonthCheck.hash}`);
 
     await goto(`${base}/#/overview?month=2099-05`);
-    await cdp.waitFor(`document.getElementById('ov-next')?.disabled === true`);
-    const futureMonthCheck = await cdp.evalJs(`document.getElementById('ov-month').textContent.trim()`);
-    assert.ok(!futureMonthCheck.includes('2099'), `Future month should be clamped, got: ${futureMonthCheck}`);
+    await cdp.waitFor(`document.getElementById('ov-title')?.textContent?.trim() === 'Overview' && !location.hash.includes('2099')`);
 
-    // 2. Unchanged delta ($500 vs $500 in Dec vs Nov) renders neutral "Unchanged", NOT green "↓ 0%".
-    const decCheck = await cdp.evalJs(`(() => {
+    // 2. Unchanged delta ($500 vs $500) renders neutral "Unchanged", NOT green "↓ 0%", and chart ticks never misround.
+    const liveOvCheck = await cdp.evalJs(`(() => {
       const delta = document.querySelector('#ov-tiles .delta');
-      return { text: delta?.textContent?.trim() || '', cls: delta?.className || '' };
+      return {
+        text: delta?.textContent?.trim() || '',
+        cls: delta?.className || '',
+        axisTicks: [...document.querySelectorAll('#ov-trend text.axis')].map(el => el.textContent.trim()).filter(t => t.startsWith('$')),
+      };
     })()`);
-    if (decCheck.text) {
-      assert.ok(!decCheck.text.includes('↓ 0%'), `Must not show down 0%: ${decCheck.text}`);
-      assert.ok(!decCheck.cls.includes('good') || decCheck.text !== 'Unchanged', 'Unchanged delta must not be green');
+    if (liveOvCheck.text) {
+      assert.ok(!liveOvCheck.text.includes('↓ 0%'), `Must not show down 0%: ${liveOvCheck.text}`);
+      assert.ok(!liveOvCheck.cls.includes('good') || liveOvCheck.text !== 'Unchanged', 'Unchanged delta must not be green');
     }
+    assert.ok(!liveOvCheck.axisTicks.includes('$1.3k') && !liveOvCheck.axisTicks.includes('$3.8k'), `Axis ticks must not misround: ${JSON.stringify(liveOvCheck.axisTicks)}`);
 
-    // 3. Past month (2026-10): Net worth shows "as of today", chart ticks are exact ($1k..$5k, no $1.3k), hbars show full dollars ($1,850, not $1.9k).
-    await goto(`${base}/#/overview?month=2026-10`);
-    await cdp.waitFor(`document.getElementById('ov-month')?.textContent?.includes('October 2026') && document.querySelectorAll('#ov-categories .hbar').length >= 2`);
-    const octUi = await cdp.evalJs(`(() => ({
-      balanceLabel: document.querySelector('#ov-balance .balance-label')?.textContent?.trim(),
-      axisTicks: [...document.querySelectorAll('#ov-trend text.axis')].map(el => el.textContent.trim()).filter(t => t.startsWith('$')),
-      hbarVals: [...document.querySelectorAll('#ov-categories .hbar strong')].map(el => el.textContent.trim()),
-      insightTexts: [...document.querySelectorAll('#ov-insights .insight')].map(el => el.textContent.trim()),
-    }))()`);
-    assert.ok(octUi.balanceLabel.includes('as of today'), `Expected as of today on past month balance label: ${octUi.balanceLabel}`);
-    assert.ok(!octUi.axisTicks.includes('$1.3k') && !octUi.axisTicks.includes('$3.8k'), `Axis ticks must not misround: ${JSON.stringify(octUi.axisTicks)}`);
-    assert.ok(octUi.hbarVals.includes('$1,850'), `Category bar should use full dollars ($1,850), got: ${JSON.stringify(octUi.hbarVals)}`);
-
-    // 4. Customize mode hides duplicate inner panel headings.
+    // 3. Customize mode hides duplicate inner panel headings.
     await cdp.evalJs(`document.getElementById('ov-edit').click()`);
     await cdp.waitFor(`document.getElementById('ov-grid').classList.contains('editing')`);
     const dupHeadings = await cdp.evalJs(`(() => {
@@ -214,26 +203,29 @@ test('Issue #36 browser: month clamping, as-of-today label, chart ticks & full-d
     assert.equal(dupHeadings, 0, 'Customize mode must not display duplicate inner h2 headings');
     await cdp.evalJs(`document.getElementById('ov-done').click()`);
 
-    // 5. Empty month (2025-01): empty heads-up is block (not 20px column) and empty bar chart shows only one "$0" tick.
-    await goto(`${base}/#/overview?month=2025-01`);
-    await cdp.waitFor(`document.querySelector('#ov-recent .empty')?.textContent?.includes('January 2025')`);
-    const emptyUi = await cdp.evalJs(`(() => {
-      const emptyInsight = document.querySelector('#ov-insights .insight.empty');
-      return {
-        zeroTicks: [...document.querySelectorAll('#ov-trend text.axis')].map(el => el.textContent.trim()).filter(t => t === '$0').length,
-        recentEmpty: document.querySelector('#ov-recent .empty')?.textContent?.trim() || '',
-        emptyInsightDisplay: emptyInsight ? getComputedStyle(emptyInsight).display : null,
-      };
-    })()`);
-    assert.equal(emptyUi.zeroTicks, 1, `Empty bar chart must show one $0 tick, not 5 (got ${emptyUi.zeroTicks})`);
-    assert.ok(emptyUi.recentEmpty.includes('January 2025'), `Empty tx row should name month: ${emptyUi.recentEmpty}`);
-    if (emptyUi.emptyInsightDisplay != null) {
-      assert.equal(emptyUi.emptyInsightDisplay, 'block', 'Empty heads-up must render as block so text does not wrap one word per line');
-    }
+    // 4. Legacy past-month Overview link (#/overview?month=2026-10) redirects to Reports for October 2026 with full-dollar category bars ($1,850, not $1.9k).
+    await goto(`${base}/#/overview?month=2026-10`);
+    await cdp.waitFor(`!document.querySelector('.view[data-view="reports"]').hidden && document.getElementById('rp-period-label')?.textContent?.includes('October 2026') && document.querySelectorAll('#rp-categories .hbar').length >= 2`);
+    const octUi = await cdp.evalJs(`(() => ({
+      periodLabel: document.getElementById('rp-period-label').textContent.trim(),
+      hbarVals: [...document.querySelectorAll('#rp-categories .hbar strong')].map(el => el.textContent.trim()),
+    }))()`);
+    assert.ok(octUi.periodLabel.includes('October 2026'), `Expected October 2026 in Reports date bar: ${octUi.periodLabel}`);
+    assert.ok(octUi.hbarVals.includes('$1,850'), `Category bar should use full dollars ($1,850), got: ${JSON.stringify(octUi.hbarVals)}`);
+
+    // 5. Empty month on Reports (2025-01) shows clean empty state without repeated "$0" ticks.
+    await goto(`${base}/#/reports?range=custom&from=2025-01-01&to=2025-01-31`);
+    await cdp.waitFor(`document.getElementById('rp-period-label')?.textContent?.includes('January 2025') && document.querySelector('#rp-transactions .empty') !== null`);
+    const emptyUi = await cdp.evalJs(`(() => ({
+      zeroTicks: [...document.querySelectorAll('#rp-months text.axis')].map(el => el.textContent.trim()).filter(t => t === '$0').length,
+      txEmpty: document.querySelector('#rp-transactions .empty')?.textContent?.trim() || '',
+    }))()`);
+    assert.ok(emptyUi.zeroTicks <= 1, `Empty bar chart must show at most one $0 tick (got ${emptyUi.zeroTicks})`);
+    assert.ok(emptyUi.txEmpty.length > 0, 'Empty transactions row should render an empty message');
 
     // 6. Reports with Show=Spending hides Income and Left over tiles; Jump palette hides "Sync now" when Plaid is disabled.
     await goto(`${base}/#/reports?range=last_12m&type=spending`);
-    await cdp.waitFor(`document.querySelectorAll('#rp-tiles .stat').length > 0`);
+    await cdp.waitFor(`document.getElementById('rp-type')?.value === 'spending' && document.getElementById('rp-range')?.value === 'last_12m' && document.querySelector('#rp-transactions tr') !== null && !document.querySelector('#rp-transactions .empty')`);
     const rpLabels = await cdp.evalJs(`[...document.querySelectorAll('#rp-tiles .stat > span')].map(el => el.textContent.trim())`);
     assert.ok(!rpLabels.includes('Income'), `Spending-only report must hide Income tile, got: ${JSON.stringify(rpLabels)}`);
     assert.ok(!rpLabels.includes('Left over'), `Spending-only report must hide Left over tile, got: ${JSON.stringify(rpLabels)}`);

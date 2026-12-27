@@ -15,20 +15,41 @@ export const localDate = (d = new Date()) =>
  * Pulls the latest accounts, balances and transactions for one connection
  * and saves them. Safe to run as often as you like: transactions are
  * fetched incrementally with Plaid's /transactions/sync cursor.
+ *
+ * When `fullHistory: true`, asks Plaid to refresh transactions (best-effort)
+ * and re-pages from scratch (`cursor = undefined`) so up to 730 days of
+ * available bank history are backfilled without deleting older local rows.
  */
-export async function syncConnection(db, plaid, connectionId, { now = new Date(), forceLiabilities = false } = {}) {
+export async function syncConnection(
+  db,
+  plaid,
+  connectionId,
+  { now = new Date(), forceLiabilities = false, fullHistory = false } = {}
+) {
   const conn = db.prepare('SELECT * FROM connections WHERE id = ?').get(connectionId);
   if (!conn) throw new Error(`No connection with id ${connectionId}`);
 
   const runId = db.prepare('INSERT INTO sync_runs (connection_id) VALUES (?)').run(conn.id).lastInsertRowid;
 
   try {
+    let refreshed = false;
+    if (fullHistory && typeof plaid.refreshTransactions === 'function') {
+      try {
+        await plaid.refreshTransactions(conn.access_token);
+        refreshed = true;
+      } catch {
+        // Best-effort: some institutions or plans reject /transactions/refresh;
+        // still re-pull all available pages from cursor undefined.
+      }
+    }
     const accounts = await plaid.getAccounts(conn.access_token);
-    const { pages, nextCursor, updateStatus } = await fetchAllTransactionPages(plaid, conn);
+    const { pages, nextCursor, updateStatus } = await fetchAllTransactionPages(plaid, conn, {
+      resetCursor: fullHistory,
+    });
 
     const counts = db.transaction(() => {
       saveAccounts(db, conn.id, accounts, localDate(now));
-      const c = applyTransactionPages(db, conn.id, pages);
+      const c = applyTransactionPages(db, conn.id, pages, { preserveRemoved: fullHistory });
       db.prepare(
         `UPDATE connections
             SET sync_cursor = ?, status = 'active', last_error_code = NULL,
@@ -53,7 +74,16 @@ export async function syncConnection(db, plaid, connectionId, { now = new Date()
       ? await syncLiabilities(db, plaid, conn, { force: forceLiabilities, now })
       : { status: conn.liabilities_status ?? null, skipped: true };
 
-    return { connectionId: conn.id, ok: true, accounts: accounts.length, updateStatus, ...counts, liabilities };
+    return {
+      connectionId: conn.id,
+      ok: true,
+      accounts: accounts.length,
+      updateStatus,
+      historyComplete: updateStatus === 'HISTORICAL_UPDATE_COMPLETE',
+      ...(fullHistory ? { fullHistory: true, refreshed } : {}),
+      ...counts,
+      liabilities,
+    };
   } catch (err) {
     const code = err instanceof PlaidApiError ? err.code : null;
     const status = code && REAUTH_ERROR_CODES.has(code) ? 'needs_reauth' : 'error';
@@ -68,13 +98,20 @@ export async function syncConnection(db, plaid, connectionId, { now = new Date()
   }
 }
 
-/** Syncs every connection for the current Plaid environment, one at a time. */
-export async function syncAll(db, plaid, opts) {
+/** Syncs every connection (or one targeted connectionId) for the current Plaid environment. */
+export async function syncAll(db, plaid, opts = {}) {
   if (plaid.enabled === false) return [];
-  const ids = db
-    .prepare(`SELECT id FROM connections WHERE provider = 'plaid' AND environment = ? ORDER BY id`)
-    .pluck()
-    .all(plaid.env);
+  const targetId = opts?.connectionId != null ? Number(opts.connectionId) : null;
+  const ids =
+    targetId != null
+      ? db
+          .prepare(`SELECT id FROM connections WHERE provider = 'plaid' AND environment = ? AND id = ? ORDER BY id`)
+          .pluck()
+          .all(plaid.env, targetId)
+      : db
+          .prepare(`SELECT id FROM connections WHERE provider = 'plaid' AND environment = ? ORDER BY id`)
+          .pluck()
+          .all(plaid.env);
   const results = [];
   for (const id of ids) results.push(await syncConnection(db, plaid, id, opts));
   return results;
@@ -82,13 +119,14 @@ export async function syncAll(db, plaid, opts) {
 
 /**
  * Reads every page from /transactions/sync before writing anything, as Plaid
- * recommends. If the data changes mid-way, start over from the saved cursor.
+ * recommends. If the data changes mid-way, start over from the saved cursor
+ * (or from scratch when `resetCursor` is true).
  */
-async function fetchAllTransactionPages(plaid, conn) {
+async function fetchAllTransactionPages(plaid, conn, { resetCursor = false } = {}) {
   for (let attempt = 0; ; attempt++) {
     try {
       const pages = [];
-      let cursor = conn.sync_cursor || undefined;
+      let cursor = resetCursor ? undefined : conn.sync_cursor || undefined;
       let page;
       do {
         page = await plaid.syncTransactions(conn.access_token, cursor);
@@ -152,7 +190,7 @@ function saveAccounts(db, connectionId, accounts, asOfDate) {
   }
 }
 
-function applyTransactionPages(db, connectionId, pages) {
+function applyTransactionPages(db, connectionId, pages, { preserveRemoved = false } = {}) {
   const accountIdFor = db.prepare(
     'SELECT id FROM accounts WHERE connection_id = ? AND provider_account_id = ?'
   );
@@ -206,7 +244,9 @@ function applyTransactionPages(db, connectionId, pages) {
   for (const page of pages) {
     for (const t of page.added) if (save(t)) counts.added++;
     for (const t of page.modified) if (save(t)) counts.modified++;
-    for (const r of page.removed) counts.removed += remove.run(r.transaction_id, connectionId).changes;
+    if (!preserveRemoved) {
+      for (const r of page.removed) counts.removed += remove.run(r.transaction_id, connectionId).changes;
+    }
   }
   return counts;
 }

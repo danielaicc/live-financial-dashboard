@@ -260,6 +260,11 @@ export function createFakePlaid({ env = 'sandbox', enabled = true } = {}) {
       }
       return { modified: [], removed: [], updateStatus: 'HISTORICAL_UPDATE_COMPLETE', ...page };
     },
+    async refreshTransactions(accessToken) {
+      fake.calls.push(['refreshTransactions', accessToken]);
+      fake.maybeThrow('refreshTransactions');
+      return { refreshed: true };
+    },
   };
   return fake;
 }

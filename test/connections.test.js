@@ -216,7 +216,7 @@ test('browser UI: bank connection rename, manual account rename, conspicuous Add
     // 1. Desktop (1280x900): conspicuous Add account buttons on Overview & Cards, plus Rename flow.
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Page.navigate', { url: `${base}/#/overview` });
-    await cdp.waitFor(`document.querySelector('[data-view="overview"]')?.hidden === false && (document.querySelector('#ov-month')?.textContent?.trim()?.length ?? 0) > 0`);
+    await cdp.waitFor(`document.querySelector('[data-view="overview"]')?.hidden === false && (document.querySelector('#ov-live-meta')?.textContent?.trim()?.length ?? 0) > 0`);
 
     const desktopOv = await cdp.evalJs(`(() => {
       const vis = (sel) => {

@@ -62,8 +62,8 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
     const ov390 = await cdp.evalJs(`(() => {
       const catTd = document.querySelector('#ov-recent tr td:nth-child(3)');
       const rects = {
-        prev: document.getElementById('ov-prev').getBoundingClientRect(),
-        next: document.getElementById('ov-next').getBoundingClientRect(),
+        addAcct: document.getElementById('ov-add-account').getBoundingClientRect(),
+        reports: document.getElementById('ov-reports-link').getBoundingClientRect(),
         search: document.querySelector('.topbar [data-open-palette]').getBoundingClientRect(),
         seeAll: document.getElementById('ov-see-all').getBoundingClientRect(),
         scopeSelect: document.getElementById('ov-scope').getBoundingClientRect(),
@@ -77,9 +77,9 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
         catHeight: catTd ? catTd.getBoundingClientRect().height : 0,
         catText: catTd ? catTd.textContent.trim() : '',
         minTargets: {
-          prevH: rects.prev.height,
-          prevW: rects.prev.width,
-          nextH: rects.next.height,
+          addAcctH: rects.addAcct.height,
+          reportsH: rects.reports.height,
+          reportsW: rects.reports.width,
           searchH: rects.search.height,
           searchW: rects.search.width,
           seeAllH: rects.seeAll.height,
@@ -92,12 +92,12 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
     assert.ok(ov390.scopeFontPx >= 16, `Phone form inputs must be >= 16px to prevent iOS zoom (got ${ov390.scopeFontPx})`);
     assert.notEqual(ov390.catDisplay, 'none', 'Transaction Category column must remain visible on phone');
     assert.ok(ov390.catHeight > 0 && ov390.catText.length > 0, `Category cell must render visible text (got "${ov390.catText}")`);
-    assert.ok(ov390.minTargets.prevH >= 44 && ov390.minTargets.prevW >= 44, `Month prev arrow must be >= 44px (${JSON.stringify(ov390.minTargets)})`);
-    assert.ok(ov390.minTargets.nextH >= 44, 'Month next arrow must be >= 44px');
+    assert.ok(ov390.minTargets.addAcctH >= 44, `Add account button must be >= 44px (${JSON.stringify(ov390.minTargets)})`);
+    assert.ok(ov390.minTargets.reportsH >= 44 && ov390.minTargets.reportsW >= 44, `Reports link must be >= 44px (${JSON.stringify(ov390.minTargets)})`);
     assert.ok(ov390.minTargets.searchH >= 44 && ov390.minTargets.searchW >= 44, 'Search icon button must be >= 44px');
     assert.ok(ov390.minTargets.seeAllH >= 44, 'See all link must be >= 44px tall on phone');
 
-    // 2. Touch interaction on bar chart: first tap inspects tooltip without navigating; second tap navigates.
+    // 2. Touch interaction on bar chart: first tap inspects tooltip without navigating; second tap opens that month in Reports.
     const touchChart = await cdp.evalJs(`(() => {
       const hashBefore = location.hash;
       const cols = [...document.querySelectorAll('#ov-trend .col')];
@@ -117,7 +117,7 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
     assert.equal(touchChart.afterFirst.tipVisible, true, 'First touch tap on bar must show tooltip');
     assert.ok(touchChart.afterFirst.tipText.includes('Tap again to open'), `Touch tooltip should explain second tap: ${touchChart.afterFirst.tipText}`);
     assert.equal(touchChart.afterFirst.hash, touchChart.hashBefore, 'First touch tap must not immediately navigate away');
-    assert.notEqual(touchChart.hashAfterSecond, touchChart.hashBefore, 'Second touch tap on same column should navigate to that month');
+    assert.ok(touchChart.hashAfterSecond.startsWith('#/reports'), `Second touch tap on month bar should open that month in Reports (got ${touchChart.hashAfterSecond})`);
 
     // 3. Toasts on phone: max 1 toast visible at a time, and dismiss button >= 44px.
     const toastCheck = await cdp.evalJs(`(() => {
@@ -142,21 +142,30 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
     })()`);
     assert.ok(themeRect.w >= 44 && themeRect.h >= 44, `Theme buttons must be >= 44x44px (got ${themeRect.w}x${themeRect.h})`);
 
-    // 5. Reports at 390px and 320px: filters start collapsed behind toggle, expanding keeps all inputs inside viewport with 16px text.
+    // 5. Reports at 390px and 320px: Date Bar visible with >=44px arrows, filters start collapsed behind toggle, expanding keeps all inputs inside viewport with 16px text.
     for (const w of [390, 320]) {
       await setViewport(w, 844, true);
       await goto(`${base}/#/reports?range=last_12m`);
       await cdp.waitFor(`document.querySelectorAll('#rp-tiles .stat').length > 0 && document.querySelectorAll('#rp-transactions tr').length > 0`);
-      const collapsed = await cdp.evalJs(`(() => ({
-        toggleVisible: getComputedStyle(document.getElementById('rp-filters-toggle')).display !== 'none',
-        bodyDisplay: getComputedStyle(document.getElementById('rp-filters-body')).display,
-        overflow: document.documentElement.scrollWidth > window.innerWidth,
-        catVisible: getComputedStyle(document.querySelector('#rp-transactions tr td:nth-child(3)')).display !== 'none',
-      }))()`);
+      const collapsed = await cdp.evalJs(`(() => {
+        const prev = document.getElementById('rp-prev').getBoundingClientRect();
+        const next = document.getElementById('rp-next').getBoundingClientRect();
+        return {
+          toggleVisible: getComputedStyle(document.getElementById('rp-filters-toggle')).display !== 'none',
+          bodyDisplay: getComputedStyle(document.getElementById('rp-filters-body')).display,
+          overflow: document.documentElement.scrollWidth > window.innerWidth,
+          catVisible: getComputedStyle(document.querySelector('#rp-transactions tr td:nth-child(3)')).display !== 'none',
+          prevW: prev.width,
+          prevH: prev.height,
+          nextH: next.height,
+        };
+      })()`);
       assert.equal(collapsed.toggleVisible, true, `Filters toggle must show at ${w}px`);
       assert.equal(collapsed.bodyDisplay, 'none', `Filters body should start collapsed at ${w}px`);
       assert.equal(collapsed.overflow, false, `Reports (collapsed) must not overflow at ${w}px`);
       assert.equal(collapsed.catVisible, true, `Reports tx Category must be visible at ${w}px`);
+      assert.ok(collapsed.prevW >= 44 && collapsed.prevH >= 44, `Reports period prev arrow must be >= 44px at ${w}px`);
+      assert.ok(collapsed.nextH >= 44, `Reports period next arrow must be >= 44px at ${w}px`);
 
       await cdp.evalJs(`document.getElementById('rp-filters-toggle').click()`);
       const expanded = await cdp.evalJs(`(() => {

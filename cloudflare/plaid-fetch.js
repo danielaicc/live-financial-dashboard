@@ -207,6 +207,11 @@ export function createPlaidClient({
         updateStatus: data.transactions_update_status,
       };
     },
+
+    async refreshTransactions(accessToken, opts = {}) {
+      await call('/transactions/refresh', { access_token: accessToken }, opts);
+      return { refreshed: true };
+    },
   };
 }
 
@@ -292,5 +297,6 @@ export function createDisabledPlaidClient(env = 'production') {
     getAccounts: off,
     getLiabilities: off,
     syncTransactions: off,
+    refreshTransactions: off,
   };
 }

@@ -142,15 +142,16 @@
 
       <!-- OVERVIEW -->
       <div class="view" data-view="overview" hidden>
-        <div class="page-head">
-          <div class="month-nav">
-            <button type="button" class="icon-btn" id="ov-prev" aria-label="Previous month"><svg class="icon"><use href="#i-left"/></svg></button>
-            <h1 id="ov-month" aria-live="polite">&nbsp;</h1>
-            <button type="button" class="icon-btn" id="ov-next" aria-label="Next month"><svg class="icon"><use href="#i-right"/></svg></button>
+        <div class="page-head ov-head">
+          <div class="ov-heading">
+            <h1 id="ov-title">Overview</h1>
+            <p id="ov-live-meta" class="ov-live-meta muted" aria-live="polite"></p>
           </div>
           <div class="head-actions">
             <label class="picker"><span class="sr-only">Show</span><select id="ov-scope" class="scope-select"></select></label>
+            <button type="button" id="ov-sync" class="ghost" hidden><svg class="icon" aria-hidden="true"><use href="#i-sync"/></svg><span>Sync</span></button>
             <button type="button" id="ov-add-account" class="add-account-btn" data-add-account><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add account</span></button>
+            <a href="#/reports" id="ov-reports-link" class="button ghost"><svg class="icon" aria-hidden="true"><use href="#i-reports"/></svg><span>Reports</span></a>
             <button type="button" id="ov-edit" class="ghost"><svg class="icon"><use href="#i-edit"/></svg><span>Customize</span></button>
           </div>
         </div>
@@ -178,21 +179,24 @@
             <h2>Heads-up</h2>
             <ul id="ov-insights" class="insights"><li class="skel"></li><li class="skel"></li></ul>
           </section>
-          <section class="widget" data-widget="month" data-title="This month">
+          <section class="widget" data-widget="month" data-title="Cash flow (30 days)">
             <div id="ov-tiles" class="stats"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
           </section>
-          <section class="widget" data-widget="networth" data-title="Net worth over time">
+          <section class="widget" data-widget="networth" data-title="Net worth &amp; account timeline">
             <div class="section-head nw-head">
               <div>
-                <h2 id="nw-title">Net worth over time</h2>
+                <div class="nw-title-row">
+                  <h2 id="nw-title">Net worth over time</h2>
+                  <span id="nw-delta" class="delta" hidden></span>
+                </div>
                 <p id="nw-meta" class="muted hint"></p>
               </div>
               <div class="nw-controls">
                 <div class="range-pills" id="nw-ranges" role="group" aria-label="History range">
-                  <button type="button" data-days="30">30d</button>
-                  <button type="button" data-days="90" class="active">90d</button>
-                  <button type="button" data-days="365">1y</button>
-                  <button type="button" data-days="all">All</button>
+                  <button type="button" data-days="30" aria-pressed="false">30d</button>
+                  <button type="button" data-days="90" aria-pressed="false">90d</button>
+                  <button type="button" data-days="365" aria-pressed="false">1y</button>
+                  <button type="button" data-days="all" class="active" aria-pressed="true">All</button>
                 </div>
                 <select id="nw-account" class="scope-select" aria-label="Account history">
                   <option value="">All accounts</option>
@@ -204,18 +208,42 @@
             <div id="nw-legend" class="legend"></div>
             <ul id="nw-events" class="nw-events advanced-only" hidden></ul>
             <div id="nw-accounts" class="nw-accounts"></div>
+            <div id="nw-history-bar" class="nw-history-bar" hidden>
+              <span id="nw-history-note" class="muted"></span>
+              <div class="nw-history-actions">
+                <button type="button" id="nw-pull-history" class="small ghost" hidden><svg class="icon" aria-hidden="true"><use href="#i-sync"/></svg>Pull full history</button>
+                <a href="#/import" class="small button ghost">Import older CSV/QFX</a>
+              </div>
+            </div>
           </section>
-          <section class="widget" data-widget="trend" data-title="Last 12 months">
-            <div class="section-head"><h2>Last 12 months</h2><span class="muted hint">Tap a month to open it</span></div>
+          <section class="widget" data-widget="accounts" data-title="Accounts" id="ov-accounts-section">
+            <div class="section-head">
+              <div>
+                <h2>Accounts</h2>
+                <p class="muted hint">Tap an account to inspect its live timeline and activity</p>
+              </div>
+              <a href="#/cards" class="link-arrow">Manage<svg class="icon"><use href="#i-arrow"/></svg></a>
+            </div>
+            <div id="ov-accounts" class="ov-accounts"></div>
+          </section>
+          <section class="widget" data-widget="recent" data-title="Recent activity">
+            <div class="section-head"><h2>Recent activity</h2><a id="ov-see-all" href="#/reports" class="link-arrow">All dates &amp; filters<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+            <div class="table-wrap"><table class="tx">
+              <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th class="num">Amount</th></tr></thead>
+              <tbody id="ov-recent"></tbody>
+            </table></div>
+          </section>
+          <section class="widget" data-widget="trend" data-title="12-month cash flow">
+            <div class="section-head"><h2>12-month cash flow</h2><span class="muted hint">Tap a month to open in Reports</span></div>
             <div id="ov-trend" class="chart"></div>
             <div class="legend"><span><span class="sw c-spend"></span>Spending</span><span><span class="sw c-interest"></span>Interest &amp; fees</span><span><span class="sw c-income"></span>Income</span></div>
           </section>
-          <section class="widget" data-widget="categories" data-title="Spending by category">
-            <div class="section-head"><h2>Spending by category</h2><span class="muted hint"><span class="mark-key"></span>last month</span></div>
+          <section class="widget" data-widget="categories" data-title="Spending by category (30d)">
+            <div class="section-head"><h2>Spending by category</h2><span class="muted hint">Last 30 days · <span class="mark-key"></span>prior 30d</span></div>
             <div id="ov-categories" class="bars"></div>
           </section>
-          <section class="widget" data-widget="merchants" data-title="Top merchants">
-            <div class="section-head"><h2>Top merchants</h2></div>
+          <section class="widget" data-widget="merchants" data-title="Top merchants (30d)">
+            <div class="section-head"><h2>Top merchants</h2><span class="muted hint">Last 30 days</span></div>
             <div id="ov-merchants" class="bars"></div>
           </section>
           <section class="widget" data-widget="cards" data-title="Cards" id="ov-cards-section">
@@ -234,13 +262,6 @@
             <div class="section-head"><h2>Loans &amp; gifts</h2><a href="#/loans">Open</a></div>
             <div id="ov-loans" class="mini-stats"></div>
           </section>
-          <section class="widget" data-widget="recent" data-title="Recent transactions">
-            <div class="section-head"><h2>Recent transactions</h2><a id="ov-see-all" href="#/reports" class="link-arrow">See all<svg class="icon"><use href="#i-arrow"/></svg></a></div>
-            <div class="table-wrap"><table class="tx">
-              <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th class="num">Amount</th></tr></thead>
-              <tbody id="ov-recent"></tbody>
-            </table></div>
-          </section>
         </div>
         <div class="mode-hint simple-only">
           <span>Simple view keeps the day-to-day essentials front and center.</span>
@@ -250,13 +271,32 @@
 
       <!-- REPORTS -->
       <div class="view" data-view="reports" hidden>
-        <div class="page-head"><h1>Reports</h1>
+        <div class="page-head">
+          <div>
+            <h1>Reports</h1>
+            <p id="rp-period-sub" class="muted hint"></p>
+          </div>
           <div class="head-actions"><span id="rp-csv-note" class="rp-csv-note advanced-only" hidden></span><a id="rp-csv" class="button advanced-only" href="#"><svg class="icon"><use href="#i-download"/></svg>CSV</a></div>
         </div>
         <div class="mode-hint simple-only">
           <span>Showing a simple summary.</span>
           <button type="button" class="link-btn" data-switch-mode="advanced">Show exports &amp; details (Advanced)</button>
         </div>
+        <section class="panel rp-datebar" id="rp-datebar" aria-label="Date range">
+          <div class="rp-period-nav">
+            <button type="button" class="icon-btn" id="rp-prev" aria-label="Previous period"><svg class="icon"><use href="#i-left"/></svg></button>
+            <strong id="rp-period-label" class="rp-period-label" aria-live="polite">&nbsp;</strong>
+            <button type="button" class="icon-btn" id="rp-next" aria-label="Next period"><svg class="icon"><use href="#i-right"/></svg></button>
+          </div>
+          <div id="rp-quick-ranges" class="range-pills rp-quick-ranges" role="group" aria-label="Quick date ranges">
+            <button type="button" data-range="this_month">This month</button>
+            <button type="button" data-range="last_30">30d</button>
+            <button type="button" data-range="last_90">90d</button>
+            <button type="button" data-range="ytd">YTD</button>
+            <button type="button" data-range="last_12m">12m</button>
+            <button type="button" data-range="all">All time</button>
+          </div>
+        </section>
         <section class="filters panel" id="rp-filters">
           <div class="filters-bar">
             <button type="button" id="rp-filters-toggle" class="filters-toggle" aria-expanded="false" aria-controls="rp-filters-body">

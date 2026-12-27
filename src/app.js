@@ -309,7 +309,15 @@ export function createApp({
   });
 
   let syncInFlight = null;
-  const runSyncAll = () => {
+  const runSyncAll = (opts = {}) => {
+    if (opts?.fullHistory || opts?.connectionId != null) {
+      const run = () => syncAll(db, plaid, opts);
+      const p = (syncInFlight ? syncInFlight.catch(() => {}).then(run) : run()).finally(() => {
+        if (syncInFlight === p) syncInFlight = null;
+      });
+      syncInFlight = p;
+      return p;
+    }
     syncInFlight ??= syncAll(db, plaid).finally(() => {
       syncInFlight = null;
     });
@@ -368,7 +376,20 @@ export function createApp({
 
   app.post('/api/sync', async (req, res, next) => {
     try {
-      res.json({ results: await runSyncAll() });
+      const fullHistory = req.body?.fullHistory === true || req.query?.fullHistory === '1';
+      const rawConnId = req.body?.connectionId ?? req.query?.connectionId;
+      let connectionId = null;
+      if (rawConnId != null && rawConnId !== '') {
+        connectionId = Number(rawConnId);
+        if (!Number.isInteger(connectionId) || connectionId <= 0) {
+          return res.status(400).json({ error: 'Invalid connectionId.' });
+        }
+      }
+      const results =
+        fullHistory || connectionId != null
+          ? await runSyncAll({ fullHistory, connectionId })
+          : await runSyncAll();
+      res.json({ results });
     } catch (err) {
       next(err);
     }
