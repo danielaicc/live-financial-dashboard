@@ -225,7 +225,7 @@ test('Issue #36 browser: month clamping, as-of-today label, chart ticks & full-d
 
     // 6. Reports with Show=Spending hides Income and Left over tiles; Jump palette hides "Sync now" when Plaid is disabled.
     await goto(`${base}/#/reports?range=last_12m&type=spending`);
-    await cdp.waitFor(`document.querySelectorAll('#rp-tiles .stat').length > 0`);
+    await cdp.waitFor(`document.getElementById('rp-type')?.value === 'spending' && document.getElementById('rp-range')?.value === 'last_12m' && document.querySelector('#rp-transactions tr') !== null && !document.querySelector('#rp-transactions .empty')`);
     const rpLabels = await cdp.evalJs(`[...document.querySelectorAll('#rp-tiles .stat > span')].map(el => el.textContent.trim())`);
     assert.ok(!rpLabels.includes('Income'), `Spending-only report must hide Income tile, got: ${JSON.stringify(rpLabels)}`);
     assert.ok(!rpLabels.includes('Left over'), `Spending-only report must hide Left over tile, got: ${JSON.stringify(rpLabels)}`);
