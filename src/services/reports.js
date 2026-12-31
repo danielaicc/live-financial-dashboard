@@ -7,6 +7,7 @@
  * accounts and credit card payments (so nothing is counted twice) and
  * includes interest and fees, because those are real costs.
  */
+import { isOldBalance } from './fileBalances.js';
 import { listAccounts } from './queries.js';
 import { listConnections } from './connections.js';
 import { localDate } from './sync.js';
@@ -86,7 +87,7 @@ const withSums = (r) => ({
 // --- Accounts ---------------------------------------------------------------
 
 /** Accounts with balance, nickname, display name, groups and card details. */
-export function accountsDetailed(db, environment, { includeHidden = false } = {}) {
+export function accountsDetailed(db, environment, { includeHidden = false, today } = {}) {
   const groups = listGroups(db);
   const details = new Map(db.prepare('SELECT * FROM credit_card_details').all().map((d) => [d.account_id, d]));
   const conns = new Map(listConnectionsWithLiabilities(db, environment).map((c) => [c.id, c]));
@@ -115,6 +116,7 @@ export function accountsDetailed(db, environment, { includeHidden = false } = {}
       credit_limit_cents: limit,
       utilization: isCard && limit > 0 && a.current_cents != null ? Math.round((a.current_cents / limit) * 1000) / 1000 : null,
       balance_date: a.balance_date,
+      balance_is_old: isOldBalance(a, today),
       card_details: isCard
         ? {
             status: conn?.liabilities_status ?? null,
@@ -453,7 +455,7 @@ const TIMELINE_RECONSTRUCT_GROUPS = new Set(['cash', 'credit_cards', 'loans']);
 export function overview(db, environment, { month, accountIds = null, manual = null, today = localDate() } = {}) {
   const thisMonth = month ? assertMonth(month) : currentMonth(today);
   const lastMonth = shiftMonth(thisMonth, -1);
-  const all = accountsDetailed(db, environment);
+  const all = accountsDetailed(db, environment, { today });
   const selected = accountIds ? all.filter((a) => accountIds.includes(a.id)) : all;
   const manualSummary = manual ? manual.manualEntriesSummary(db) : null;
   const sheet = balanceSheet(
@@ -797,6 +799,16 @@ export function liveInsights(o) {
         action: { kind: 'link', label: 'Payoff plan', hash: '#/payoff' },
       });
     }
+  }
+
+  const old = (o.accounts || []).filter((a) => a.balance_is_old);
+  if (old.length) {
+    const names = old.slice(0, 2).map((a) => a.display_name).join(' and ') + (old.length > 2 ? ` and ${old.length - 2} more` : '');
+    out.push({
+      level: 'warning',
+      text: `${names} ${old.length === 1 ? 'has a balance' : 'have balances'} more than a month old, so your totals may be off.`,
+      action: { kind: 'link', label: 'Import a newer file', hash: '#/import' },
+    });
   }
 
   const r30 = o.rolling_30d;
