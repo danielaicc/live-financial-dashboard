@@ -8,6 +8,7 @@ import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { createMcpServer, SERVER_VERSION } from '../src/mcp/server.js';
 import { toDollars } from '../src/mcp/format.js';
+import { stripLabels } from '../src/mcp/untrusted.js';
 import { INTEREST_CATEGORY, overview, report } from '../src/services/reports.js';
 import * as manualEntries from '../src/services/manualEntries.js';
 import { seedDemo } from '../demo/seed.js';
@@ -61,7 +62,7 @@ async function connectMcp(db) {
 const callTool = async (client, name, args = {}) => {
   const res = await client.callTool({ name, arguments: args });
   assert.ok(!res.isError, `${name} returned error: ${JSON.stringify(res.content)}`);
-  return res.structuredContent;
+  return stripLabels(res.structuredContent);
 };
 
 test('Issue #26: web app and every AI tool return identical numbers on sample data + edge cases', async () => {

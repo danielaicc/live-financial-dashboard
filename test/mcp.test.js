@@ -188,7 +188,7 @@ test('dashboard: net worth, this month vs last, categories without transfers or 
 
   assert.equal(d.cash_flow.length, 6);
   assert.equal(d.manual_entries.loans_outstanding, 7500);
-  assert.deepEqual(d.manual_entries.by_person.map((p) => p.counterparty), ['Alex', 'Sam']);
+  assert.deepEqual(d.manual_entries.by_person.map((p) => p.counterparty), ['«Alex»', '«Sam»']);
   assert.ok(r.content[0].text.includes('Net worth'));
   assert.ok(!JSON.stringify(r).includes('access-'), 'no access tokens in output');
 

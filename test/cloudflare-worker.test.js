@@ -178,8 +178,6 @@ async function loadBundledControllerFactory() {
         if (a.path === 'cf:mcp-ui') {
           return {
             contents:
-              'export const DASHBOARD_UI_URI = "ui://personal-finance/dashboard.html";\n' +
-              'export const RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";\n' +
               'export function dashboardHtml() { return "<!doctype html><html><body>MCP UI</body></html>"; }\n',
           };
         }
@@ -775,6 +773,18 @@ test('cloudflare worker controller: auth gating, APP_PASSWORD enforcement, APIs,
       )
     ).json();
     assert.equal(listReply.result.tools.length, 17);
+    for (const { name } of listReply.result.tools) {
+      const { result } = await (
+        await ctrl.fetch(
+          makeReq('/mcp', {
+            method: 'POST',
+            headers: bearerHeaders,
+            body: { jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: {} } },
+          })
+        )
+      ).json();
+      assert.ok(!result.isError, `${name} runs on the Durable Object database: ${JSON.stringify(result.content)}`);
+    }
 
     const callReply = await (
       await ctrl.fetch(

@@ -133,8 +133,17 @@
   let app = null;
   let busy = false;
 
-  function render(d) {
-    if (!d || !d.balance_sheet) return;
+  // Text from banks and shops arrives wrapped in « », which is for the AI to
+  // see, not for people. The page escapes all text itself (esc).
+  const unlabel = (v) =>
+    typeof v === 'string' ? v.replace(/^«([\s\S]*)»$/, '$1')
+      : Array.isArray(v) ? v.map(unlabel)
+      : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unlabel(x)]))
+      : v;
+
+  function render(data) {
+    if (!data || !data.balance_sheet) return;
+    const d = unlabel(data);
     const s = d.balance_sheet;
     const m = d.this_month;
     const change = m.spending_change;
