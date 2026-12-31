@@ -44,7 +44,8 @@ function readSettings(db) {
 
 /** The accounts bills are paid from: the ones chosen, or every checking account. */
 function pickAccounts(accounts, chosenIds) {
-  const bank = accounts.filter((a) => a.type === 'depository');
+  // Cash typed in by hand has no balance to go by, so it never counts.
+  const bank = accounts.filter((a) => a.type === 'depository' && !(a.subtype === 'cash' && a.balance_cents == null));
   const chosen = bank.filter((a) => chosenIds?.includes(a.id));
   if (chosen.length) return { bank, used: chosen };
   const everyday = bank.filter((a) => !NOT_EVERYDAY.test(`${a.subtype ?? ''} ${a.name}`));

@@ -12,6 +12,7 @@ import {
   upcomingPayments,
   updateScheduledPayment,
 } from '../src/services/upcoming.js';
+import { correctTransaction, saveRule } from '../src/services/corrections.js';
 import { seedDemo } from '../demo/seed.js';
 import { createCdpClient, requireChrome } from './cdp-helper.js';
 import { exportPortableSnapshot, PORTABLE_TABLES } from '../src/services/backupPortable.js';
@@ -58,6 +59,26 @@ test('a bill on the 31st lands on the last day of shorter months', () => {
   for (const d of ['2026-07-31', '2026-08-31', '2026-09-30', '2026-10-31']) tx(d, -40, 'Gymnasium One', { primary: 'PERSONAL_CARE' });
   assert.deepEqual(dates(get(), 'Gymnasium One'), ['2026-11-30 expected']);
   assert.deepEqual(dates(get({ month: '2027-02' }), 'Gymnasium One'), ['2027-02-28 expected']);
+});
+
+test('corrected categories and names reach the calendar, and a renamed bill stays removed', () => {
+  const { db, tx, get } = setup();
+  const days = ['2026-08-05', '2026-09-05', '2026-10-05', '2026-11-05'];
+  for (const d of days) tx(d, -25, 'PLUMTREE 88', { primary: 'GENERAL_SERVICES' });
+  assert.equal(get().recurring[0].kind, 'bill');
+
+  const { rule } = saveRule(db, { match_field: 'merchant', match_value: 'PLUMTREE 88', category: 'ENTERTAINMENT_VIDEO_GAMES', merchant_name: 'Plum games' });
+  const [r] = get().recurring;
+  assert.deepEqual([r.name, r.kind], ['Plum games', 'subscription']);
+
+  hideRecurring(db, { key: r.key, name: r.name });
+  saveRule(db, { match_field: 'merchant', match_value: 'PLUMTREE 88', category: 'ENTERTAINMENT_VIDEO_GAMES', merchant_name: 'Plum' }, { id: rule.id });
+  assert.deepEqual(names(get()), []);
+  unhideRecurring(db, r.key);
+  assert.deepEqual(names(get()), ['Plum']);
+
+  for (const { id } of db.prepare('SELECT id FROM transactions').all()) correctTransaction(db, 'production', id, { category: 'NOT_SPENDING' });
+  assert.deepEqual(names(get()), [], 'not spending: left out');
 });
 
 test('shopping habits, transfers, interest and refunds are not bills', () => {

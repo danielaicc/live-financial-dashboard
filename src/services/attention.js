@@ -9,7 +9,7 @@
  * Runs on Node, Cloudflare and in the browser demo: plain SQL, no Node imports.
  */
 import { localDate } from './sync.js';
-import { IS_SPENDING, VISIBLE_SQL, addDays, assertDate } from './classification.js';
+import { CORRECTED_TRANSACTIONS, IS_SPENDING, VISIBLE_SQL, addDays, assertDate } from './classification.js';
 import { accountsDetailed, listConnectionsWithLiabilities } from './reports.js';
 import { formatMoney, mainCurrency } from './currency.js';
 import { upcomingPayments } from './upcoming.js';
@@ -246,7 +246,7 @@ function largeCharges(db, environment, accounts, items, today) {
   const currency = mainCurrency(accounts); // amounts in others can't be compared
   const regular = new Set(items.filter((i) => i.transaction_id != null).map((i) => i.transaction_id));
   const from = addDays(today, -(LARGE_COMPARE_DAYS + LARGE_NEW_DAYS));
-  const visible = `FROM transactions t JOIN accounts a ON a.id = t.account_id
+  const visible = `FROM ${CORRECTED_TRANSACTIONS} t JOIN accounts a ON a.id = t.account_id
          LEFT JOIN connections c ON c.id = a.connection_id
         WHERE ${VISIBLE_SQL} AND a.type IN ('depository', 'credit')`;
   // Without two months of history everything would look unusual.
