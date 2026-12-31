@@ -26,6 +26,7 @@ function startServer(app) {
 const SCREENS = [
   { view: 'overview', ready: `document.querySelectorAll('#ov-tiles .stat').length >= 3` },
   { view: 'reports', ready: `document.querySelectorAll('#rp-transactions tr').length > 0` },
+  { view: 'calendar', ready: `document.querySelectorAll('#cal-days button').length > 0 && document.querySelectorAll('#cal-recurring li').length > 0` },
   { view: 'interest', ready: `document.querySelectorAll('#in-cards tr').length > 0` },
   { view: 'cards', ready: `document.querySelectorAll('#cd-accounts tr').length > 0 && document.getElementById('cd-payoff-section')?.hidden === false` },
   { view: 'assets', ready: `document.querySelectorAll('#as-summary .stat').length > 0` },
@@ -53,7 +54,7 @@ test('Issue #30 screens: every menu view renders cleanly on desktop and phone wi
   });
   cdp = await createCdpClient(chromePath, { signal: t.signal });
 
-  // 1. Desktop (1280x800): switch to Advanced mode so all 9 links appear in #nav, click every link
+  // 1. Desktop (1280x800): switch to Advanced mode so every link appear in #nav, click every link
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await cdp.send('Page.navigate', { url: `${base}/#/overview` });
   await cdp.waitFor(`document.querySelectorAll('#ov-tiles .stat').length >= 3`);
