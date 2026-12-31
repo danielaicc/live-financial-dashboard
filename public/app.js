@@ -1274,7 +1274,7 @@ async function renderOverview(params) {
               h('strong', { text: a.display_name }),
               h('small', { text: subParts.join(' · ') || ' ' })),
             metaEl,
-            h('span', { class: `acct-bal${paidCard ? ' pos' : ''}`, text: money(a.balance_cents) })
+            h('span', { class: `acct-bal${paidCard ? ' pos' : ''}` }, money(a.balance_cents), balanceAge(a))
           );
         }));
         groupsDom.push(
@@ -2960,6 +2960,12 @@ const FORMAT_NAMES = {
   ofx: 'QFX/OFX',
 };
 
+// "as of Mar 3" under a balance only the person can refresh, flagged once it is old.
+function balanceAge(a) {
+  if (a.connection_id != null || a.balance_cents == null || !a.balance_date) return null;
+  return h('small', { class: `balance-age${a.balance_is_old ? ' stale-pill' : ''}`, text: `${a.balance_is_old ? 'Old balance: ' : ''}as of ${shortDate(a.balance_date)}` });
+}
+
 // Accounts you added yourself (no bank connection): list, add, update, delete.
 function renderOwnAccounts() {
   const own = meta.accounts.filter((a) => a.connection_id == null);
@@ -2970,7 +2976,7 @@ function renderOwnAccounts() {
       cell(a.institution),
       cell(a.display_name),
       cell(a.is_card ? 'Credit card' : category(a.subtype || a.type)),
-      cell(money(a.balance_cents), 'num'),
+      h('td', { class: 'num' }, money(a.balance_cents), balanceAge(a)),
       h('td', { class: 'row-actions' }, h('div', {},
         h('button', { type: 'button', class: 'small ghost', 'data-focus-key': `rename-acct-${a.id}`, 'aria-label': `Rename ${a.display_name}`, text: 'Rename', onclick: async () => {
           const v = await ask({
@@ -2999,6 +3005,7 @@ function renderOwnAccounts() {
           if (!v?.balance) return;
           try {
             await api(`/api/accounts/${a.id}/balance`, { balance: v.balance });
+            cache.clear();
             await loadMeta();
             renderOwnAccounts();
             document.querySelector(`[data-focus-key="balance-${a.id}"]`)?.focus();
@@ -3071,16 +3078,47 @@ async function renderImport() {
       cell(b.first_date ? `${shortDate(b.first_date)} – ${shortDate(b.last_date)}` : '—'),
       cell(String(b.still_present), 'num'),
       h('td', { class: 'row-actions' }, h('button', { type: 'button', class: 'small ghost', onclick: async () => {
-        const ok = await ask({ title: 'Undo this import?', text: `Removes ${plural(b.still_present, 'transaction')} added from "${b.filename}".`, ok: 'Undo import', danger: true });
+        const ok = await ask({ title: 'Undo this import?', text: `Removes ${plural(b.still_present, 'transaction')} added from "${b.filename}".${b.set_balance ? ' The balance it set is taken back too.' : ''}`, ok: 'Undo import', danger: true });
         if (!ok) return;
         try {
           const r = await api(`/api/imports/${b.id}/undo`, {});
-          showMessage(`Removed ${plural(r.removed, 'transaction')}.`);
+          cache.clear();
+          await loadMeta();
+          showMessage(`Removed ${plural(r.removed, 'transaction')}${r.balance_restored ? ' and put the balance back' : ''}.`);
           await renderImport();
           ($('im-history').querySelector('button') || $('im-file'))?.focus();
         } catch (err) { showMessage(err.message, true); }
       } }, icon('undo'), 'Undo')))));
   }
+}
+
+/**
+ * The balance part of an import preview: what the balance will be, where it
+ * comes from, and a box to correct it. `b` is the preview's balance (null when
+ * a bank link keeps this account's balance).
+ */
+function importBalance(b, typed, onInput) {
+  const none = { el: null, value: () => undefined, changes: () => false };
+  if (!b) return none;
+  if (!b.is_latest) {
+    const current = b.previous_cents == null ? '' : ` It stays at ${money(b.previous_cents)}, as of ${shortDate(b.previous_date)}.`;
+    return { ...none, el: h('p', { class: 'muted', text: `This file does not change your current balance.${current}` }) };
+  }
+  const asText = (cents) => (cents == null ? '' : (cents / 100).toFixed(2));
+  const input = h('input', { inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: typed ?? asText(b.amount_cents), oninput: () => onInput(input.value) });
+  const help = {
+    file: 'This balance is in the file. Change it if it looks wrong.',
+    worked_out: `Your last balance of ${money(b.previous_cents)} plus the new transactions. Does it match your bank? Fix it here if not.`,
+    ask: `This file has no balance. Type ${b.owes ? 'what you owed' : 'it'} to include this account in your totals, or leave it blank.`,
+  }[b.source];
+  return {
+    el: h('div', { class: 'import-balance' },
+      h('label', {}, `${b.owes ? 'What you owe' : 'Balance'} after this file, as of ${shortDate(b.as_of)} ($)`, input),
+      h('p', { class: 'muted', text: help }),
+      b.source !== 'ask' && b.previous_cents != null ? h('p', { class: 'muted', text: 'Leave it blank to keep the balance you have now.' }) : null),
+    value: () => input.value,
+    changes: () => input.value.trim() !== '' && (b.as_of !== b.previous_date || input.value.replace(/[$,\s]/g, '') !== asText(b.previous_cents)),
+  };
 }
 
 async function previewFile(file) {
@@ -3103,6 +3141,7 @@ async function previewFile(file) {
   let currentAccountId = null;
   let includeSyncedOverlap = false;
   let inlineAddOpen = false;
+  let typedBalance = null; // what the person typed in the balance box, kept while the preview redraws
 
   const show = async (accountId) => {
     try {
@@ -3114,6 +3153,7 @@ async function previewFile(file) {
       select.value = currentAccountId ?? '';
       select.onchange = () => {
         includeSyncedOverlap = false;
+        typedBalance = null;
         show(select.value || null);
       };
 
@@ -3198,17 +3238,28 @@ async function previewFile(file) {
         h('tbody', {}, p.sample.map((r) => h('tr', {}, cell(shortDate(r.date)), cell(r.description, 'desc'),
           cell(r.category_detailed === 'BANK_FEES_INTEREST_CHARGE' ? 'Interest' : category(r.category_primary)), cell(''),
           cell(money(r.amount_cents), r.amount_cents > 0 ? 'num pos' : 'num')))))) : null;
-      const goLabel = p.account_id == null
+      const bal = importBalance(p.balance, typedBalance, (value) => {
+        typedBalance = value;
+        updateGo();
+      });
+      const goLabel = () => (p.account_id == null
         ? 'Choose an account first'
-        : p.new_count ? `Import ${plural(p.new_count, 'transaction')}` : 'Nothing new to import';
-      const goBtn = h('button', { type: 'button', class: 'primary', text: goLabel,
-        disabled: !p.new_count || p.account_id == null,
+        : p.new_count ? `Import ${plural(p.new_count, 'transaction')}` : bal.changes() ? 'Update balance' : 'Nothing new to import');
+      const updateGo = () => {
+        goBtn.textContent = goLabel();
+        goBtn.disabled = p.account_id == null || (!p.new_count && !bal.changes());
+      };
+      const goBtn = h('button', { type: 'button', class: 'primary', text: goLabel(),
+        disabled: p.account_id == null || (!p.new_count && !bal.changes()),
         onclick: () => busy(goBtn, async () => {
           try {
-            const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value, includeSyncedOverlap });
+            const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value, includeSyncedOverlap, balance: bal.value() });
+            cache.clear();
+            await loadMeta();
             delete box._refreshPreview;
             box.replaceChildren(h('strong', { text: file.name }),
-              h('p', { class: 'paid-off' }, icon('check'), `Added ${plural(r.added, 'transaction')} to ${accountName(r.account_id)}.`));
+              h('p', { class: 'paid-off' }, icon('check'), `Added ${plural(r.added, 'transaction')} to ${accountName(r.account_id)}.` +
+                (r.balance_saved && r.balance?.is_latest ? ` Balance is now ${money(r.balance_saved.balance_cents)} as of ${shortDate(r.balance_saved.balance_date)}.` : '')));
             await renderImport();
             ($('im-previews').querySelector('button:not(:disabled)') || $('im-history').querySelector('button') || $('im-file'))?.focus();
           } catch (err) {
@@ -3222,6 +3273,7 @@ async function previewFile(file) {
         inlineAddForm,
         counts,
         overlapToggle,
+        bal.el,
         sample,
         p.skipped_lines?.length ? h('p', { class: 'muted', text: `Skipped unreadable lines: ${p.skipped_lines.join(', ')}` }) : null,
         h('div', { class: 'actions' }, goBtn, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: removeBox })),
