@@ -48,26 +48,6 @@ jobs:
       - if: matrix.name == 'test (22)'
         run: npm run cf:build
 
-  tour:
-    name: tour video
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
-      - run: npm run tour
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tour
-          path: demo/dist/tour/
-          retention-days: 14
-
   bare-install:
     name: install on a bare computer
     runs-on: ubuntu-latest

@@ -452,8 +452,7 @@ characters by hand.
 - `demo/` builds the live demo: the same front end and routes running in the
   browser on made-up data (`npm run demo:build`, output in `demo/dist`). `npm
   run tour` also makes the tour video and the pictures above. Both run on
-  every change to `main`, and [demo/tour-scenes.mjs](demo/tour-scenes.mjs)
-  lists what the tour shows.
+  every change to `main`; see [demo/TOUR.md](demo/TOUR.md).
 
 ## Contributing
 

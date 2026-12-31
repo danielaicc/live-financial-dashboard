@@ -1,9 +1,8 @@
 name: Live demo
 
 # Publishes the website to GitHub Pages whenever main changes: the click-around
-# demo (made-up data, runs fully in the browser), and the tour video and README
-# pictures, which are made from that same demo. If making them fails, the
-# website stays as it was.
+# demo (made-up data, runs fully in the browser) and the tour video. The tour
+# can never hold up the website: if it fails, the last published one is kept.
 on:
   push:
     branches: [main]
@@ -32,9 +31,26 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
-      - run: npm run tour
+      - name: Make the tour video
+        id: tour
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libttspico-utils
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+          npm run tour
+      - name: Keep the last tour if that failed
+        if: steps.tour.outcome != 'success'
+        run: |
+          npm run demo:build
+          mkdir -p demo/dist/tour
+          site=https://danielaicc.github.io/live-financial-dashboard/tour
+          curl -fsSL "$site/index.html" -o demo/dist/tour/index.html || exit 0
+          for file in tour.mp4 tour.gif poster.jpg phone.png $(grep -o 'src="[a-z-]*\.png"' demo/dist/tour/index.html | cut -d'"' -f2); do
+            curl -fsSL "$site/$file" -o "demo/dist/tour/$file" || true
+          done
       - uses: actions/upload-pages-artifact@v5
         with:
           path: demo/dist

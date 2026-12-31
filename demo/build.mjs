@@ -6,7 +6,6 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { SCENES, SITE_URL, REPO_URL } from './tour-scenes.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(here);
@@ -77,7 +76,7 @@ html = html.slice(0, at) + tags + html.slice(at);
 
 // Link preview (the card shown when the demo address is shared). These need
 // full addresses; set DEMO_URL when publishing somewhere else.
-const siteUrl = (process.env.DEMO_URL || SITE_URL).replace(/\/*$/, '/');
+const siteUrl = (process.env.DEMO_URL || 'https://danielaicc.github.io/live-financial-dashboard/').replace(/\/*$/, '/');
 const title = 'Live Financial Dashboard: try the demo';
 const description = 'Click around a self-hosted personal finance dashboard filled with made-up data. Free and open source; your own copy runs on your machine.';
 if (fs.existsSync(path.join(here, 'share.png'))) fs.copyFileSync(path.join(here, 'share.png'), path.join(out, 'share.png'));
@@ -103,16 +102,4 @@ fs.writeFileSync(indexPath, html.replace(/<title>[^<]*<\/title>/, meta));
 for (const f of fs.readdirSync(out).filter((n) => n.endsWith('.css'))) {
   fs.writeFileSync(path.join(out, f), rel(fs.readFileSync(path.join(out, f), 'utf8')));
 }
-
-// The tour page (tour/). Its video and pictures are added by demo/tour.mjs.
-const esc = (text) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const features = SCENES.filter((s) => s.view).map((s) => `
-      <li>
-        <a href="../#/${s.view}"><img src="${s.id}.png" width="1280" height="800" loading="lazy" alt="${esc(s.picture)}"></a>
-        <h2>${esc(s.title)}</h2>
-        <p>${esc(s.text)}</p>
-      </li>`).join('');
-fs.mkdirSync(path.join(out, 'tour'), { recursive: true });
-fs.writeFileSync(path.join(out, 'tour/index.html'), fs.readFileSync(path.join(here, 'tour-page.html'), 'utf8')
-  .replaceAll('{{SITE_URL}}', siteUrl).replaceAll('{{REPO_URL}}', REPO_URL).replace('{{FEATURES}}', features));
 console.log(`Demo built in ${path.relative(process.cwd(), out) || '.'}`);

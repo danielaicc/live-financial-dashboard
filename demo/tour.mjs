@@ -1,20 +1,15 @@
-// Builds the live demo, then makes the tour video, the README pictures and the
-// link preview from it, so they always show the app as it is right now.
-// What the tour shows is listed in demo/tour-scenes.mjs.
-//
-//   npm run tour             everything, into demo/dist
-//   npm run tour -- calendar only that scene's video, for a quick look
-//
-// Needs Playwright (npm install --no-save playwright, then
-// npx playwright install chromium) and ffmpeg. Running the app needs neither.
+// Films the tour video from the live demo, and makes the website's tour page,
+// the README pictures and the link preview. Nothing here is part of the tests:
+// a scene that no longer works is cut short with a warning, never a failure.
+// How to add or change a scene: demo/TOUR.md.
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { SCENES } from './tour-scenes.mjs';
+import { SCENES, SITE_URL, REPO_URL } from './tour-scenes.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const site = path.join(here, 'dist');
@@ -55,7 +50,10 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tour-'));
 
 try {
   await makeVideo();
-  if (!only) await makePictures();
+  if (!only) {
+    await makePictures();
+    makePage();
+  }
 } finally {
   await browser.close();
   server.close();
@@ -63,10 +61,9 @@ try {
 }
 console.log(`Saved ${path.relative(process.cwd(), outDir)}`);
 
-/** Waits are short, so a screen that no longer loads stops the run instead of being filmed. */
 async function openPage(options) {
   const page = await (await browser.newContext({ colorScheme: 'light', reducedMotion: 'reduce', ...options })).newPage();
-  page.setDefaultTimeout(15000);
+  page.setDefaultTimeout(8000);
   // A scene's setup request goes in as soon as the demo exists, ahead of the
   // app's own first requests, so the app starts out knowing the result.
   await page.addInitScript(() => {
@@ -100,6 +97,29 @@ async function settle(frame) {
   await frame.page().waitForLoadState('networkidle');
   await frame.evaluate(() => document.fonts.ready);
   await frame.page().waitForTimeout(400);
+}
+
+/** Shows up on the run's page on GitHub, and does not stop anything. */
+function warn(message) {
+  console.warn(`${process.env.GITHUB_ACTIONS ? '::warning::' : 'Warning: '}${message}`);
+}
+
+/**
+ * Reads a line aloud into a sound file with the computer's own voice: Pico (a
+ * small, old-style speech program) on Linux, or `say` on a Mac. Returns how
+ * many seconds it lasts, or 0 when there is no voice here.
+ */
+function speak(words, file) {
+  if (!words) return 0;
+  const made = process.platform === 'darwin'
+    ? spawnSync('say', ['-o', file, '--data-format=LEI16@22050', words])
+    : spawnSync('pico2wave', ['-l', 'en-US', '-w', file, words]);
+  if (made.status !== 0) {
+    if (!speak.warned) warn('No voice found, so the tour has no voiceover. On Linux: sudo apt-get install libttspico-utils');
+    speak.warned = true;
+    return 0;
+  }
+  return Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' }));
 }
 
 /**
@@ -137,10 +157,14 @@ async function play(scene, frame, { shoot = async () => {}, glide = async (secon
       await steps.scrollTo('#im-previews');
     },
   };
-  for (const step of scene.steps) {
+  for (const step of scene.steps ?? []) {
     const [name, value] = Object.entries(step)[0];
-    if (!steps[name]) throw new Error(`Scene "${scene.id}": there is no step called "${name}".`);
-    await steps[name](value);
+    try {
+      if (!steps[name]) throw new Error('there is no such step');
+      await steps[name](value);
+    } catch (error) {
+      warn(`Tour scene "${scene.id}": the step "${name}" was skipped (${error.message.split('\n')[0]}).`);
+    }
   }
 }
 
@@ -148,11 +172,16 @@ async function makeVideo() {
   const FPS = 30;
   const page = await openPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
   const shots = []; // { file, seconds }
+  const voices = []; // { file, start }
+  let clock = 0; // seconds filmed so far
   const stills = []; // one per scene, for the README's animated picture
   const shoot = async (seconds) => {
     const file = path.join(work, `f${String(shots.length).padStart(5, '0')}.jpg`);
     await page.screenshot({ path: file, type: 'jpeg', quality: 95 });
-    shots.push({ file, seconds });
+    // Whole frames only, so the voice and the picture stay together.
+    const length = Math.round(seconds * FPS) / FPS;
+    shots.push({ file, seconds: length });
+    clock += length;
   };
   const glide = async (seconds, draw) => {
     const count = Math.round(seconds * FPS);
@@ -173,16 +202,29 @@ async function makeVideo() {
 
   for (const scene of only ? SCENES.filter((s) => s.id === only) : SCENES) {
     if (shots.length) await stage('fadeFrom', `data:image/jpeg;base64,${fs.readFileSync(shots.at(-1).file, 'base64')}`);
+    const began = clock;
     const words = { title: scene.title, text: scene.text, end: scene.end };
     if (scene.card) await stage('card', words);
     else {
-      await openView(frame, scene);
+      try {
+        await openView(frame, scene);
+      } catch (error) {
+        warn(`Tour scene "${scene.id}" was left out: its page did not open (${error.message.split('\n')[0]}).`);
+        await stage('fade', 0);
+        continue;
+      }
       await stage('screen', words);
     }
     if (shots.length) await glide(0.35, (t) => stage('fade', 1 - t));
     poster ??= scene.card ? undefined : shots.length;
-    if (scene.card) await shoot(3.2);
+    const voice = path.join(work, `voice${voices.length}.wav`);
+    const spoken = speak(scene.say, voice);
+    if (spoken) voices.push({ file: voice, start: began + 0.4 });
+    if (scene.card) await shoot(2.5);
     else await play(scene, frame, { shoot, glide, point });
+    // Stay on the last picture until the sentence is finished.
+    const left = began + 0.4 + spoken + 0.6 - clock;
+    if (spoken && left > 0) await shoot(left);
     stills.push(shots.at(-1).file);
   }
 
@@ -192,7 +234,12 @@ async function makeVideo() {
     fs.writeFileSync(file, [...items.flatMap((s) => [`file '${s.file}'`, `duration ${s.seconds}`]), `file '${items.at(-1).file}'`].join('\n'));
     return ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', file];
   };
-  execFileSync('ffmpeg', [...list(shots), '-vf', `fps=${FPS},format=yuv420p`, '-c:v', 'libx264', '-preset', 'slow', '-crf', '21', '-movflags', '+faststart', path.join(outDir, 'tour.mp4')], { stdio: 'inherit' });
+  const sound = voices.length ? [
+    ...voices.flatMap((v) => ['-i', v.file]),
+    '-filter_complex', `${voices.map((v, i) => `[${i + 1}:a]aresample=44100,adelay=${Math.round(v.start * 1000)}:all=1[v${i}]`).join(';')};${voices.map((v, i) => `[v${i}]`).join('')}amix=inputs=${voices.length}:normalize=0,loudnorm=I=-16:TP=-1.5,apad[voice]`,
+    '-map', '0:v', '-map', '[voice]', '-c:a', 'aac', '-b:a', '96k', '-ar', '44100', '-t', clock.toFixed(3),
+  ] : [];
+  execFileSync('ffmpeg', [...list(shots), ...sound, '-vf', `fps=${FPS},format=yuv420p`, '-c:v', 'libx264', '-preset', 'slow', '-crf', '21', '-movflags', '+faststart', path.join(outDir, 'tour.mp4')], { stdio: 'inherit' });
   // GitHub shows moving pictures in a README only as GIFs under 5 MB, so that
   // one is a still per scene; clicking it opens the video.
   execFileSync('ffmpeg', [...list(stills.map((file) => ({ file, seconds: 2.8 }))), '-vf', 'fps=5,scale=1280:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160[p];[b][p]paletteuse=dither=none:diff_mode=rectangle', '-loop', '0', path.join(outDir, 'tour.gif')], { stdio: 'inherit' });
@@ -203,7 +250,7 @@ async function makeVideo() {
 async function makePictures() {
   const desktop = await openPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
   for (const scene of SCENES.filter((s) => s.view)) {
-    await openView(desktop.mainFrame(), scene);
+    await openView(desktop.mainFrame(), scene).catch(() => warn(`The picture of "${scene.id}" may be wrong: its page did not open.`));
     if (!scene.stillFirst) await play(scene, desktop.mainFrame());
     await settle(desktop.mainFrame());
     await desktop.screenshot({ path: path.join(outDir, `${scene.id}.png`) });
@@ -217,4 +264,16 @@ async function makePictures() {
   const shot = fs.readFileSync(path.join(outDir, 'overview.png'), 'base64');
   await card.setContent(fs.readFileSync(path.join(here, 'share-card.html'), 'utf8').replace('{{SCREENSHOT}}', `data:image/png;base64,${shot}`));
   await card.screenshot({ path: path.join(site, 'share.png') });
+}
+
+function makePage() {
+  const esc = (text) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const features = SCENES.filter((s) => s.view).map((s) => `
+      <li>
+        <a href="../#/${s.view}"><img src="${s.id}.png" width="1280" height="800" loading="lazy" alt="${esc(s.picture)}"></a>
+        <h2>${esc(s.title)}</h2>
+        <p>${esc(s.text)}</p>
+      </li>`).join('');
+  fs.writeFileSync(path.join(outDir, 'index.html'), fs.readFileSync(path.join(here, 'tour-page.html'), 'utf8')
+    .replaceAll('{{SITE_URL}}', SITE_URL).replaceAll('{{REPO_URL}}', REPO_URL).replace('{{FEATURES}}', features));
 }
