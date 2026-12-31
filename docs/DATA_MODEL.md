@@ -21,7 +21,9 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 | `accounts`          | Account (checking, card, loan, brokerage, …)  | `connection_id` is NULL for accounts you add yourself. `type`/`subtype` use Plaid's vocabulary. |
 | `balance_snapshots` | Account per day                               | Gives balance history for net-worth-over-time charts. |
 | `balance_entries` | Balance typed in or taken from an imported file | For your own accounts. The newest entry for a day is that day's snapshot, so undoing an import brings the earlier one back. |
-| `transactions`      | Transaction                                   | `source` is `plaid` or `import`. Plaid's category (`category_primary`, `category_detailed`) and the full original record (`raw_json`) are kept. |
+| `transactions`      | Transaction                                   | `source` is `plaid`, `import` or `manual` (typed in by hand). Plaid's category (`category_primary`, `category_detailed`) and the full original record (`raw_json`) are kept. |
+| `category_rules`    | "Always do this" rule                       | Matches a shop name or words in the description; sets a category, a name, or both. Lowest `position` wins. |
+| `correction_history` | Change made by hand or to a rule             | What was there before, for undo. The last 50 are kept. |
 | `sync_runs`         | Sync attempt per connection                   | For troubleshooting. |
 | `manual_entries`    | Loan or gift entered by hand                  | `entry_type` is `loan` (to be repaid) or `gift` (not repaid). `counterparty` is who paid or gave it, `category` uses Plaid's style (e.g. `EDUCATION`). Amounts are positive cents. |
 | `manual_entry_repayments` | Repayment against a loan                | Outstanding on a loan = `amount_cents` − sum of its repayments (never below 0). Gifts are never outstanding. |
@@ -37,6 +39,13 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 Each change to the schema is a new numbered migration file; existing data is
 kept.
 
+- **Corrections.** The bank's category and name are never overwritten. A
+  person's own choice is in `category_choice` and `user_*`, what the rules say
+  is in `rule_*`, and `CORRECTED_TRANSACTIONS` in
+  `src/services/classification.js` picks which one counts. Anything that reads
+  a category or shop name must select from it, not from `transactions`. New
+  sources of transactions must call `applyRules` after saving
+  (`src/services/corrections.js`).
 - **Loans and gifts.** Money that never passes through an account lives in
   `manual_entries` and `manual_entry_repayments`. They are kept apart from
   `transactions` so they never mix with bank data; outstanding loans are

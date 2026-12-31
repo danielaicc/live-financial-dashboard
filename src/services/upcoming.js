@@ -12,6 +12,8 @@
  */
 import { localDate } from './sync.js';
 import {
+  CORRECTED_TRANSACTIONS,
+  IS_EXCLUDED,
   IS_INCOME,
   IS_INTEREST,
   IS_TRANSFER,
@@ -85,9 +87,9 @@ export function loadTransactions(db, environment, { today, accountIds }) {
   return db
     .prepare(
       `SELECT t.id, t.account_id, t.date, t.amount_cents, t.description, t.merchant_name,
-              t.category_primary, t.category_detailed, a.type AS account_type,
-              ${IS_TRANSFER} AS is_transfer, ${IS_INCOME} AS is_income, ${IS_INTEREST} AS is_interest
-         FROM transactions t JOIN accounts a ON a.id = t.account_id
+              t.bank_merchant_name, t.category_primary, t.category_detailed, t.category_source, a.type AS account_type,
+              ${IS_EXCLUDED} AS is_excluded, ${IS_TRANSFER} AS is_transfer, ${IS_INCOME} AS is_income, ${IS_INTEREST} AS is_interest
+         FROM ${CORRECTED_TRANSACTIONS} t JOIN accounts a ON a.id = t.account_id
          LEFT JOIN connections c ON c.id = a.connection_id
         WHERE ${VISIBLE_SQL} AND a.type IN ('depository', 'credit')
           AND t.date >= @from AND t.date <= @today AND t.amount_cents <> 0
@@ -99,11 +101,12 @@ export function loadTransactions(db, environment, { today, accountIds }) {
 
 export const isCardPayment = (t) =>
   t.account_type === 'depository' && t.amount_cents < 0 &&
-  (t.category_detailed === 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' || CARD_PAYMENT_WORDS.test(String(t.description).toUpperCase()));
+  (t.category_detailed === 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT'
+    || (t.category_source === 'bank' && CARD_PAYMENT_WORDS.test(String(t.description).toUpperCase())));
 
 /** Whether a transaction could be a bill or a paycheck at all. */
 function canRepeat(t) {
-  if (t.is_interest) return false;
+  if (t.is_interest || t.is_excluded) return false;
   if (t.amount_cents > 0) {
     // Refunds and card payments received are not income; bank interest is noise.
     return t.account_type === 'depository' && Boolean(t.is_income) && !t.is_transfer
@@ -210,7 +213,8 @@ function datesAfter(txs, frequency, to) {
 function kindOf(t) {
   if (t.amount_cents > 0) return 'income';
   if (isCardPayment(t)) return 'card';
-  if (t.category_primary === 'LOAN_PAYMENTS' || /\b(MORTGAGE|LOAN)\b/.test(String(t.description).toUpperCase())) return 'loan';
+  if (t.category_primary === 'LOAN_PAYMENTS'
+    || (t.category_source === 'bank' && /\b(MORTGAGE|LOAN)\b/.test(String(t.description).toUpperCase()))) return 'loan';
   if (t.category_primary === 'ENTERTAINMENT' || /SUBSCRIPTION|STREAMING/.test(t.category_detailed ?? '')) return 'subscription';
   return 'bill';
 }
@@ -220,7 +224,8 @@ function findRecurring(transactions, { dataThrough }) {
   const byPayee = new Map();
   for (const t of transactions) {
     if (!canRepeat(t)) continue;
-    const payee = payeeKey(t.merchant_name || t.description);
+    // The bank's name, so renaming a shop keeps what was removed or changed here.
+    const payee = payeeKey(t.bank_merchant_name || t.description);
     if (!payee) continue;
     const key = `${t.amount_cents > 0 ? 'in' : 'out'}|${payee}`;
     if (!byPayee.has(key)) byPayee.set(key, []);
@@ -377,7 +382,7 @@ function matchTransaction(p, date, transactions, used) {
     const away = Math.abs(daysBetween(date, t.date));
     if (away > window) continue;
     const off = Math.abs(Math.abs(t.amount_cents) - p.amount_cents) / p.amount_cents;
-    const sameName = name && payeeKey(`${t.merchant_name ?? ''} ${t.description}`).includes(name);
+    const sameName = name && [t.merchant_name, t.bank_merchant_name, t.description].some((n) => payeeKey(n).includes(name));
     if (off > (sameName ? 0.35 : 0.005)) continue;
     const score = (sameName ? 0 : 10) + away;
     if (!best || score < best.score) best = { score, t };

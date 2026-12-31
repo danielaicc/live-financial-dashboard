@@ -112,7 +112,7 @@ test('CSV export neutralizes spreadsheet formulas', async () => {
   const csv = reportCsv(db, 'production', { text: 'Formula' });
   assert.match(csv, /'=HYPERLINK/);
   assert.match(csv, /-6\.25/, 'negative amounts stay numbers');
-  assert.equal(csv.split('\n')[0], 'Date,Account,Description,Merchant,Category,Detailed category,Kind,Amount,Pending');
+  assert.equal(csv.split('\n')[0], 'Date,Account,Description,Merchant,Category,Detailed category,Kind,Amount,Pending,Note');
 });
 
 test('interest report: per card, per month, pace and APR', async () => {

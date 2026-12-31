@@ -4,6 +4,7 @@ import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { createFakePlaid } from './fake-plaid.js';
 import { okUntilPayday } from '../src/services/payday.js';
+import { addTransaction, correctTransaction } from '../src/services/corrections.js';
 import { addDays } from '../src/services/classification.js';
 import { addScheduledPayment } from '../src/services/upcoming.js';
 import { setUiSetting } from '../src/services/uiSettings.js';
@@ -46,6 +47,19 @@ function setup({ balance = 2000, balanceDate = TODAY } = {}) {
 function shopDaily(tx, dollars = 10) {
   for (let i = 1; i <= 90; i++) tx(addDays(TODAY, -i), -dollars, i % 2 ? 'Corner Grocer' : 'City Fuel', { primary: 'FOOD_AND_DRINK' });
 }
+
+test('typing in cash or fixing a category never costs you the answer', () => {
+  const { db, tx, get } = setup();
+  shopDaily(tx);
+  const before = get().free;
+  addTransaction(db, 'production', { date: '2026-11-18', amount: '12', description: 'Farmers market' });
+  assert.equal(get().state, 'ready');
+  assert.deepEqual(get().free, before, 'cash does not leave the checking account');
+  // Marked as not spending, the money still left the account.
+  const id = db.prepare("SELECT id FROM transactions WHERE description = 'Corner Grocer' LIMIT 1").pluck().get();
+  correctTransaction(db, 'production', id, { category: 'NOT_SPENDING' });
+  assert.deepEqual(get().free, before);
+});
 
 test('a hand-worked 30 days: every item once, lowest day, free until payday', () => {
   const { tx, plan, get } = setup({ balance: 2000 });

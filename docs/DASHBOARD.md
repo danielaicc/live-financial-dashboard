@@ -67,6 +67,14 @@ a month-by-month chart, spending by category, a table per card or account, top
 merchants and every matching transaction. **Download CSV** saves the matching
 transactions for Excel or Numbers.
 
+**Categories.** Opened with "Fix categories" in Reports, or from the home
+screen when something needs a look. Tap the category of any transaction to
+change it, rename the shop or add a note. "Always do this" makes a rule and
+shows which past transactions it will change before you save. The page lists
+what to check (no category, or one the bank is unsure about), your rules, and
+recent changes with Undo. "Add a transaction" is for cash and anything no bank
+will send. "Not spending" leaves a transaction out of every total.
+
 **Calendar.** What is due and when, one month at a time. It fills itself in:
 
 - **Cards** show the due date and minimum payment your bank reports.
@@ -194,4 +202,6 @@ recognized, and how duplicates are avoided.
   among identical rows in the file. Rows dated 3+ days into Plaid's history
   for that account are skipped; within 3 days of its start they are matched
   by amount.
+- Corrections and rules: `src/services/corrections.js`, `public/categories.js`,
+  tests in `test/corrections.test.js`.
 - Tests: `test/reports.test.js`, `test/imports.test.js`.
