@@ -17,7 +17,7 @@ const upcomingUrl = (scope = 'all') => {
 };
 const paymentAmount = (p) => (p.amount_cents == null
   ? 'Amount not known yet'
-  : `${p.amount_is_estimate ? 'about ' : ''}${p.direction === 'in' ? '+' : ''}${p.amount_is_estimate ? money0(p.amount_cents) : money(p.amount_cents)}`);
+  : `${p.amount_is_estimate ? 'about ' : ''}${p.direction === 'in' ? '+' : ''}${p.amount_is_estimate ? money0(p.amount_cents, p.currency) : money(p.amount_cents, p.currency)}`);
 
 function paymentStatus(p) {
   const wasIn = p.direction === 'in';
@@ -36,7 +36,7 @@ function paymentRow(p) {
   if (p.kind === 'card') {
     details.pop();
     if (p.amount_cents != null) details.push('minimum payment');
-    if (p.statement_balance_cents) details.push(`statement ${money0(p.statement_balance_cents)}`);
+    if (p.statement_balance_cents) details.push(`statement ${money0(p.statement_balance_cents, p.currency)}`);
   } else if (p.on_card) details.push(`charged to ${p.account_name}`);
   return h('li', { class: open ? null : 'done' },
     h('span', { class: `date-chip${soon ? ' soon' : ''}` }, d.toLocaleString('en-US', { month: 'short' }), h('strong', { text: String(d.getDate()) })),
@@ -55,6 +55,7 @@ async function renderCalendar(params) {
   if (calState.month !== month) return; // a newer month was asked for meanwhile
 
   $('cal-add').onclick = () => editScheduled();
+  Welcome.renderLeftOut($('cal-currency'), u);
   const n = u.next_30_days;
   const extra = [];
   if (n.unknown_amount_count) extra.push(`${plural(n.unknown_amount_count, 'card payment')} not known yet`);
@@ -110,7 +111,7 @@ function drawCalendarDays(u, month) {
     }, number,
     items.slice(0, items.length > 3 ? 2 : 3).map((p) => h('span', { class: `cal-chip ${tone(p)}` },
       h('span', { class: 'cal-chip-name', text: p.name }),
-      p.amount_cents == null ? null : h('span', { class: 'num', text: money0(p.amount_cents) }))),
+      p.amount_cents == null ? null : h('span', { class: 'num', text: money0(p.amount_cents, p.currency) }))),
     items.length > 3 ? h('span', { class: 'cal-more', text: `+${items.length - 2} more` }) : null));
   }
   $('cal-days').replaceChildren(...cells);

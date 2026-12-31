@@ -40,6 +40,7 @@ import * as manualEntries from './services/manualEntries.js';
 import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance } from './services/accounts.js';
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
+import { mainCurrency } from './services/currency.js';
 import { cardPayoffPlan } from './services/payoff.js';
 import { balanceHistoryDetailed } from './services/dashboard.js';
 import {
@@ -115,6 +116,7 @@ const CAPABILITY_NAMES = [
   'mcpSetup',
   'realEstateSetup',
   'inAppUpdates',
+  'sampleData',
 ];
 
 /**
@@ -147,6 +149,8 @@ function isAllowedOrigin(originHeader, hostHeader, publicHostnames) {
  * in tests). `connectionLimit` is how many real Plaid bank logins your plan
  * allows for life (10 on the free Trial plan); 0 means no limit. `updates` is
  * the checker from updates.js; without it the app never looks for new versions.
+ * `sampleData` ({ start, handle }) answers visits to the made-up data, which
+ * lives in a database of its own; without it the choice is not offered.
  * `routes` is an optional list of route-group registrars handed in by the
  * runtime (architecture D12), `preAuthRoutes` mounts protocol endpoints such
  * as `/mcp` and OAuth 2.1 after the Host allow-list and security headers but
@@ -167,6 +171,7 @@ export function createApp({
   refreshProperty,
   addressSuggest,
   updates,
+  sampleData = null,
   version,
   instanceId,
   preAuthRoutes = [],
@@ -191,6 +196,7 @@ export function createApp({
   const appVersion = version ?? updates?.currentVersion ?? null;
   const appInstanceId = typeof instanceId === 'string' && instanceId.trim() ? instanceId.trim() : null;
   const capFlags = Object.fromEntries(CAPABILITY_NAMES.map((name) => [name, Boolean(capabilities[name])]));
+  if (sampleData) capFlags.sampleData = true;
   const getUsedConnections =
     typeof getProductionConnectionsUsed === 'function'
       ? () => getProductionConnectionsUsed()
@@ -305,6 +311,29 @@ export function createApp({
   } else {
     app.get('/api/session', (req, res) => {
       res.json({ remote: false, signedIn: false, authEnabled: false });
+    });
+  }
+
+  // Looking around with sample data is a visit by one browser tab, not a mode of
+  // the server: the tab marks its requests, and every marked API request is
+  // answered from the sample database. None of the real routes below ever see it.
+  if (sampleData) {
+    app.post('/api/sample-data/start', async (req, res, next) => {
+      try {
+        await sampleData.start();
+        res.json({ ok: true });
+      } catch (err) {
+        next(err);
+      }
+    });
+    app.use(async (req, res, next) => {
+      if (req.headers['x-sample-data'] !== '1' || !req.path.startsWith('/api/')) return next();
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        await sampleData.handle(req, res);
+      } catch (err) {
+        next(err);
+      }
     });
   }
 
@@ -546,8 +575,10 @@ export function createApp({
 
   app.get('/api/meta', (req, res) => {
     const all = accountsDetailed(db, env, { includeHidden: true });
+    const visible = all.filter((a) => !a.is_hidden);
     res.json({
-      accounts: all.filter((a) => !a.is_hidden),
+      currency: mainCurrency(visible),
+      accounts: visible,
       hidden_accounts: all.filter((a) => a.is_hidden),
       groups: listGroups(db),
       categories: categoriesInUse(db, env),
@@ -665,6 +696,8 @@ export function createApp({
   const describePlan = ({ parsed, guess, plan }) => ({
     format: parsed.format,
     bank: parsed.bank,
+    is_card: parsed.is_card ?? null,
+    account_last4: /^\d{4}$/.test(parsed.account_hint ?? '') ? parsed.account_hint : null,
     rows_in_file: parsed.rows.length,
     skipped_lines: parsed.skipped_lines.slice(0, 20),
     suggested_account_id: guess.account_id,
