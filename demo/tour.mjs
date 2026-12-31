@@ -150,6 +150,12 @@ async function play(scene, frame, { shoot = async () => {}, glide = async (secon
       await settle(frame);
       await shoot(0.2);
     },
+    async type({ into, text }) {
+      for (const letter of text) {
+        await frame.locator(into).pressSequentially(letter);
+        await shoot(0.15);
+      }
+    },
     async file({ name, content }) {
       await frame.locator('#im-file').setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(content()) });
       await frame.locator('#im-previews > *').first().waitFor();
@@ -217,6 +223,7 @@ async function makeVideo() {
     }
     if (shots.length) await glide(0.35, (t) => stage('fade', 1 - t));
     poster ??= scene.card ? undefined : shots.length;
+    const first = shots.length;
     const voice = path.join(work, `voice${voices.length}.wav`);
     const spoken = speak(scene.say, voice);
     if (spoken) voices.push({ file: voice, start: began + 0.4 });
@@ -225,7 +232,7 @@ async function makeVideo() {
     // Stay on the last picture until the sentence is finished.
     const left = began + 0.4 + spoken + 0.6 - clock;
     if (spoken && left > 0) await shoot(left);
-    stills.push(shots.at(-1).file);
+    stills.push((scene.stillFirst ? shots[first] : shots.at(-1)).file);
   }
 
   const list = (items) => {

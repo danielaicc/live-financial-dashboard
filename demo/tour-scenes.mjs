@@ -29,11 +29,11 @@ export const SCENES = [
   {
     id: 'overview', view: 'overview',
     title: 'See your whole picture',
-    text: 'Cash, investments, home, cards and loans, added up for you.',
-    say: 'See your cash, investments, home, cards and loans, all added up for you, and how that changes over time.',
-    steps: [{ hold: 3 }, { scrollTo: '[data-widget="networth"]' }, { hold: 2.5 }],
+    text: 'Everything added up, with what needs attention at the top.',
+    say: 'Anything that needs your attention, like a bill that is due soon, is at the top. Below it, everything you own and owe is added up for you.',
+    steps: [{ hold: 5 }, { scrollTo: '[data-widget="networth"]' }, { hold: 2.5 }],
     stillFirst: true,
-    picture: 'Net worth, spending and short notes worth knowing',
+    picture: 'What needs attention, net worth and spending',
   },
   {
     id: 'calendar', view: 'calendar',
@@ -42,6 +42,14 @@ export const SCENES = [
     say: 'The calendar shows the bills, subscriptions and paydays coming up. It finds them in your transactions.',
     steps: [{ hold: 1.5 }, { click: '#cal-next' }, { hold: 3.5 }],
     picture: 'Upcoming bills and paydays, month by month',
+  },
+  {
+    id: 'payday', view: 'payday',
+    title: 'Know what is OK to spend',
+    text: 'What is free until payday, after your bills.',
+    say: 'Until payday tells you how much is free to spend after your bills. Type in a price, to see if you can afford it.',
+    steps: [{ hold: 3 }, { type: { into: '#pd-afford-amount', text: '120' } }, { click: '#pd-afford-form button' }, { hold: 3 }],
+    picture: 'What is OK to spend until payday, and whether you can afford something',
   },
   {
     id: 'reports', view: 'reports',

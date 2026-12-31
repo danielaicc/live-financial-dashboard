@@ -40,14 +40,12 @@ made-up data, nothing to install, and nothing you change is saved.
 
 | | | |
 | :---: | :---: | :---: |
-| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/overview.png" width="260" alt="Overview">](https://danielaicc.github.io/live-financial-dashboard/tour/overview.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/calendar.png" width="260" alt="Calendar">](https://danielaicc.github.io/live-financial-dashboard/tour/calendar.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/reports.png" width="260" alt="Reports">](https://danielaicc.github.io/live-financial-dashboard/tour/reports.png) |
-| **Overview:** net worth, spending and short notes worth knowing | **Calendar:** upcoming bills and paydays, found in your transactions | **Reports:** any dates, filtered by account, category, merchant or amount, with a CSV download |
-| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/cards.png" width="260" alt="Accounts and groups">](https://danielaicc.github.io/live-financial-dashboard/tour/cards.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/assets.png" width="260" alt="Assets and home">](https://danielaicc.github.io/live-financial-dashboard/tour/assets.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/credit.png" width="260" alt="Credit">](https://danielaicc.github.io/live-financial-dashboard/tour/credit.png) |
-| **Accounts & groups:** your own short names and groups, plus a card payoff plan | **Assets & home:** what your home is worth, the mortgage, and your share | **Credit:** your scores and card use over time |
-
-**Import:** drop in bank files and check every line before anything is saved.
-
-<img src="https://danielaicc.github.io/live-financial-dashboard/tour/import.png" width="520" alt="Import">
+| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/overview.png" width="260" alt="Overview">](https://danielaicc.github.io/live-financial-dashboard/tour/overview.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/calendar.png" width="260" alt="Calendar">](https://danielaicc.github.io/live-financial-dashboard/tour/calendar.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/payday.png" width="260" alt="Until payday">](https://danielaicc.github.io/live-financial-dashboard/tour/payday.png) |
+| **Overview:** what needs attention, net worth and spending | **Calendar:** upcoming bills and paydays, found in your transactions | **Until payday:** what is OK to spend after your bills |
+| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/reports.png" width="260" alt="Reports">](https://danielaicc.github.io/live-financial-dashboard/tour/reports.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/cards.png" width="260" alt="Accounts and groups">](https://danielaicc.github.io/live-financial-dashboard/tour/cards.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/assets.png" width="260" alt="Assets and home">](https://danielaicc.github.io/live-financial-dashboard/tour/assets.png) |
+| **Reports:** any dates, filtered by account, category, merchant or amount, with a CSV download | **Accounts & groups:** your own short names and groups, plus a card payoff plan | **Assets & home:** what your home is worth, the mortgage, and your share |
+| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/credit.png" width="260" alt="Credit">](https://danielaicc.github.io/live-financial-dashboard/tour/credit.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/import.png" width="260" alt="Import">](https://danielaicc.github.io/live-financial-dashboard/tour/import.png) | |
+| **Credit:** your scores and card use over time | **Import:** drop in bank files and check every line before anything is saved | |
 
 It also fits a phone:
 
