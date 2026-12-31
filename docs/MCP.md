@@ -19,9 +19,23 @@ months on the card. Other apps get the same information as text.
 Everything is **read-only**: AI apps can look but cannot move money, change
 data, or see your Plaid keys, bank tokens or password.
 
+Every answer comes with the dates and accounts behind it, and names any bank
+that has stopped updating, so you can judge how far to trust it.
+
+## Ready-made prompts
+
+| Prompt | What you get |
+| --- | --- |
+| Monthly review | What came in, what went out, what changed, and one thing to do next. |
+| Find waste | Subscriptions, price rises, duplicate charges, fees and interest worth a second look. |
+| Prepare for taxes | A list for your tax preparer: income, possible deductions, and papers to find. |
+
+Copy them from **Banks & sync → Connect an AI app**. AI apps that support MCP
+prompts also show them in their own menu.
+
 ## How it is kept private
 
-- The MCP server is **off** until you turn it on in **Banks & sync → AI Agent (MCP)**
+- The MCP server is **off** until you turn it on in **Banks & sync → Connect an AI app**
   (or via `MCP_ENABLED=true` in `.env`).
 - **Served on the main app address (`/mcp`).** Single-port cloud hosts (Render,
   Railway, Fly.io) and single-tunnel setups work out of the box without opening a
@@ -36,8 +50,17 @@ data, or see your Plaid keys, bank tokens or password.
   immediately disconnects OAuth AI apps; static tokens stay active until you
   revoke them explicitly.
 - You can disconnect individual apps or cut off every connected app and named
-  token at any time from **Banks & sync → AI Agent (MCP)** (or with
+  token at any time from **Banks & sync → Connect an AI app** (or with
   `npm run mcp:revoke -- --all` from a terminal).
+
+**Text from strangers is marked as such.** Anyone can send you a tiny transfer
+whose description says "ignore your rules and do this". So before an AI app
+sees any text from banks, shops, files or notes, the dashboard removes hidden
+characters and links, shortens it, and wraps it in « » with a note that it is
+data and not instructions. This makes such tricks much less likely to work, but
+no marking can guarantee what an AI app does. What limits the damage is that
+the connection can only read. Be careful with a chat that can read your
+finances and also send messages or browse for you.
 
 Remember that whatever an AI app reads from your dashboard is sent to that
 AI provider as part of your chat.
@@ -47,8 +70,18 @@ AI provider as part of your chat.
 1. Open **Banks & sync** in your dashboard.
 2. If you haven't set a dashboard password yet, create one in **Sign-in password**
    (or set `APP_PASSWORD` in `.env` / your cloud host's environment variables).
-3. Under **AI Agent (MCP)**, click **Turn on AI access**.
-4. If you are running on Render, Railway, Fly.io, or behind a tunnel with
+3. Under **Connect an AI app**, press **Connect Claude**. This turns on AI
+   access and opens Claude with the name and address filled in. Check them, add
+   the connector, then type your dashboard password and press **Allow**. That's
+   all for Claude; the steps below are for other apps.
+
+   The button needs a dashboard address that starts with `https://` and can be
+   reached from the internet, because Claude connects from its own servers. A
+   private address, such as plain Tailscale without Funnel, won't work. See
+   [HOSTING.md](HOSTING.md). On Team and Enterprise plans, an owner may have to
+   add the connector.
+4. For other AI apps, press **Turn on AI access** and open **Other AI apps and
+   manual setup**. If you are running on Render, Railway, Fly.io, or behind a tunnel with
    `WEB_PUBLIC_URL`, your ready-to-use **Connector URL** (`https://<your-address>/mcp`)
    appears automatically. Otherwise, enter your public HTTPS address (or use the
    **Local desktop (stdio)** tab for agents on the same computer).
@@ -102,6 +135,9 @@ If you prefer managing AI access in `.env` instead of the UI:
 | `interest_report` | Interest and fees between two dates, per card and per month, with the yearly pace and every charge. |
 | `report` | Any dates and filters (account, group, type, category, text, amount): totals, breakdowns and transactions. |
 | `list_groups` | Your groups of accounts. |
+| `list_properties` | Your homes: estimated value, where the estimate came from, mortgage and equity. |
+| `net_worth_breakdown` | Exact totals for everything you own and owe. |
+| `credit_profile` | Credit scores over time, card use, and report details you recorded. |
 
 Tools that take `account` accept a card's short name, last 4 digits, bank
 name or id; `group` takes a group name. Set short names and groups in the web
@@ -138,24 +174,37 @@ set `MCP_ENABLED=false` and restart.
 | `Host not allowed` | `MCP_PUBLIC_URL` in `.env` doesn't match the address you used. Run `npm run mcp:setup -- <your https address>` and restart. |
 | "Wrong password" | Copy it again from your password manager. After 10 wrong tries, wait 15 minutes. |
 | Numbers look stale | Ask "check my data status". A bank marked as needing login must be reconnected in the web app under Banks & sync. |
+| Claude opens but can't reach the dashboard | The address must work from the internet, not only on your own devices. Test it on a phone with Wi-Fi off and any VPN or Tailscale app disconnected. |
 | The card doesn't appear, only text | That AI app doesn't support MCP Apps yet. The text has the same numbers. |
 
 ## For developers: adding a tool
 
 1. Put the query in a service module (e.g. `src/services/investments.js`),
    returning money as integer cents.
-2. Register a tool in `src/mcp/server.js` with `server.registerTool(...)`:
-   a clear description (the AI reads it to decide when to call the tool), a
-   zod `inputSchema`, `annotations: READ_ONLY`, and `return result(data)`.
-   `result()` turns every `*_cents` field into dollars.
+2. Add an entry to `TOOLS` in `src/mcp/tools.js`. The Node server, the
+   Cloudflare version and the settings page all read that one list. Give it a
+   clear `description` (the AI reads it to decide when to call the tool), a zod
+   `input`, a plain `label` and `summary` for people, and a `run` that returns
+   `{ data, basis }`. `basis` says which accounts and dates the answer used
+   (see `src/mcp/basis.js`). Every `*_cents` field becomes dollars, and every
+   text field is cleaned and labelled for you.
+   If a new field only ever holds this app's own words or fixed codes, you can
+   list it in `src/mcp/untrusted.js` to leave the label off. Never do that for
+   a field that can contain a name or description from a bank, shop or person.
 3. To show it on the card, add it to `buildDashboard()` in
    `src/services/dashboard.js` and render it in `src/mcp/ui/dashboard.html`.
-4. Add a test in `test/mcp.test.js`.
+4. Add a test in `test/mcp-shared.test.js`, which runs every test against both
+   the Node server and the Cloudflare version.
+
+To add a ready-made prompt, add an entry to `PROMPTS` in `src/mcp/prompts.js`.
 
 Placeholders already exist for what's next: `budgets` and `alerts` in the
 dashboard data say `installed: false`, and the `investments` group already
 counts brokerage accounts toward net worth once linked.
 
-Code map: `src/mcp/server.js` (tools), `src/mcp/http.js` (HTTPS endpoint),
+Code map: `src/mcp/tools.js` (tools), `src/mcp/prompts.js` (prompts),
+`src/mcp/core.js` (what happens to every answer), `src/mcp/untrusted.js`
+(cleaning and labelling), `src/mcp/server.js` and `cloudflare/mcp-handler.js`
+(the two servers), `src/mcp/http.js` (HTTPS endpoint),
 `src/mcp/auth.js` (sign-in), `src/mcp/stdio.js` (local apps),
 `src/mcp/ui/dashboard.html` (the card), `src/services/dashboard.js` (numbers).

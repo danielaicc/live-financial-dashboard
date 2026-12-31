@@ -28,6 +28,7 @@
  * bank's own category column and simple rules.
  */
 import crypto from 'node:crypto';
+import { applyBalance, planBalance, readRunningBalance, undoBalances } from './fileBalances.js';
 
 export class ImportError extends Error {}
 
@@ -285,11 +286,13 @@ export function readCsv(text, { isCard = null } = {}) {
   const iCategory = col('category');
   const iType = format === 'chase_bank_csv' ? col('type') : col('type', 'transactiontype', 'transaction', 'creditdebit', 'debitcredit');
   const iStatus = col('status');
+  const iBalance = col('balance', 'runningbal', 'runningbalance', 'accountbalance', 'currentbalance', 'ledgerbalance', 'endingbalance', 'balanceusd');
   if (iDate < 0 || iDesc < 0 || (iAmount < 0 && iDebit < 0 && iCredit < 0)) {
     throw new ImportError('Could not find the Date, Description, and Amount (or Debit/Credit) columns in this CSV.');
   }
 
   const rows = [];
+  const balances = []; // the running balance printed next to each row, if any
   const problems = [];
   const body = table.slice(headerIndex + 1);
   if (body.length > MAX_ROWS) throw new ImportError(`This file has more than ${MAX_ROWS} rows; split it into smaller date ranges.`);
@@ -325,6 +328,7 @@ export function readCsv(text, { isCard = null } = {}) {
       bank_category: iCategory >= 0 ? (r[iCategory] || '').trim() || null : null,
       bank_type: iType >= 0 ? (r[iType] || '').trim() || null : null,
     });
+    balances.push(iBalance >= 0 ? parseAmount(r[iBalance], { decimalComma }) ?? null : null);
   });
 
   // Banks that list purchases as positive numbers: turn them into money out.
@@ -352,6 +356,7 @@ export function readCsv(text, { isCard = null } = {}) {
     is_card: known ? known.card : null,
     account_hint: iHint >= 0 ? last4(body.find((r) => last4(r[iHint]))?.[iHint]) : null,
     rows,
+    balance: readRunningBalance(rows, balances),
     skipped_lines: problems,
   };
 }
@@ -370,19 +375,23 @@ export function readOfx(text) {
   const rows = [];
   for (const b of blocks) {
     const date = parseDate(tag(b, 'DTPOSTED'));
-    const amount = parseAmount(tag(b, 'TRNAMT'));
+    const amount = parseAmount(tag(b, 'TRNAMT'), { decimalComma: true });
     const name = tag(b, 'NAME') || '';
     const memo = tag(b, 'MEMO') || '';
     const description = decodeEntities([name, memo && !name.includes(memo) ? memo : ''].filter(Boolean).join(' ')).replace(/\s+/g, ' ').trim();
     if (!date || amount == null || amount === undefined || !description) continue;
     rows.push({ date, amount_cents: amount, description, fitid: tag(b, 'FITID'), bank_type: tag(b, 'TRNTYPE'), bank_category: null });
   }
+  // The balance the bank states. A file holding several accounts has several, so none is used.
+  const ledgers = text.split(/<LEDGERBAL>/i).slice(1).map((b) => b.split(/<\/LEDGERBAL>|<AVAILBAL>/i)[0]);
+  const stated = ledgers.length === 1 ? parseAmount(tag(ledgers[0], 'BALAMT'), { decimalComma: true }) ?? null : null;
   return {
     format: 'ofx',
     bank: org,
     account_hint: acct ? acct.replace(/\D/g, '').slice(-4) || null : null,
     is_card: isCard,
     rows,
+    balance: stated == null ? null : { amount_cents: stated, date: parseDate(tag(ledgers[0], 'DTASOF')) ?? parseDate(tag(text, 'DTEND')), convention: null },
     skipped_lines: [],
   };
 }
@@ -653,7 +662,7 @@ export function planImport(db, { accountId, parsed, includeSyncedOverlap = false
     plan.new.push({ ...r, category_primary: cat.primary, category_detailed: cat.detailed });
   }
   const dates = parsed.rows.map((r) => r.date).sort();
-  return {
+  const result = {
     account,
     plaid_history_starts: plaidStart,
     include_synced_overlap: Boolean(includeSyncedOverlap),
@@ -662,10 +671,14 @@ export function planImport(db, { accountId, parsed, includeSyncedOverlap = false
     last_date: dates.at(-1) ?? null,
     ...plan,
   };
+  return { ...result, balance: planBalance(db, { plan: result, parsed }) };
 }
 
-/** Saves the new rows from a plan in one go and records the batch (for undo). */
-export function commitImport(db, { filename, content, parsed, plan }) {
+/**
+ * Saves the new rows from a plan in one go and records the batch (for undo).
+ * `balance` is what the person left in the balance box (see applyBalance).
+ */
+export function commitImport(db, { filename, content, parsed, plan, balance }) {
   return db.transaction(() => {
     const batchId = db
       .prepare(
@@ -691,7 +704,8 @@ export function commitImport(db, { filename, content, parsed, plan }) {
       ).changes;
     }
     db.prepare('UPDATE import_batches SET added = ? WHERE id = ?').run(added, batchId);
-    return { batch_id: Number(batchId), added };
+    const saved = applyBalance(db, { batchId, accountId: plan.account.id, balance: plan.balance, typed: balance });
+    return { batch_id: Number(batchId), added, balance_saved: saved };
   })();
 }
 
@@ -699,17 +713,19 @@ export function listImports(db) {
   return db
     .prepare(
       `SELECT b.id, b.filename, b.format, b.account_id, b.rows_in_file, b.added, b.first_date, b.last_date, b.created_at,
-              (SELECT COUNT(*) FROM transactions t WHERE t.import_batch_id = b.id) AS still_present
+              (SELECT COUNT(*) FROM transactions t WHERE t.import_batch_id = b.id) AS still_present,
+              EXISTS (SELECT 1 FROM balance_entries e WHERE e.import_batch_id = b.id) AS set_balance
          FROM import_batches b ORDER BY b.id DESC`
     )
     .all();
 }
 
-/** Removes everything a batch added. */
+/** Removes everything a batch added, and puts the balance back as it was. */
 export function undoImport(db, batchId) {
   return db.transaction(() => {
+    const balances = undoBalances(db, Number(batchId));
     const removed = db.prepare('DELETE FROM transactions WHERE import_batch_id = ?').run(Number(batchId)).changes;
     const existed = db.prepare('DELETE FROM import_batches WHERE id = ?').run(Number(batchId)).changes;
-    return existed ? { removed } : null;
+    return existed ? { removed, balance_restored: balances > 0 } : null;
   })();
 }

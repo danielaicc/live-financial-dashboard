@@ -3,6 +3,10 @@ name: Release
 # Publishes a release whenever the version in package.json on main is one
 # that has not been released yet. So: to release, merge a pull request that
 # raises "version". Running copies learn about it from the release list.
+#
+# The installers and the Docker image are built and opened first, and the
+# release is created last, together with its files. If anything fails, no
+# release appears and people keep the previous one.
 on:
   push:
     branches: [main]
@@ -10,23 +14,84 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  release:
+  check:
+    name: Is this version new?
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      new: ${{ steps.check.outputs.new }}
     steps:
       - uses: actions/checkout@v7
-      - id: version
-        run: echo "tag=v$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-      - name: Publish the release if it is new
+      - id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "$TAG is already released."
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "v$version is already released."
+            echo "new=false" >> "$GITHUB_OUTPUT"
           else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+            echo "new=true" >> "$GITHUB_OUTPUT"
           fi
+
+  installers:
+    name: Installers
+    needs: check
+    if: needs.check.outputs.new == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/desktop.yml
+    secrets: inherit
+
+  docker:
+    name: Docker
+    needs: [check, installers]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+
+  publish:
+    name: Publish the release
+    needs: [check, installers, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.check.outputs.version }}
+        run: |
+          for target in mac win linux; do
+            gh run download "$GITHUB_RUN_ID" --name "desktop-$target" --dir installers
+          done
+          cd installers
+          # The README links to these exact names.
+          files=(
+            Personal-Finance-Dashboard-mac-arm64.dmg
+            Personal-Finance-Dashboard-mac-arm64.zip
+            Personal-Finance-Dashboard-mac-x64.dmg
+            Personal-Finance-Dashboard-mac-x64.zip
+            Personal-Finance-Dashboard-win-x64.exe
+            Personal-Finance-Dashboard-linux-x86_64.AppImage
+            Personal-Finance-Dashboard-linux-amd64.deb
+          )
+          for file in "${files[@]}"; do
+            if [ ! -s "$file" ]; then echo "Missing installer: $file" >&2; exit 1; fi
+          done
+          gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" --title "$TAG" --generate-notes

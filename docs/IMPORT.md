@@ -25,6 +25,25 @@ for banks you have not linked, or instead of linking banks at all.
 
 Every import is listed at the bottom of the page and can be undone.
 
+## Balances
+
+For an account you added yourself, importing a file also updates its balance.
+The preview shows the new balance before anything is saved, with a box to
+change it. Your number always wins, and leaving the box blank keeps the
+balance you have.
+
+- **QFX/OFX files, and CSVs with a running-balance column,** state the
+  balance, so that one is used, with its date. A running balance also fills
+  in the daily history behind Net worth over time.
+- **Other CSVs** do not. The new balance is worked out as your last balance
+  plus the transactions since, and you are asked to check it.
+- **A file older than your current balance** never changes it.
+- For cards and loans, the balance is what you owe.
+
+Undoing an import also puts the balance back. On the Overview, these balances
+show the date they are from, and one more than a month old is flagged.
+Accounts linked through Plaid keep getting their balance from the bank.
+
 ## Recognized automatically
 
 | Bank | Files |

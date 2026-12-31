@@ -1,3 +1,5 @@
+import { quoteUntrusted } from './untrusted.js';
+
 /**
  * Turns internal data (integer cents) into what AI agents read best:
  * dollar amounts as plain numbers. A key like `spending_cents: 12345`
@@ -69,9 +71,9 @@ export function upcomingSummary(u) {
     `${u.from} to ${u.to}, still to come: ${money(u.totals.due_cents)} from bank accounts, ` +
       `${money(u.totals.charged_to_cards_cents)} charged to cards, ${money(u.totals.income_cents)} expected in.`,
   ];
-  if (u.left_out_accounts.length) parts.push(`Totals are in ${u.currency} and leave out: ${u.left_out_accounts.map((a) => `${a.name} (${a.currency})`).join(', ')}.`);
+  if (u.left_out_accounts.length) parts.push(`Totals are in ${u.currency} and leave out: ${u.left_out_accounts.map((a) => `${quoteUntrusted(a.name)} (${a.currency})`).join(', ')}.`);
   if (u.totals.unknown_amount_count) parts.push(`${u.totals.unknown_amount_count} card payment(s) have no amount yet.`);
   const overdue = u.items.filter((i) => i.status === 'overdue');
-  if (overdue.length) parts.push(`Overdue: ${overdue.map((i) => i.name).join(', ')}.`);
+  if (overdue.length) parts.push(`Overdue: ${overdue.map((i) => quoteUntrusted(i.name)).join(', ')}.`);
   return parts.join(' ');
 }

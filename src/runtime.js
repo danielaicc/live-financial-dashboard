@@ -40,6 +40,7 @@ import {
 } from './services/connections.js';
 import { createApp } from './app.js';
 import { createLocalSampleData } from './sample/local.js';
+import { promptCatalog, toolCatalog } from './mcp/core.js';
 import { createMcpHttpApp, createMcpRouter, isMcpPath } from './mcp/http.js';
 import {
   clearStaticTokenUsage,
@@ -912,6 +913,7 @@ export function createRuntime({
         tokens,
       };
     },
+    getCatalog: () => ({ tools: toolCatalog(), prompts: promptCatalog() }),
     saveSettingsAndReload: mutateMcpAndReload,
     addToken(record) {
       store.update((s) => {
