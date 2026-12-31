@@ -26,7 +26,10 @@ if (!executable) {
 // Inside this repository, an app that was packaged without its node_modules
 // would quietly borrow the repository's own copy and look fine.
 const appFolder = path.dirname(path.resolve(executable));
-if (fs.existsSync(path.join(appFolder, 'resources')) && !path.relative(path.dirname(DESKTOP_DIR), appFolder).startsWith('..')) {
+const fromRepo = path.relative(path.dirname(DESKTOP_DIR), appFolder);
+// On Windows, a path on another drive comes back absolute.
+const insideRepo = !fromRepo.startsWith('..') && !path.isAbsolute(fromRepo);
+if (insideRepo && fs.existsSync(path.join(appFolder, 'resources'))) {
   console.error('Copy the unpacked app outside this repository first; in here it can pass even when it is broken.');
   process.exit(2);
 }
