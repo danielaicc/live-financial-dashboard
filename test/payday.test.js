@@ -177,6 +177,7 @@ test('pending holds lower the balance, and other currencies are not added in', (
   const p = get();
   assert.equal(p.cash_cents, $(1800));
   assert.equal(p.currency, 'USD');
+  assert.deepEqual(p.left_out_accounts.map((a) => a.currency), ['EUR']);
   assert.equal(p.payday, null);
   assert.equal(p.free.until, '2026-12-04', 'two weeks when no payday is known');
 });

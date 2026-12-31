@@ -729,7 +729,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 99, `expected all 99 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 100, `expected all 100 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

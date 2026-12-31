@@ -58,6 +58,7 @@ async function renderPayday() {
   const p = await api('/api/payday');
   const a = paydayAnswer(p);
   const ready = p.state === 'ready';
+  Welcome.renderLeftOut($('pd-currency'), p);
   $('pd-answer').replaceChildren(...[
     h('p', { class: `pd-answer big ${a.tone ?? ''}`, text: a.text }),
     h('p', { class: 'muted', text: a.sub }),

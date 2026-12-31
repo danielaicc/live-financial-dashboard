@@ -14,6 +14,7 @@
  */
 import { accountsDetailed } from './reports.js';
 import { addDays } from './classification.js';
+import { inCurrency, leftOutAccounts, mainCurrency } from './currency.js';
 import { localDate } from './sync.js';
 import { getUiSetting } from './uiSettings.js';
 import { daysBetween, isCardPayment, loadTransactions, upcomingPayments } from './upcoming.js';
@@ -48,15 +49,6 @@ function pickAccounts(accounts, chosenIds) {
   if (chosen.length) return { bank, used: chosen };
   const everyday = bank.filter((a) => !NOT_EVERYDAY.test(`${a.subtype ?? ''} ${a.name}`));
   return { bank, used: everyday.length ? everyday : bank };
-}
-
-/** Different currencies are never added together: dollars if there are any, else the most common. */
-function oneCurrency(db, accounts) {
-  const currency = new Map(db.prepare('SELECT id, currency FROM accounts').all().map((a) => [a.id, a.currency || 'USD']));
-  const counts = new Map();
-  for (const a of accounts) counts.set(currency.get(a.id), (counts.get(currency.get(a.id)) ?? 0) + 1);
-  const main = !counts.size || counts.has('USD') ? 'USD' : [...counts].sort((a, b) => b[1] - a[1])[0][0];
-  return { currency: main, same: accounts.filter((a) => currency.get(a.id) === main) };
 }
 
 /**
@@ -166,18 +158,20 @@ function canAfford(cents, { free, days, keep }) {
  */
 export function okUntilPayday(db, environment, { today = localDate(), amountCents = null } = {}) {
   const settings = readSettings(db);
-  const accounts = accountsDetailed(db, environment);
+  const everyAccount = accountsDetailed(db, environment);
+  const currency = mainCurrency(everyAccount); // currencies are never added together
+  const accounts = inCurrency(everyAccount, currency);
   const byId = new Map(accounts.map((a) => [a.id, a]));
-  const picked = pickAccounts(accounts, settings.account_ids);
-  const { currency, same: used } = oneCurrency(db, picked.used);
+  const { bank, used } = pickAccounts(accounts, settings.account_ids);
   const ids = new Set(used.map((a) => a.id));
   const isOld = (a) => a.balance_date && daysBetween(a.balance_date, today) > OLD_BALANCE_DAYS;
 
   const result = {
     as_of: today,
     currency,
+    left_out_accounts: leftOutAccounts(everyAccount.filter((a) => a.type === 'depository'), currency),
     settings,
-    accounts: picked.bank.map((a) => ({
+    accounts: bank.map((a) => ({
       id: a.id,
       name: a.display_name,
       balance_cents: a.balance_cents,
@@ -196,7 +190,7 @@ export function okUntilPayday(db, environment, { today = localDate(), amountCent
   const cash = used.reduce((s, a) => s + Math.min(a.balance_cents, a.available_cents ?? a.balance_cents), 0);
   const transactions = loadTransactions(db, environment, { today });
   const lastDay = addDays(today, PAYDAY_SEARCH_DAYS);
-  const { items } = upcomingPayments(db, environment, { from: addDays(today, -HISTORY_DAYS), to: lastDay, today });
+  const items = inCurrency(upcomingPayments(db, environment, { from: addDays(today, -HISTORY_DAYS), to: lastDay, today }).items, currency);
 
   // Only what moves money in or out of the accounts being counted.
   const unknown = [];
