@@ -371,6 +371,55 @@ main { min-width: 0; padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-ins
 .upcoming { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .upcoming li { display: grid; grid-template-columns: 44px 1fr auto; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 .upcoming li:first-child { border-top: 0; }
+.upcoming li.done { opacity: 0.72; }
+.pay-main { display: flex; flex-direction: column; min-width: 0; }
+.pay-main strong { overflow-wrap: anywhere; }
+.pay-sub { font-size: 12.5px; color: var(--muted); }
+.pay-sub.neg { color: var(--neg); }
+.pay-amount { text-align: right; }
+.pay-amount.unknown { font-size: 12.5px; font-weight: 500; color: var(--muted); max-width: 11ch; }
+.upcoming li.cal-note { display: block; font-size: 13.5px; font-weight: 550; }
+.upcoming.cal-recurring li { grid-template-columns: minmax(0, 1fr) auto auto; }
+.pay-actions { display: flex; gap: 4px; }
+
+/* ---------- Calendar ---------- */
+.cal-head { display: flex; align-items: center; gap: 4px; margin-bottom: 12px; }
+.cal-head h2 { margin: 0; flex: 0 1 10.5em; text-align: center; font-size: 1.05rem; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal-weekdays { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.cal-weekdays span { padding: 0 6px; }
+.cal-day { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 3px; min-height: 92px; height: auto; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent; font-size: 12px; line-height: 1.3; text-align: left; white-space: normal; }
+.cal-day.blank { border-color: transparent; }
+button.cal-day { background: var(--surface); }
+button.cal-day:hover { background: var(--surface-2); }
+button.cal-day[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.cal-num { font-weight: 600; min-width: 22px; height: 22px; line-height: 22px; align-self: flex-start; text-align: center; border-radius: 999px; font-variant-numeric: tabular-nums; }
+.cal-day.past .cal-num { color: var(--muted); }
+.cal-day.today .cal-num { background: var(--accent); color: var(--on-accent); }
+.cal-chip { display: flex; justify-content: space-between; gap: 6px; padding: 2px 6px; border-radius: 6px; min-width: 0; }
+.cal-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cal-out { background: var(--accent-soft); color: var(--accent-text); }
+.cal-in { background: var(--pos-soft); color: var(--pos); }
+.cal-late { background: var(--neg-soft); color: var(--neg); }
+.cal-paid { background: var(--surface-3); color: var(--muted); }
+.cal-more { color: var(--muted); padding: 0 6px; }
+.cal-legend .sw.cal-out { background: var(--accent); }
+.cal-legend .sw.cal-in { background: var(--pos); }
+.cal-legend .sw.cal-paid { background: var(--line-strong); }
+@media (max-width: 720px) {
+  .cal-grid { gap: 2px; }
+  .cal-weekdays span { text-align: center; padding: 0; }
+  .cal-day { min-height: 48px; padding: 4px 2px; flex-flow: row wrap; justify-content: center; align-content: flex-start; }
+  .cal-num { flex: 0 0 100%; align-self: auto; border-radius: 6px; }
+  .cal-chip { width: 7px; height: 7px; padding: 0; border-radius: 50%; }
+  .cal-chip > *, .cal-more { display: none; }
+  .cal-chip.cal-out { background: var(--accent); }
+  .cal-chip.cal-in { background: var(--pos); }
+  .cal-chip.cal-late { background: var(--neg); }
+  .cal-chip.cal-paid { background: var(--line-strong); }
+  .upcoming.cal-recurring li { grid-template-columns: minmax(0, 1fr) auto; }
+  .upcoming.cal-recurring .pay-actions { grid-column: 1 / -1; margin-left: -10px; }
+}
 .date-chip { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 44px; border-radius: 10px; background: var(--surface-2); font-size: 11px; color: var(--muted); line-height: 1.1; text-transform: uppercase; letter-spacing: 0.04em; }
 .date-chip strong { font-size: 17px; color: var(--text); letter-spacing: -0.02em; text-transform: none; }
 .date-chip.soon { background: var(--warn-soft); }

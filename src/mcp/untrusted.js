@@ -39,7 +39,7 @@ const APP_TEXT_KEYS = new Set([
 const CODE_KEYS = new Set([
   'category', 'category_primary', 'category_detailed', 'currency', 'environment', 'estimate_strategy', 'group',
   'kind', 'level', 'mask', 'last4', 'property_type', 'source', 'status', 'strategy', 'subtype', 'type',
-  'account_mask', 'apr_source', 'band_key', 'bureau', 'cadence', 'minimum_source', 'model', 'sources_used',
+  'account_mask', 'apr_source', 'band_key', 'bureau', 'cadence', 'direction', 'frequency', 'minimum_source', 'model', 'sources_used',
   'strategy_requested', 'strategy_used', 'value',
 ]);
 const CODE = /^[A-Za-z0-9_.+-]{1,80}$/;

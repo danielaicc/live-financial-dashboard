@@ -28,7 +28,8 @@ export const PROMPTS = [
 2. Give me income, spending and what was left over, next to the month before (spending_by_category with compare_previous, and cash_flow).
 3. Name the three categories that changed most and the transactions that explain each change.
 4. Tell me how my net worth, card balances and any interest or fees moved.
-5. End with one practical thing to do next.
+5. Tell me what is due in the next 30 days (upcoming_payments). Call repeating payments expected, not certain.
+6. End with one practical thing to do next.
 
 ${RULES}`;
     },
@@ -43,7 +44,7 @@ ${RULES}`;
       const from = `${shiftMonth(today.slice(0, 7), -6)}-01`;
       return `Look for money I may be wasting between ${from} and ${to}.
 
-1. Find charges that repeat with the same shop: subscriptions, memberships and services. Show the usual amount, how often it comes, and the cost per year.
+1. Find charges that repeat with the same shop: subscriptions, memberships and services. Start with the recurring list from upcoming_payments, then look for ones it missed. Show the usual amount, how often it comes, and the cost per year.
 2. Point out repeating charges that went up, two services that do the same job, and charges that look like duplicates.
 3. Add up bank fees and card interest with interest_report.
 4. List everything from the biggest yearly saving to the smallest, with a total. Mark each one "sure" or "worth checking", because you can't see whether I use a service.

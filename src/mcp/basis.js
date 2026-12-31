@@ -13,10 +13,11 @@ const MAX_NAMES = 25;
  *   accountIds  the accounts used; null or missing = every visible account
  *   from, to    the period covered; without one, the answer is about balances today
  *   period      true with no from/to = all transactions on file
+ *   forecast    true when the period may lie ahead: expected from past transactions
  *   month       a month also covered by an answer about balances
  *   note        where the answer came from when it isn't accounts
  */
-export function basedOn(db, environment, { accountIds = null, from, to, period = Boolean(from || to), month, note, today }) {
+export function basedOn(db, environment, { accountIds = null, from, to, period = Boolean(from || to), forecast = false, month, note, today }) {
   const all = accountsDetailed(db, environment);
   const used = accountIds ? all.filter((a) => accountIds.includes(a.id)) : all;
 
@@ -29,7 +30,7 @@ export function basedOn(db, environment, { accountIds = null, from, to, period =
     dates.from = from ?? onFile.first ?? null;
     const end = to ?? onFile.last ?? today;
     // A month that is still running only has data up to today.
-    dates.to = end > today && (dates.from ?? today) <= today ? today : end;
+    dates.to = !forecast && end > today && (dates.from ?? today) <= today ? today : end;
   } else {
     dates.as_of = today;
     if (month) dates.month = month;
@@ -47,6 +48,7 @@ export function basedOn(db, environment, { accountIds = null, from, to, period =
 
   return {
     dates,
+    ...(forecast ? { expected_from_past_transactions: true } : {}),
     ...(note ? { note_from_app: note } : {}),
     account_count: used.length,
     all_accounts: used.length === all.length,
@@ -68,7 +70,8 @@ export function basisLine(b) {
     if (d.month) when += ` and transactions in ${d.month}`;
   } else if (d.from) {
     when = `${d.from} to ${d.to}`;
-    if (b.transactions_on_file.first > d.from) when += ` (transactions on file start ${b.transactions_on_file.first})`;
+    if (b.expected_from_past_transactions) when += `, expected from transactions up to ${b.transactions_on_file.last ?? 'now'}`;
+    else if (b.transactions_on_file.first > d.from) when += ` (transactions on file start ${b.transactions_on_file.first})`;
   }
   const more = b.account_count - b.accounts.length;
   const names = `${b.accounts.join(', ')}${more > 0 ? `, and ${more} more` : ''}`;

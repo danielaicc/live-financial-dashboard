@@ -37,7 +37,7 @@ Charts and totals glide to the new numbers, so you can see what changed.
 **Customize the overview.** Click **Customize** (the pencil on a phone). Drag
 a panel by its handle to move it (or focus the handle and use the arrow
 keys), pick its width (⅓, ½, ⅔ or full), or hide it with the eye button.
-Hidden panels, plus extra ones like **Upcoming payments** and **Loans &
+Hidden panels, plus extra ones like **Cards** and **Loans &
 gifts**, wait under "Add back". The layout is saved by the server, so your phone
 and laptop share it. **Reset** puts everything back.
 
@@ -57,6 +57,22 @@ by words in the description, by amount and by money in or out. You get totals,
 a month-by-month chart, spending by category, a table per card or account, top
 merchants and every matching transaction. **Download CSV** saves the matching
 transactions for Excel or Numbers.
+
+**Calendar.** What is due and when, one month at a time. It fills itself in:
+
+- **Cards** show the due date and minimum payment your bank reports.
+- **Bills, subscriptions, loan payments and paychecks** that repeat in your
+  transactions are found automatically, usually after three of them. Future
+  ones are what the app expects, so an amount marked "about" can differ.
+- **Anything else** (property tax, a bill you pay in cash) you add with
+  **Add payment**.
+
+Payments that went through are ticked off when the matching transaction
+arrives. The top of the page shows the next 30 days of bills next to the money
+in your bank accounts. Under **Your regular bills and income**, press **Change** to correct one, or
+**Remove** if it isn't a regular bill; you can put it back at any time.
+Bills charged to a card are counted apart, because you pay them later
+through the card.
 
 **Interest & fees.** Interest charged and fees, per card and per month, with
 the yearly pace if the last 3 full months continue, each card's APR when the

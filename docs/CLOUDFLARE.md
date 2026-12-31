@@ -117,7 +117,7 @@ https://<your-worker>.workers.dev/mcp
    ```
    (Or set a fixed `MCP_API_TOKEN` Secret in Cloudflare Worker Settings.)
 
-All 15 MCP tools are strictly **read-only**.
+All MCP tools are strictly **read-only**.
 
 ---
 

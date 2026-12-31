@@ -181,6 +181,11 @@ onBoth('"based on" matches what was asked', async (client) => {
   assert.deepEqual(done.accounts, ['«Travel card»']);
   assert.equal(done.all_accounts, false);
 
+  const ahead = await client.callTool({ name: 'upcoming_payments', arguments: {} });
+  assert.deepEqual(ahead.structuredContent.based_on.dates, { from: TODAY, to: '2026-12-19' }, 'upcoming payments look ahead');
+  assert.match(ahead.content[0].text, /^Based on 2026-11-20 to 2026-12-19, expected from transactions up to 20/m);
+  assert.ok(ahead.structuredContent.items.every((i) => /^(in|out)$/.test(i.direction) && !('key' in i)));
+
   assert.equal((await based('show_dashboard', { month: '2026-10' })).dates.month, '2026-10');
 });
 
@@ -191,6 +196,13 @@ onBoth('a transaction containing instructions comes back only as labelled data',
      VALUES (?, 'evil-1', ?, -90000000, ?, ?, 0, 'plaid')`
   ).run(id, TODAY, EVIL, EVIL);
   db.prepare('UPDATE accounts SET name = ?, nickname = NULL WHERE id = ?').run(EVIL, id);
+  // An overdue card's name also appears in the one-line summary.
+  const card = db.prepare("SELECT id FROM accounts WHERE type = 'credit' LIMIT 1").pluck().get();
+  db.prepare('UPDATE accounts SET name = ?, nickname = NULL WHERE id = ?').run(EVIL, card);
+  const due = db.prepare('UPDATE credit_card_details SET is_overdue = 1, minimum_payment_cents = 2500, next_payment_due_date = ? WHERE account_id = ?').run(TODAY, card);
+  assert.equal(due.changes, 1);
+  const upcoming = await client.callTool({ name: 'upcoming_payments', arguments: {} });
+  assert.match(upcoming.content[0].text, /Overdue: «/);
 
   let seen = 0;
   for (const { name } of TOOLS) {

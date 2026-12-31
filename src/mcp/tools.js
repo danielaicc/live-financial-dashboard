@@ -31,7 +31,8 @@ import { displayName, listGroups } from '../services/accountSettings.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../services/reports.js';
 import { cardPayoffPlan } from '../services/payoff.js';
 import { getCreditProfile } from '../services/creditProfile.js';
-import { dashboardMarkdown, dollarsToCents, money } from './format.js';
+import { upcomingPayments } from '../services/upcoming.js';
+import { dashboardMarkdown, dollarsToCents, money, upcomingSummary } from './format.js';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).describe('A month, like 2026-11');
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -380,6 +381,34 @@ export const TOOLS = [
           `smallest balance first (snowball) pays off in ${sb.months} months (${sb.debt_free_month}, ${money(sb.total_interest_cents)} interest). ${plan.disclaimer}`;
       }
       return { data: plan, summary, basis: { accountIds: plan.cards.map((c) => c.id) } };
+    },
+  },
+
+  {
+    name: 'upcoming_payments',
+    label: 'Upcoming payments',
+    summary: 'What is due and when: card due dates, repeating bills and subscriptions, expected paychecks, and payments you added.',
+    title: 'Upcoming payments',
+    description:
+      'What is due and when: card due dates, bills, subscriptions, loan payments and paychecks expected between two dates (default: the next 30 days), what was already paid, and the list of regular bills with their monthly cost.',
+    input: {
+      from: date.optional().describe('First day, YYYY-MM-DD (default: today)'),
+      to: date.optional().describe('Last day, YYYY-MM-DD (default: 30 days in all)'),
+    },
+    run: ({ db, environment, today }, { from, to }) => {
+      const u = upcomingPayments(db, environment, { from: from ?? (to && to < today ? to : today), to, today });
+      // `key` is the calendar page's own handle, made from bank text.
+      const withoutKey = (list) => list.map(({ key, ...rest }) => rest);
+      return {
+        data: { ...u, items: withoutKey(u.items), recurring: withoutKey(u.recurring), hidden: withoutKey(u.hidden) },
+        summary: upcomingSummary(u),
+        basis: {
+          from: u.from,
+          to: u.to,
+          forecast: true,
+          accountIds: accountsDetailed(db, environment).filter((a) => ['depository', 'credit'].includes(a.type)).map((a) => a.id),
+        },
+      };
     },
   },
 
