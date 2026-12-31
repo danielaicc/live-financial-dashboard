@@ -342,6 +342,23 @@ export const PORTABLE_TABLES = Object.freeze([
     name: 'hidden_recurring',
     columns: Object.freeze(['key', 'name', 'created_at']),
   },
+  {
+    name: 'loan_details',
+    columns: Object.freeze([
+      'account_id',
+      'bank_rate_percent',
+      'bank_rate_type',
+      'bank_payment_cents',
+      'bank_next_due_date',
+      'bank_original_cents',
+      'bank_term_months',
+      'bank_updated_at',
+      'own_rate_percent',
+      'own_payment_cents',
+      'own_escrow_cents',
+      'updated_at',
+    ]),
+  },
 ]);
 
 const PORTABLE_TABLE_MAP = new Map(

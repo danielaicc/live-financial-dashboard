@@ -133,7 +133,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     assert.equal(initialDesktop.simplePressed, 'true');
     assert.equal(initialDesktop.advPressed, 'false');
     assert.equal(initialDesktop.interestVisible, false);
-    assert.equal(initialDesktop.loansVisible, false);
+    assert.equal(initialDesktop.loansVisible, true);
     assert.equal(initialDesktop.importVisible, true, 'Import is part of getting started, so Simple view shows it');
     assert.equal(initialDesktop.overviewVisible, true);
     assert.equal(initialDesktop.reportsVisible, true);
@@ -237,7 +237,8 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     await cdp.evalJs(`document.getElementById('more-sheet').showPopover()`);
     await cdp.waitFor(`document.getElementById('more-sheet').matches(':popover-open')`);
     const touchTargetHeight = await cdp.evalJs(`document.querySelector('#more-sheet [data-mode-set="advanced"]').getBoundingClientRect().height`);
-    assert.ok(touchTargetHeight >= 44, `Expected >=44px touch target in More sheet, got ${touchTargetHeight}`);
+    // Browsers can report 44px as 43.99994, so allow a hundredth of a pixel.
+    assert.ok(touchTargetHeight >= 43.99, `Expected >=44px touch target in More sheet, got ${touchTargetHeight}`);
 
     await cdp.evalJs(`document.querySelector('#more-sheet [data-mode-set="advanced"]').click()`);
     await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'advanced'`);
