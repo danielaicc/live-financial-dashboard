@@ -1393,3 +1393,25 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .loan-extra { max-width: 460px; margin: 16px 0; }
 .loan-panel li { grid-template-columns: minmax(0, 1fr) auto; }
 #ln-stats { margin: 0 -18px 4px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+
+/* ---------- First run ---------- */
+[data-first-run] > :not(#ov-welcome) { display: none !important; }
+.welcome { max-width: 980px; margin: 4vh auto 0; }
+.welcome-lead { margin: 8px 0 24px; }
+.welcome-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.welcome-choice { display: flex; flex-direction: column; gap: 8px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+.welcome-choice.primary-choice { border-color: var(--accent); }
+.welcome-choice > .icon { width: 24px; height: 24px; color: var(--accent-text); }
+.welcome-choice h2 { margin: 0; font-size: 1.05rem; }
+.welcome-choice p { flex: 1; color: var(--muted); font-size: 14px; margin-bottom: 8px; }
+.welcome-help { margin: 24px 0 16px; }
+.bank-help { margin-top: 12px; max-width: 62ch; }
+.bank-help .field { max-width: 300px; }
+.bank-help ol { margin: 14px 0; padding-left: 22px; }
+.bank-help li { margin: 6px 0; }
+.bank-help p { font-size: 14px; margin-top: 8px; }
+.setup-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.setup-list li { display: flex; align-items: center; gap: 10px; }
+.setup-list .done { color: var(--muted); }
+.setup-list .done .icon { color: var(--pos); }
+.todo-dot { flex: none; width: 18px; height: 18px; border: 1.75px solid var(--line-strong); border-radius: 50%; }

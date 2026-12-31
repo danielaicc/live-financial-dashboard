@@ -39,6 +39,7 @@ import {
   productionConnectionsUsed,
 } from './services/connections.js';
 import { createApp } from './app.js';
+import { createLocalSampleData } from './sample/local.js';
 import { promptCatalog, toolCatalog } from './mcp/core.js';
 import { createMcpHttpApp, createMcpRouter, isMcpPath } from './mcp/http.js';
 import {
@@ -480,6 +481,9 @@ export function createRuntime({
     }, listenerCloseGraceMs);
     forceTimer.unref?.();
   }
+
+  // Lives outside the generations: a settings change must not end someone's visit.
+  const sampleData = createLocalSampleData();
 
   // In-memory high-water fallback when settings.json is unreadable/damaged (Item 3).
   const memProductionCounters = new Map();
@@ -1839,6 +1843,7 @@ export function createRuntime({
       app = createApp({
         db,
         updates,
+        sampleData,
         version: pkg.version,
         instanceId: (env.DASHBOARD_INSTANCE_ID || '').trim() || undefined,
         plaid,

@@ -690,13 +690,14 @@ export function commitImport(db, { filename, content, parsed, plan, balance }) {
     const insert = db.prepare(
       `INSERT INTO transactions (account_id, source, provider_transaction_id, date, amount_cents, currency, description,
                                  merchant_name, category_primary, category_detailed, pending, raw_json, import_batch_id)
-       VALUES (?, 'import', ?, ?, ?, 'USD', ?, NULL, ?, ?, 0, ?, ?)
+       VALUES (?, 'import', ?, ?, ?, ?, ?, NULL, ?, ?, 0, ?, ?)
        ON CONFLICT (source, provider_transaction_id) DO NOTHING`
     );
+    const currency = db.prepare('SELECT currency FROM accounts WHERE id = ?').pluck().get(plan.account.id);
     let added = 0;
     for (const r of plan.new) {
       added += insert.run(
-        plan.account.id, r.key, r.date, r.amount_cents, r.description.slice(0, 300),
+        plan.account.id, r.key, r.date, r.amount_cents, currency, r.description.slice(0, 300),
         r.category_primary, r.category_detailed,
         JSON.stringify({ file: filename, bank_category: r.bank_category, bank_type: r.bank_type, fitid: r.fitid ?? null }),
         batchId

@@ -84,7 +84,7 @@
         <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
         <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
         <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
-        <a href="#/import" data-view="import" class="advanced-only"><svg class="icon"><use href="#i-import"/></svg>Import</a>
+        <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
         <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
       </nav>
       <div class="side-foot">
@@ -112,6 +112,13 @@
     </header>
 
     <main id="main" tabindex="-1">
+      <div id="sample-banner" class="practice-banner" role="region" aria-label="Sample data" hidden>
+        <div class="practice-banner-text">
+          <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+          <span><strong>You are looking at sample data.</strong> Everyone and everything here is made up. Click anything you like.<span id="sample-own-note"> Your own data is untouched.</span></span>
+        </div>
+        <button id="sample-exit" type="button" class="primary small">Exit sample data</button>
+      </div>
       <div id="practice-banner" class="practice-banner" role="region" aria-label="Practice mode" hidden>
         <div class="practice-banner-text">
           <svg class="icon"><use href="#i-info"/></svg>
@@ -157,11 +164,8 @@
           </div>
         </div>
         <div id="ov-chips" class="chips" role="toolbar" aria-label="Quick filters"></div>
-        <div id="ov-welcome" class="note" hidden>
-          <strong>Welcome.</strong> There is nothing here yet. To get your money in:
-          <span id="ov-welcome-link"><a href="#/settings">link a bank</a> in Banks &amp; sync, or</span>
-          <a href="#/import">import a file</a> you downloaded from your bank.
-        </div>
+        <div id="ov-welcome" hidden></div>
+        <p id="ov-currency" class="note" hidden></p>
 
         <div id="ov-editbar" class="editbar" hidden>
           <p><strong>Customize your overview.</strong> <span class="muted">Drag the handle to move a panel, pick its width, or hide it. Saved for your phone and laptop.</span></p>
@@ -278,6 +282,7 @@
             <button type="button" id="cal-add" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add payment</button>
           </div>
         </div>
+        <p id="cal-currency" class="note" hidden></p>
         <section class="panel stats" id="cal-stats" aria-label="The next 30 days"></section>
         <section class="panel">
           <div class="cal-head">
@@ -318,6 +323,7 @@
           <span>Showing a simple summary.</span>
           <button type="button" class="link-btn" data-switch-mode="advanced">Show exports &amp; details (Advanced)</button>
         </div>
+        <p id="rp-currency" class="note" hidden></p>
         <section class="panel rp-datebar" id="rp-datebar" aria-label="Date range">
           <div class="rp-period-nav">
             <button type="button" class="icon-btn" id="rp-prev" aria-label="Previous period"><svg class="icon"><use href="#i-left"/></svg></button>
@@ -824,12 +830,8 @@
           </label>
           <div id="im-previews"></div>
           <details class="disclosure">
-            <summary><svg class="icon"><use href="#i-info"/></svg>Where to download the files</summary>
-            <div class="tips">
-              <p>Sign in on your bank's website (not the phone app), open the card or account, and look for <em>Download</em> or <em>Export</em> near the list of transactions. Choose <em>CSV</em> (sometimes called Spreadsheet or Excel). <em>QFX</em>, <em>OFX</em> or <em>Quicken</em> files work for every bank and are the best choice when offered.</p>
-              <p>Recognized automatically: <strong>Chase</strong>, <strong>Bank of America</strong>, <strong>Wells Fargo</strong>, <strong>Capital One</strong>, <strong>American Express</strong>, <strong>Citi</strong>, <strong>Discover</strong>, <strong>Apple Card</strong> and <strong>U.S. Bank</strong>. Files from other banks usually work too, as long as they have a date, a description and an amount (or debit and credit columns).</p>
-              <p>Download each card and account separately, and go back as far as the bank allows. PDF statements can't be read.</p>
-            </div>
+            <summary><svg class="icon"><use href="#i-plus"/></svg>How do I get a file from my bank?</summary>
+            <div id="im-bank-help"></div>
           </details>
         </section>
         <section class="panel">
@@ -987,7 +989,7 @@
       <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
       <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
       <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
-      <a href="#/import" data-view="import" class="advanced-only"><svg class="icon"><use href="#i-import"/></svg>Import</a>
+      <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
       <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
     </nav>
     <div class="sheet-row">
@@ -1100,7 +1102,9 @@
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
   <div id="chart-tip" class="chart-tip" hidden></div>
 
+  <script src="/sample-data.js"></script>
   <script src="/charts.js"></script>
+  <script src="/welcome.js"></script>
   <script src="/ai-connect.js"></script>
   <script src="/calendar.js"></script>
   <script src="/loans.js"></script>

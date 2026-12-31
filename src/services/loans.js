@@ -8,6 +8,7 @@
  * and no Node imports. Money is integer cents.
  */
 import { addFileAccount, setFileAccountBalance } from './accounts.js';
+import { inCurrency, leftOutAccounts, mainCurrency } from './currency.js';
 import { currentMonth, shiftMonth } from './classification.js';
 import { levelPaymentCents, loanSchedule, parseMoneyInputCents } from './payoff.js';
 import { accountsDetailed } from './reports.js';
@@ -174,7 +175,7 @@ function explainLoan(account, d, { extraCents, month }) {
     kind: account.subtype ?? 'loan',
     kind_label: KINDS[account.subtype] ?? 'Loan',
     lender: account.institution,
-    currency: account.currency,
+    currency: account.currency || 'USD',
     is_own: account.connection_id == null,
     balance_cents: account.balance_cents,
     balance_date: account.balance_date,
@@ -253,10 +254,9 @@ export function loansOverview(db, environment, { extra, accountIds = null, today
   if (extraCents > 100_000_000) throw new LoanError('That extra payment is too large.');
   const month = currentMonth(today);
   const details = new Map(db.prepare('SELECT * FROM loan_details').all().map((d) => [d.account_id, d]));
-  const currencies = new Map(db.prepare('SELECT id, currency FROM accounts').all().map((a) => [a.id, a.currency || 'USD']));
   const accounts = loanAccounts(db, environment);
   const all = accounts.map((a) =>
-    explainLoan({ ...a, currency: currencies.get(a.id) }, details.get(a.id) ?? {}, { extraCents, month }));
+    explainLoan(a, details.get(a.id) ?? {}, { extraCents, month }));
 
   // Some student lenders repeat one payment for the whole account on every loan.
   const connectionOf = new Map(accounts.map((a) => [a.id, a.connection_id]));
@@ -275,8 +275,8 @@ export function loansOverview(db, environment, { extra, accountIds = null, today
   const loans = all.filter((l) => !accountIds || accountIds.includes(l.id))
     .sort((a, b) => (b.owed_now_cents ?? 0) - (a.owed_now_cents ?? 0) || a.id - b.id);
   // Totals are in one currency; loans in another are listed but not added.
-  const currency = !loans.length || loans.some((l) => l.currency === 'USD') ? 'USD' : loans[0].currency;
-  const counted = loans.filter((l) => l.currency === currency);
+  const currency = mainCurrency(loans);
+  const counted = inCurrency(loans, currency);
   const ready = counted.filter((l) => l.status === 'ready');
   const unknown = counted.filter((l) => ['needs_details', 'payment_too_low'].includes(l.status));
   // Each extra dollar saves the most on the highest rate. (Comparing the savings
@@ -295,7 +295,7 @@ export function loansOverview(db, environment, { extra, accountIds = null, today
       // Only a real answer once every loan has one.
       loan_free_month: ready.length && !unknown.length ? ready.map((l) => l.payoff_month).sort().at(-1) : null,
       not_counted: unknown.map((l) => l.name),
-      other_currency: loans.filter((l) => l.currency !== currency).map((l) => l.name),
+      other_currency: leftOutAccounts(loans, currency).map((a) => a.name),
     },
     best_for_extra: byRate.length > 1 && byRate[0].rate_percent > byRate[1].rate_percent ? { id: byRate[0].id, name: byRate[0].name } : null,
     disclaimer: LOAN_DISCLAIMER,

@@ -12,10 +12,13 @@ for banks you have not linked, or instead of linking banks at all.
    **Quicken** is offered, that works for every bank and is the most
    reliable. Download each card and account separately, going back as far as
    the bank allows.
-2. In the dashboard, open **Import**. If the account is not from a linked
-   bank, add it once under **Your own accounts** (bank, name, kind, and
-   optionally the last 4 digits and today's balance).
-3. Choose or drop the files; several at once is fine.
+   The Import page has the steps for each big bank under **How do I get a file
+   from my bank?**
+2. In the dashboard, open **Import** and choose or drop the files; several at
+   once is fine.
+3. If the account is not from a linked bank, add it once. With no accounts yet,
+   the form is already open on the file you dropped. You can add today's
+   balance later under **Your own accounts**.
 4. Each file shows what it found before anything is saved: the bank layout,
    which account it matched, how many transactions are new, and a sample
    with categories. Click **Import**.

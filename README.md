@@ -262,9 +262,14 @@ LaunchAgent). Turn it off any time with `node src/cli/launch.js --autostart-off`
 
 ## First steps in the app
 
-1. **Start with bank files (recommended):** open **Import**, add an account
-   under "Your own accounts", and drop in a CSV or QFX/OFX file downloaded
-   from your bank. You can preview every row before anything is saved.
+The first screen offers three ways to begin: add a bank file, connect a bank,
+or look around with sample data (a made-up household, kept apart from your own
+data, with an **Exit sample data** button at the top).
+
+1. **Start with bank files (recommended):** choose **Add a file** and drop in a
+   CSV or QFX/OFX file downloaded from your bank. The page has the download
+   steps for the big US banks, asks which account the file belongs to, and
+   shows you a preview before anything is saved.
    Details: [docs/IMPORT.md](docs/IMPORT.md).
 2. **Optional — automatic syncing with Plaid:** when you want balances and
    transactions to update automatically, open **Banks & sync** inside the

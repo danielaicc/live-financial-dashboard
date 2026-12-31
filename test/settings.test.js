@@ -663,6 +663,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       mcpSetup: false,
       realEstateSetup: false,
       inAppUpdates: false,
+      sampleData: false,
     });
   } finally {
     linkSessions.retire();
@@ -1329,7 +1330,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 101, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 102, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }
