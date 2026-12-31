@@ -67,6 +67,9 @@ kept.
   works them out each time. Each has a key naming the event (this card, this
   due date). Only dismissed and snoozed keys and the chosen kinds are saved,
   in `ui_settings` under `attention`.
+- **Weekly backup and watched folder.** Settings of the computer, not of the
+  data: they live in `settings.json` under `folders`. Files hidden from the
+  watched folder are in `ui_settings` under `watched-folder`.
 - **Budgets.** A `budgets` table (category + monthly amount) would read from
   `transactions` and `balance_snapshots`. The category index on `transactions` is there for this.
 - **Another aggregator.** `connections.provider` allows a second provider

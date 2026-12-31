@@ -23,6 +23,7 @@ import { resolveConfig } from '../src/settings/resolve.js';
 import { createFakePlaid } from './fake-plaid.js';
 import { CANARIES, assertNoCanaries, captureLogs, listRegisteredRoutes, runFullCanarySweep } from './canary.js';
 import { correctionRouteCases } from './corrections-canary.js';
+import { folderRouteCases } from './folders-canary.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_DIR = path.join(ROOT_DIR, 'src');
@@ -660,6 +661,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       linkSessions: false,
       password: false,
       diagnostics: false,
+      folders: false,
       backups: false,
       mcpSetup: false,
       realEstateSetup: false,
@@ -1192,6 +1194,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
         ],
         routeCases: {
           ...correctionRouteCases(runtime.current.db),
+          ...folderRouteCases(),
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
           'GET /api/ui-settings/:key': { params: { key: 'overview-layout' } },
           'POST /api/ui-settings/:key': { params: { key: 'overview-layout' }, body: { value: { a: 1 } } },
@@ -1332,7 +1335,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 118, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 127, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

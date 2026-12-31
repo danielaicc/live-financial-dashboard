@@ -22,7 +22,8 @@ of buttons or the "Show" menu). It shows:
   cards, each with one button. A bill or card payment due in the next few days
   or overdue, a checking account that is low or may not cover a bill, a bank
   that stopped updating or a balance over a month old, a regular bill that went up, a card at 90% of its
-  limit, or an unusually large charge. A card goes away by itself once the
+  limit, an unusually large charge, new files in the watched folder, or a weekly
+  backup that stopped working. A card goes away by itself once the
   cause is gone. **Later** hides it for a few days (one day for bills and low
   balances), **Dismiss** hides it for good, and the next bill or price rise
   still shows. **Choose alerts** turns kinds off and sets when checking counts
@@ -135,10 +136,13 @@ currencies are named above the totals and left out of them. Nothing is
 converted. Choose one of those accounts by itself to see its own totals.
 
 **Import.** Add transactions from files you download from your bank, and
-add accounts for banks you have not linked ([IMPORT.md](IMPORT.md)).
+add accounts for banks you have not linked ([IMPORT.md](IMPORT.md)). Point it
+at the folder where you save bank files and new ones appear by themselves,
+ready to review.
 
 **Banks & sync** (was Settings). Bank connections, Sync now, Add account, and the switch for
-interest rates.
+interest rates. **Weekly backup** saves an encrypted copy in a folder you pick
+([HOSTING.md](HOSTING.md#backups)).
 
 ## Interest rates (APR), minimum payment and due date
 

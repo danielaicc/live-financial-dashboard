@@ -75,6 +75,8 @@ export function defaultSettings() {
       lastSyncAt: null,
       lastSyncVersion: null,
     },
+    // The weekly backup (its key opens those backups only) and the watched folder.
+    folders: { backup: null, watch: null },
     password: null,
     web: { publicUrl: null },
     mcp: { enabled: false, publicUrl: null, tokens: [] },
@@ -171,6 +173,23 @@ function normalizeSettings(raw, filePath) {
 
   const upd = expectObjectOrAbsent(raw.updates, 'updates', filePath);
 
+  const folders = expectObjectOrAbsent(raw.folders, 'folders', filePath);
+  let weeklyBackup = null;
+  if (!isAbsent(folders.backup)) {
+    const b = expectObjectOrAbsent(folders.backup, 'folders.backup', filePath);
+    const text = (k) => expectStringOrAbsent(b[k], `folders.backup.${k}`, filePath);
+    weeklyBackup = { folder: text('folder'), key: text('key'), salt: text('salt'), lastAt: text('lastAt'), error: text('error') };
+    if (!weeklyBackup.folder || !weeklyBackup.key || !weeklyBackup.salt) {
+      throw damagedError(filePath, 'folders.backup is missing required fields');
+    }
+    const files = b.files ?? [];
+    if (!Array.isArray(files) || files.some((f) => typeof f !== 'string')) {
+      throw damagedError(filePath, 'folders.backup.files must be a list of names');
+    }
+    weeklyBackup.files = files;
+    weeklyBackup.lastBytes = Number.isSafeInteger(b.lastBytes) ? b.lastBytes : null;
+  }
+
   const mcp = expectObjectOrAbsent(raw.mcp, 'mcp', filePath);
   if (!isAbsent(mcp.enabled) && typeof mcp.enabled !== 'boolean') {
     throw damagedError(filePath, 'mcp.enabled must be true or false');
@@ -261,6 +280,10 @@ function normalizeSettings(raw, filePath) {
       verifiedAt: expectStringOrAbsent(upd.verifiedAt, 'updates.verifiedAt', filePath),
       lastSyncAt: expectStringOrAbsent(upd.lastSyncAt, 'updates.lastSyncAt', filePath),
       lastSyncVersion: expectStringOrAbsent(upd.lastSyncVersion, 'updates.lastSyncVersion', filePath),
+    },
+    folders: {
+      backup: weeklyBackup,
+      watch: expectStringOrAbsent(folders.watch, 'folders.watch', filePath),
     },
     password,
     web: {

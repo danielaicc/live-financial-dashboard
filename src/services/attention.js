@@ -17,7 +17,7 @@ import { getUiSetting, setUiSetting } from './uiSettings.js';
 
 export class AttentionError extends Error {}
 
-/** Every kind of alert, in the settings dialog's order. `snooze` is in days. */
+/** Every kind of alert, in the settings dialog's order. `snooze` is in days; `folders` ones need a computer with folders. */
 export const ATTENTION_KINDS = {
   bill_due: { label: 'A bill or card payment is due or overdue', snooze: 1 },
   low_balance: { label: 'A checking account is running low', snooze: 1 },
@@ -25,6 +25,8 @@ export const ATTENTION_KINDS = {
   price_rise: { label: 'A regular bill went up', snooze: 7 },
   card_limit: { label: 'A card is close to its limit', snooze: 7 },
   large_charge: { label: 'An unusually large charge', snooze: 3 },
+  backup: { label: 'The weekly backup stopped working', snooze: 3, folders: true },
+  bank_files: { label: 'New bank files are ready to review', snooze: 3, folders: true },
 };
 
 const SETTING = 'attention';
@@ -273,10 +275,35 @@ function largeCharges(db, environment, accounts, items, today) {
   }];
 }
 
+function backupProblem(problem) {
+  if (!problem) return [];
+  return [{
+    key: `backup|${problem.last_day ?? ''}`, rank: 1.7, date: problem.last_day ?? '', level: 'warning',
+    title: 'Your weekly backup is not working',
+    detail: problem.last_day ? `The last good one is from ${shortDate(problem.last_day)}` : 'None has been saved yet',
+    action: { kind: 'link', label: 'Fix it', hash: '#/settings?show=backups' },
+  }];
+}
+
+function newBankFiles(files) {
+  if (!files.length) return [];
+  return [{
+    // The newest file names the event: a newer one brings the alert back.
+    key: `bank_files|${files[0].id}`, rank: 3.2, date: files[0].saved_at.slice(0, 10), level: 'info',
+    title: files.length === 1 ? 'A bank file is ready to review' : `${files.length} bank files are ready to review`,
+    detail: files.length === 1 ? files[0].filename : `${files[0].filename} and ${files.length - 1} more`,
+    action: { kind: 'link', label: 'Review', hash: '#/import' },
+  }];
+}
+
 // ---------------------------------------------------------------------------
 
-/** Everything that needs attention now, most pressing first. */
-export function needsAttention(db, environment, { today = localDate() } = {}) {
+/**
+ * Everything that needs attention now, most pressing first. `folders`
+ * ({ backup, bank_files }) is what the weekly backup and the watched folder
+ * report, where the app runs on a computer with folders.
+ */
+export function needsAttention(db, environment, { today = localDate(), folders = null } = {}) {
   assertDate(today, 'today');
   const saved = readSaved(db);
   const accounts = accountsDetailed(db, environment, { today });
@@ -290,8 +317,11 @@ export function needsAttention(db, environment, { today = localDate() } = {}) {
     price_rise: () => priceRises(recurring, today),
     card_limit: () => cardsNearLimit(db, accounts, today),
     large_charge: () => largeCharges(db, environment, accounts, items, today),
+    backup: () => backupProblem(folders.backup),
+    bank_files: () => newBankFiles(folders.bank_files),
   };
-  const all = Object.keys(ATTENTION_KINDS)
+  const kinds = Object.keys(ATTENTION_KINDS).filter((kind) => folders || !ATTENTION_KINDS[kind].folders);
+  const all = kinds
     .filter((kind) => !saved.off.includes(kind))
     .flatMap((kind) => found[kind]().map((a) => ({ kind, ...a, snooze_until: addDays(today, ATTENTION_KINDS[kind].snooze) })))
     .sort((a, b) => a.rank - b.rank || a.date.localeCompare(b.date) || a.key.localeCompare(b.key));
@@ -300,7 +330,7 @@ export function needsAttention(db, environment, { today = localDate() } = {}) {
     as_of: today,
     items: open.map(({ rank, date, ...a }) => a),
     put_away_count: all.length - open.length,
-    kinds: Object.entries(ATTENTION_KINDS).map(([kind, { label }]) => ({ kind, label, on: !saved.off.includes(kind) })),
+    kinds: kinds.map((kind) => ({ kind, label: ATTENTION_KINDS[kind].label, on: !saved.off.includes(kind) })),
     low_balance_cents: saved.low_balance_cents,
   };
 }

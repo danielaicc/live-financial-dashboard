@@ -20,6 +20,11 @@ services:
       - "127.0.0.1:3100:3100"   # used only if the AI (MCP) server is on
     volumes:
       - finance-data:/app/data
+      # Two folders next to this file, for "Weekly backup" and for bank files to
+      # import. To use others, change the part before the colon, for example
+      # "/Users/me/Dropbox:/backups" (docs/HOSTING.md, "Folders in Docker").
+      - "./backups:/backups"
+      - "./bank-files:/bank-files"
 
 volumes:
   finance-data:

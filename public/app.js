@@ -3084,6 +3084,7 @@ function refreshOpenImportPreviews(newAccountId = null) {
 
 async function renderImport() {
   renderOwnAccounts();
+  LookAfter.renderWatchedFolder();
   if (!$('im-bank-help').childNodes.length) $('im-bank-help').append(Welcome.bankHelp());
   $('im-file').onchange = (e) => {
     for (const f of e.target.files) previewFile(f);
@@ -4245,7 +4246,7 @@ function renderPlaidWizard(setup) {
   restoreFocus();
 }
 
-async function renderSettings() {
+async function renderSettings(params) {
   await loadStatus();
   const hasWizard = Boolean(status.capabilities?.plaidSetup);
   plaidSetupStatus = null;
@@ -4504,6 +4505,7 @@ async function renderSettings() {
     bkpSection.hidden = !bkpList;
     if (bkpList) renderBackupsSection(bkpList);
   }
+  await LookAfter.renderAutoBackup();
 
   const rcSection = $('rentcast-section');
   if (rcSection) {
@@ -4543,6 +4545,12 @@ async function renderSettings() {
 
   const diagSection = $('diagnostics-section');
   if (diagSection) diagSection.hidden = !status.capabilities?.diagnostics;
+
+  // Opened from an alert about the weekly backup.
+  if (params?.get('show') === 'backups' && !$('auto-backup-section').hidden) {
+    $('auto-backup-section').scrollIntoView();
+    $('ab-title').focus({ preventScroll: true });
+  }
 }
 
 // ---------------------------------------------------------------------------
