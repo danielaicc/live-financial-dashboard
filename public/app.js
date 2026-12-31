@@ -8728,12 +8728,10 @@ function buildUpdateGuide(v) {
   let command = null;
 
   if (method === 'cloudflare') {
-    summary = 'Sync your GitHub repo so Cloudflare Workers rebuilds and deploys the update.';
-    steps = v.deployRepo
-      ? `Your Cloudflare Worker deploys from ${v.deployRepo}. Open your repo on GitHub and click Sync fork → Update branch (or run its Sync upstream workflow under Actions). Cloudflare rebuilds automatically while keeping your database intact.`
-      : 'Open your fork of this repository on GitHub and click Sync fork → Update branch (or run its Sync upstream workflow under Actions). Cloudflare Workers rebuilds automatically while keeping your database intact.';
-    if (v.deployRepoUrl) links.push({ url: v.deployRepoUrl, label: 'Sync on GitHub', primary: true });
-    if (actionsUrl) links.push({ url: actionsUrl, label: 'Open GitHub Actions', primary: !v.deployRepoUrl });
+    summary = 'Update your copy on GitHub so Cloudflare Workers rebuilds and deploys it.';
+    steps = `On GitHub, open ${v.deployRepo || 'your copy of this repository'}, go to Actions, choose "Sync upstream updates (PR)" and click Run workflow. Then merge the pull request it opens. If you made your copy with GitHub's Fork button, you can click Sync fork → Update branch instead. Cloudflare rebuilds automatically while keeping your database intact.`;
+    if (actionsUrl) links.push({ url: actionsUrl, label: 'Open GitHub Actions', primary: true });
+    if (v.deployRepoUrl) links.push({ url: v.deployRepoUrl, label: 'Open GitHub repo', primary: !actionsUrl });
     if (v.manageUrl) links.push({ url: v.manageUrl, label: 'Open Cloudflare', primary: links.length === 0 });
   } else if (method === 'desktop') {
     summary = 'Download the latest installer from GitHub Releases to update the desktop app.';
@@ -8759,7 +8757,7 @@ function buildUpdateGuide(v) {
     if (v.manageUrl) links.push({ url: v.manageUrl, label: 'Open Fly.io', primary: false });
   } else if (method === 'docker') {
     summary = 'Run ./update.sh in the app folder to rebuild and restart Docker.';
-    steps = 'In a terminal inside the app folder on your computer or server, run ./update.sh (or git pull && docker compose up -d --build). Your Docker volume and .env stay untouched.';
+    steps = 'In a terminal inside the app folder on your computer or server, run ./update.sh (or git pull && docker compose up -d --build). If you started the ready-made image with docker run instead, see docs/UPDATING.md. Your Docker volume and .env stay untouched.';
     command = './update.sh';
   } else if (v.cloudHost) {
     summary = `Redeploy the app from your ${v.cloudHost} dashboard.`;

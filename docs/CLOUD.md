@@ -47,9 +47,9 @@ Durable Object (`FinanceDashboardDO`), automatic 6-hour Cron bank sync,
 phone-ready Plaid Hosted Link, optional Cloudflare Access, and read-only `/mcp`
 for Claude/ChatGPT.
 
-See **[docs/CLOUDFLARE.md](CLOUDFLARE.md)** for step-by-step setup (including
-setting `APP_PASSWORD` — the Worker fails closed with `503` until a password of
-12+ characters is configured).
+The setup page asks you to choose a password (`APP_PASSWORD`, 12 or more
+characters); the dashboard stays locked without one. See
+**[docs/CLOUDFLARE.md](CLOUDFLARE.md)** for step-by-step setup.
 
 ## Render (one click)
 

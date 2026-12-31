@@ -231,7 +231,7 @@ test('browser UI: update banner pops up with platform-specific actions, dismisse
     await cdp.send('Page.navigate', { url: `${base}/#/overview` });
     await cdp.waitFor(`document.querySelector('#update-banner')?.hidden === false`);
 
-    // 1. Cloudflare banner pops up on Overview and modal shows Sync on GitHub, Actions, Cloudflare, Release notes.
+    // 1. Cloudflare banner pops up on Overview and modal shows Actions, GitHub repo, Cloudflare, Release notes.
     await cdp.evalJs(`document.querySelector('#update-banner-open').click()`);
     await cdp.waitFor(`Boolean(document.querySelector('#update-dlg')?.open)`);
     const cfModal = await cdp.evalJs(`({
@@ -241,10 +241,10 @@ test('browser UI: update banner pops up with platform-specific actions, dismisse
     assert.equal(cfModal.title, 'Update to version 1.2.0');
     assert.deepEqual(
       cfModal.links.map((l) => l.text),
-      ['Sync on GitHub', 'Open GitHub Actions', 'Open Cloudflare', "See what's new"]
+      ['Open GitHub Actions', 'Open GitHub repo', 'Open Cloudflare', "See what's new"]
     );
-    assert.equal(cfModal.links[0].href, 'https://github.com/alice/personal-finance-dashboard');
-    assert.equal(cfModal.links[1].href, 'https://github.com/alice/personal-finance-dashboard/actions');
+    assert.equal(cfModal.links[0].href, 'https://github.com/alice/personal-finance-dashboard/actions');
+    assert.equal(cfModal.links[1].href, 'https://github.com/alice/personal-finance-dashboard');
 
     // Close modal restores focus to opener.
     await cdp.evalJs(`document.querySelector('#update-dlg-actions button').click()`);

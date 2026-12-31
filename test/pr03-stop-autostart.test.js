@@ -31,12 +31,25 @@ import {
   getWindowsShortcutPath,
 } from '../src/cli/autostart.js';
 
+// Test files run side by side, and most of them let the system pick a port
+// (`listen(0)`). A port the system picked for us could be handed to another
+// file's dashboard while our server is stopped or still starting, and we would
+// then talk to the wrong one. So pick from below the range systems hand out
+// (Linux starts at 32768, macOS and Windows at 49152).
+const triedPorts = new Set();
 async function getFreePort() {
-  const srv = net.createServer();
-  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
-  const port = srv.address().port;
-  await new Promise((resolve) => srv.close(resolve));
-  return port;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const port = 20_000 + Math.floor(Math.random() * 10_000);
+    if (triedPorts.has(port)) continue;
+    triedPorts.add(port);
+    const srv = net.createServer();
+    const free = await new Promise((resolve) => {
+      srv.once('error', () => resolve(false));
+      srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)));
+    });
+    if (free) return port;
+  }
+  throw new Error('Could not find a free port.');
 }
 
 async function waitForExit(child, timeoutMs = 5000) {
