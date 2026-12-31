@@ -1,3 +1,4 @@
+import { formatMoney } from '../services/currency.js';
 import { quoteUntrusted } from './untrusted.js';
 
 /**
@@ -75,5 +76,25 @@ export function upcomingSummary(u) {
   if (u.totals.unknown_amount_count) parts.push(`${u.totals.unknown_amount_count} card payment(s) have no amount yet.`);
   const overdue = u.items.filter((i) => i.status === 'overdue');
   if (overdue.length) parts.push(`Overdue: ${overdue.map((i) => quoteUntrusted(i.name)).join(', ')}.`);
+  return parts.join(' ');
+}
+
+/** One-paragraph answer to "how much is OK to spend until payday?". */
+export function paydaySummary(p) {
+  if (p.state === 'old_balance') return 'No answer: the balances of the accounts bills are paid from are more than a week old. Update them first.';
+  if (p.state !== 'ready') return 'No answer: there is no checking account with a balance yet.';
+  const { free } = p;
+  const amount = (cents) => formatMoney(cents, p.currency);
+  const until = p.payday ? `payday on ${free.until}` : `${free.until} (no regular payday found, so this looks two weeks ahead)`;
+  const range = free.low_rounded_cents === free.high_rounded_cents
+    ? `about ${amount(free.low_rounded_cents)}`
+    : `between ${amount(free.low_rounded_cents)} and ${amount(free.high_rounded_cents)}`;
+  const parts = [`Free to spend until ${until}: ${range}, after bills of ${amount(p.bills_cents)}. This is an estimate, not a balance.`];
+  if (p.unknown_cards.length) parts.push('Some card payments are not known and not counted.');
+  if (p.warning) parts.push(`Money ${p.warning.level === 'likely' ? 'is likely to' : 'could'} run low around ${p.warning.date}.`);
+  if (p.purchase) {
+    const { verdict, fits_from: from } = p.purchase;
+    parts.push(`A purchase of ${amount(p.purchase.amount_cents)} today: ${{ yes: 'it fits', tight: 'it would be tight', no: `it does not fit${from ? `, but may from ${from}` : ''}` }[verdict]}.`);
+  }
   return parts.join(' ');
 }

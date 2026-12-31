@@ -182,7 +182,7 @@ function drawRecurring(u) {
 }
 
 /** Add a payment, change one you added, or correct one the app found. */
-async function editScheduled(r = null) {
+async function editScheduled(r = null, { frequency = 'monthly' } = {}) {
   const own = r?.source === 'scheduled';
   const saved = await ask({
     title: r ? `Change ${r.name}` : 'Add a payment',
@@ -192,7 +192,7 @@ async function editScheduled(r = null) {
       { name: 'amount', label: 'Amount ($)', inputmode: 'decimal', value: r ? (r.amount_cents / 100).toFixed(2) : '', placeholder: '120.00' },
       { name: 'direction', label: 'Which way does the money go?', type: 'select', value: r?.direction ?? 'out',
         options: [{ value: 'out', label: 'Going out (a bill)' }, { value: 'in', label: 'Coming in (income)' }] },
-      { name: 'frequency', label: 'How often?', type: 'select', value: r?.frequency ?? 'monthly',
+      { name: 'frequency', label: 'How often?', type: 'select', value: r?.frequency ?? frequency,
         options: ['once', 'weekly', 'biweekly', 'monthly', 'quarterly', 'yearly'].map((f) => ({ value: f, label: FREQUENCY_TEXT[f] })) },
       { name: 'first_date', label: own ? 'First date' : 'Next date', type: 'date', value: own ? r.first_date : r?.next_date ?? calState.day ?? today() },
       { name: 'end_date', label: 'Last date (optional)', type: 'date', value: r?.end_date ?? '', required: false },
@@ -222,7 +222,7 @@ async function removePayment(r) {
     else await api('/api/upcoming/hide', { key: r.key, name: r.name });
     showMessage(`${r.name} removed.`);
     await route();
-    $('cal-add').focus();
+    (location.hash.startsWith('#/payday') ? $('pd-add') : $('cal-add')).focus();
   } catch (err) {
     showMessage(err.message, true);
   }

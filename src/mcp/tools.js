@@ -31,8 +31,9 @@ import { displayName, listGroups } from '../services/accountSettings.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../services/reports.js';
 import { cardPayoffPlan } from '../services/payoff.js';
 import { getCreditProfile } from '../services/creditProfile.js';
+import { okUntilPayday } from '../services/payday.js';
 import { upcomingPayments } from '../services/upcoming.js';
-import { dashboardMarkdown, dollarsToCents, money, upcomingSummary } from './format.js';
+import { dashboardMarkdown, dollarsToCents, money, paydaySummary, upcomingSummary } from './format.js';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).describe('A month, like 2026-11');
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -408,6 +409,28 @@ export const TOOLS = [
           forecast: true,
           accountIds: accountsDetailed(db, environment).filter((a) => ['depository', 'credit'].includes(a.type)).map((a) => a.id),
         },
+      };
+    },
+  },
+
+  {
+    name: 'ok_until_payday',
+    label: 'OK until payday',
+    summary: 'About how much is free to spend before payday, the next 30 days of your bank balance, and whether a purchase fits.',
+    title: 'OK until payday',
+    description:
+      'How much is free to spend before the next payday, as a range: money in the everyday accounts minus bills due and usual everyday spending. Also the expected balance for each of the next 30 days, and whether a purchase of a given amount fits. Give the answer as an estimated range, and say what it leaves out.',
+    input: {
+      amount: z.number().positive().max(1e9).optional().describe('A purchase to check, in dollars ("Can I afford this?")'),
+    },
+    run: ({ db, environment, today }, { amount }) => {
+      const { state, ...p } = okUntilPayday(db, environment, { today, amountCents: dollarsToCents(amount) });
+      // `key` and `scheduled_id` are the page's own handles.
+      const plain = (list) => list?.map(({ key, scheduled_id: id, ...rest }) => rest);
+      return {
+        data: { status: state, ...p, bills: plain(p.bills), entries: plain(p.entries), other_income: plain(p.other_income), late_income: plain(p.late_income) },
+        summary: paydaySummary({ state, ...p }),
+        basis: { accountIds: p.accounts.filter((a) => a.counted).map((a) => a.id) },
       };
     },
   },

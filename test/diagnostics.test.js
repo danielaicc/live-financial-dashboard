@@ -1225,6 +1225,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           'POST /api/attention/settings': { expectedStatus: 200, body: { off: [], low_balance: '100' }, failBody: { off: ['nope'] } },
           // Upcoming payments routes (6)
           'GET /api/upcoming': { expectedStatus: 200, query: '?month=2026-12' },
+          'GET /api/payday': { expectedStatus: 200, query: '?amount=25' },
           'POST /api/upcoming/scheduled': {
             expectedStatus: 201,
             body: { name: 'Canary bill', amount: '10', frequency: 'monthly', first_date: '2026-12-05' },
@@ -1388,7 +1389,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 103, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 104, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }
