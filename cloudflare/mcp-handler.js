@@ -20,7 +20,8 @@ import { displayName, listGroups, resolveAccountIds } from '../src/services/acco
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../src/services/reports.js';
 import { cardPayoffPlan } from '../src/services/payoff.js';
 import { getCreditProfile } from '../src/services/creditProfile.js';
-import { dashboardMarkdown, dollarsToCents, money, toDollars } from '../src/mcp/format.js';
+import { upcomingPayments } from '../src/services/upcoming.js';
+import { dashboardMarkdown, dollarsToCents, money, toDollars, upcomingSummary } from '../src/mcp/format.js';
 import { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE, dashboardHtml } from './stubs/mcp-ui.js';
 import { APP_VERSION } from './stubs/package-info.js';
 
@@ -47,6 +48,7 @@ const MCP_EXACT_PATHS = new Set([
 const INSTRUCTIONS = `The owner's personal finance data, from their own self-hosted app (bank and card accounts linked through Plaid or imported from bank files, real estate properties with multi-source valuations, plus loans and gifts entered by hand).
 - When asked to "show my dashboard" or for the big picture, call show_dashboard.
 - For questions, prefer the specific tools: spending_by_category, search_transactions, cash_flow, list_accounts, balance_history, net_worth_breakdown, list_properties, credit_profile, list_manual_entries, data_status.
+- For what is due and when (bills, subscriptions, card and loan payments, expected paychecks), call upcoming_payments. Repeating payments are worked out from past transactions, so call their dates and amounts expected, not certain.
 - Amounts are US dollars. For transactions, positive = money in, negative = money out. Debt balances are positive amounts owed.
 - Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
 - Mortgages are counted in loans and property values in real_estate so home equity is never double-counted.`;
@@ -309,6 +311,14 @@ const TOOL_DEFINITIONS = [
     annotations: { title: 'Credit card payoff plan', ...READ_ONLY },
   },
   {
+    name: 'upcoming_payments',
+    title: 'Upcoming payments',
+    description:
+      'What is due and when: card due dates, bills, subscriptions, loan payments and paychecks expected between two dates (default: the next 30 days), what was already paid, and the list of regular bills with their monthly cost.',
+    inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } },
+    annotations: { title: 'Upcoming payments', ...READ_ONLY },
+  },
+  {
     name: 'interest_report',
     title: 'Interest and fees',
     description: 'Card interest and bank fees over time.',
@@ -555,6 +565,11 @@ function executeTool(name, args = {}, { db, environment, today }) {
           `smallest balance first (snowball) pays off in ${sb.months} months (${sb.debt_free_month}, ${money(sb.total_interest_cents)} interest). ${plan.disclaimer}`;
       }
       return toolResult(plan, summary);
+    }
+    case 'upcoming_payments': {
+      const { from, to } = args;
+      const u = upcomingPayments(db, environment, { from: from ?? (to && to < today ? to : today), to, today });
+      return toolResult(u, upcomingSummary(u));
     }
     case 'interest_report': {
       const r = interestReport(db, environment, {

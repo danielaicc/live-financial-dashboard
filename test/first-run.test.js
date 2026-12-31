@@ -129,6 +129,21 @@ test('currency: accounts in other money are named and left out of dollar totals'
   assert.equal(report.summary.spending_cents, 2000);
   assert.equal(report.left_out_accounts.length, 1);
 
+  // Bills in other money are listed with their own currency, but not added up.
+  const iso = (days) => new Date(Date.now() + days * 864e5).toISOString().slice(0, 10);
+  const insert = db.prepare(`INSERT INTO transactions (account_id, source, provider_transaction_id, date, amount_cents, currency, description)
+    VALUES (?, 'import', ?, ?, ?, ?, ?)`);
+  for (const back of [14, 44, 74, 104]) {
+    insert.run(eur, `eur-${back}`, iso(-back), -3000, 'EUR', 'PARIS INTERNET');
+    insert.run(usd, `usd-${back}`, iso(-back), -4000, 'USD', 'HOME INTERNET');
+  }
+  const soon = (await get(`/api/upcoming?from=${iso(0)}&to=${iso(29)}`)).body;
+  assert.deepEqual(soon.items.filter((i) => i.status === 'expected').map((i) => i.currency).sort(), ['EUR', 'USD']);
+  assert.equal(soon.totals.due_cents, 4000);
+  assert.equal(soon.next_30_days.cash_cents, 10000);
+  assert.equal(soon.monthly_bills_cents, 4000);
+  assert.equal(soon.left_out_accounts.length, 1);
+
   // Looked at alone, the euro account has its own total and nothing is missing.
   const alone = (await get(`/api/report?from=${day}&to=${day}&accounts=${eur}`)).body;
   assert.equal(alone.currency, 'EUR');
