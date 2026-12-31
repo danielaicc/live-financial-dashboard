@@ -1444,6 +1444,43 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 
 
 
+/* ---------- Loan payoff ---------- */
+.loan-list { display: grid; gap: 14px; }
+.loan-card { padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--radius-sm); display: grid; gap: 14px; min-width: 0; }
+.loan-card p, .loan-card h3, .loan-card h4, .loan-card dl, .loan-card ul { margin: 0; }
+.loan-card .payoff-status { margin: 0; }
+.loan-card .payoff-status button { margin: 4px 6px 0 0; }
+.loan-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.loan-head .muted { font-size: 13px; }
+.loan-actions { display: flex; gap: 4px; flex: none; }
+.loan-answer { font-size: 1.15rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.loan-answer strong { font-size: 1.5rem; font-weight: 660; letter-spacing: -0.02em; }
+.loan-answer .muted { font-size: 14px; }
+.loan-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px 16px; }
+.loan-facts dt { font-size: 12.5px; color: var(--muted); }
+.loan-facts dd { margin: 0; font-weight: 600; }
+.loan-blocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px 28px; padding-top: 14px; border-top: 1px solid var(--line); }
+.loan-block { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.loan-block h4 { font-size: 13.5px; font-weight: 600; }
+.loan-split { display: flex; gap: 2px; height: 12px; border-radius: 6px; overflow: hidden; }
+.loan-split span { min-width: 3px; flex-basis: 0; }
+.loan-interest { background: var(--c-interest); }
+.loan-principal { background: var(--c-spend); }
+.loan-escrow { background: var(--line-strong); }
+.loan-key { list-style: none; padding: 0; display: grid; gap: 4px; font-size: 13.5px; }
+.loan-key li { display: flex; align-items: center; gap: 8px; }
+.loan-key strong { margin-left: auto; }
+.loan-race-row { display: grid; grid-template-columns: 5.2em minmax(0, 1fr) auto; gap: 10px; align-items: center; font-size: 13.5px; }
+.loan-race-track { display: block; }
+.loan-race-track span { display: block; height: 12px; border-radius: 6px; background: var(--line-strong); }
+.loan-race-row.faster .loan-race-track span { background: var(--c-income); }
+.loan-saves { font-size: 14px; }
+.loan-best { font-size: 13.5px; color: var(--accent-text); font-weight: 550; }
+.loan-notes { padding-left: 18px; font-size: 13px; color: var(--muted); display: grid; gap: 4px; }
+.loan-extra { max-width: 460px; margin: 16px 0; }
+.loan-panel li { grid-template-columns: minmax(0, 1fr) auto; }
+#ln-stats { margin: 0 -18px 4px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+
 /* ---------- First run ---------- */
 [data-first-run] > :not(#ov-welcome) { display: none !important; }
 .welcome { max-width: 980px; margin: 4vh auto 0; }

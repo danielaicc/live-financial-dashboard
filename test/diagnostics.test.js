@@ -913,6 +913,9 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       const seededBackupFilename = path.basename(
         backupDatabase(db, runtime.current.config.databasePath, 'canary', { manual: true })
       );
+      const seededLoanId = Number(
+        db.prepare(`INSERT INTO accounts (name, type, subtype, kind) VALUES ('Seed loan', 'loan', 'auto', 'liability')`).run().lastInsertRowid
+      );
       const seededPaymentId = Number(
         db.prepare(`INSERT INTO scheduled_payments (name, amount_cents, frequency, first_date) VALUES ('Seed', 1000, 'monthly', '2026-12-05')`).run().lastInsertRowid
       );
@@ -1222,6 +1225,20 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: { localFilename: seededBackupFilename, confirm: true },
             failBody: { localFilename: seededBackupFilename, confirm: false },
           },
+          // Loan payoff routes (3)
+          'GET /api/loans': { expectedStatus: 200, query: '?extra=100' },
+          'POST /api/loans': {
+            expectedStatus: 201,
+            body: { kind: 'car_loan', name: 'Canary loan', balance: '9000', rate: '5', payment: '200' },
+            failBody: { kind: 'car_loan', name: 'Canary loan', balance: '' },
+          },
+          'POST /api/loans/:id/update': {
+            expectedStatus: 200,
+            params: { id: seededLoanId },
+            body: { rate: '5', payment: '200' },
+            failParams: { id: 999999 },
+            failBody: { rate: 'x' },
+          },
           // Needs attention routes (4)
           'GET /api/attention': { expectedStatus: 200 },
           'POST /api/attention/put-away': { expectedStatus: 200, body: { key: 'bank|1|', snooze: true }, failBody: { key: 'nope' } },
@@ -1393,7 +1410,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 120, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 123, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

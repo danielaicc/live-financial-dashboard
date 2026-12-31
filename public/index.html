@@ -86,7 +86,7 @@
         <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Accounts &amp; groups</a>
         <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
         <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
-        <a href="#/loans" data-view="loans" class="advanced-only"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
+        <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
         <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
         <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
       </nav>
@@ -287,7 +287,7 @@
           </section>
           <section class="widget" data-widget="loans" data-title="Loans &amp; gifts">
             <div class="section-head"><h2>Loans &amp; gifts</h2><a href="#/loans">Open</a></div>
-            <div id="ov-loans" class="mini-stats"></div>
+            <ul id="ov-loans" class="upcoming loan-panel"></ul>
           </section>
         </div>
         <div class="mode-hint simple-only">
@@ -868,11 +868,29 @@
 
       <!-- LOANS -->
       <div class="view" data-view="loans" hidden>
-        <div class="page-head"><h1>Loans &amp; gifts</h1></div>
+        <div class="page-head">
+          <h1>Loans &amp; gifts</h1>
+          <div class="head-actions">
+            <button type="button" id="ln-add" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add a loan</button>
+          </div>
+        </div>
         <section class="panel">
+          <h2>When your loans are paid off</h2>
+          <p id="ln-empty" class="muted lead" hidden>No mortgage, car loan or student loan here yet. Loans at banks you link show up on their own. For any other loan, use <strong>Add a loan</strong>.</p>
+          <div id="ln-stats" class="stats" hidden></div>
+          <p id="ln-left-out" class="muted footnote" hidden></p>
+          <label id="ln-extra-wrap" class="field payoff-slider-field loan-extra" hidden>
+            <span>What if you paid <strong id="ln-extra-val" class="num">$100</strong> more each month?</span>
+            <input id="ln-extra" type="range" min="0" max="1000" step="25" value="100">
+          </label>
+          <div id="ln-list" class="loan-list"></div>
+          <p id="ln-disclaimer" class="muted footnote" hidden></p>
+        </section>
+        <section class="panel">
+          <h2>Between you and people you know</h2>
           <p class="muted lead">Money that never went through your accounts, like a bill someone paid for you or cash a relative gave you. A <strong>loan</strong> is paid back; a <strong>gift</strong> isn't.</p>
           <div class="stats">
-            <div class="stat"><span>Still owed on loans</span><strong id="me-owed">—</strong></div>
+            <div class="stat"><span>Still owed to people</span><strong id="me-owed">—</strong></div>
             <div class="stat"><span>Gifts received</span><strong id="me-gifts">—</strong></div>
             <div class="stat"><span>Cash minus cards, loans &amp; owed to people</span><strong id="me-net">—</strong></div>
           </div>
@@ -1088,7 +1106,7 @@
       <a href="#/budget" data-view="budget"><svg class="icon"><use href="#i-budget"/></svg>Budget</a>
       <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
       <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
-      <a href="#/loans" data-view="loans" class="advanced-only"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
+      <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
       <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
       <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
     </nav>
@@ -1207,6 +1225,7 @@
   <script src="/welcome.js"></script>
   <script src="/ai-connect.js"></script>
   <script src="/calendar.js"></script>
+  <script src="/loans.js"></script>
   <script src="/payday.js"></script>
   <script src="/budget.js"></script>
   <script src="/attention.js"></script>

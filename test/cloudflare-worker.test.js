@@ -242,7 +242,7 @@ function extractCookie(response, name = 'pfd_session') {
   return null;
 }
 
-test('sqlite-do-adapter: named params ignore quoted literals/comments, transactions, pluck, and all 14 migrations', () => {
+test('sqlite-do-adapter: named params ignore quoted literals/comments, transactions, pluck, and all 15 migrations', () => {
   const rewritten = rewriteNamedParams(
     "SELECT 'foo@bar', 'it''s :nope', \"col@name\", [tbl$1] -- @comment\n/* :block */\nFROM t WHERE a = @a AND b = :b AND c = $c"
   );
@@ -257,12 +257,12 @@ test('sqlite-do-adapter: named params ignore quoted literals/comments, transacti
   const storage = createFakeDoStorage();
   const db = createDoDatabase(storage);
   const migrations = loadMigrations();
-  assert.equal(migrations.length, 14);
+  assert.equal(migrations.length, 15);
 
   applyDoMigrations(db, migrations);
   applyDoMigrations(db, migrations); // idempotent second run
   const applied = db.prepare('SELECT name FROM schema_migrations ORDER BY name').pluck().all();
-  assert.equal(applied.length, 14);
+  assert.equal(applied.length, 15);
 
   // Positional + named + lastInsertRowid + pluck + iterate + transaction commit/rollback
   const ins = db
@@ -781,7 +781,7 @@ test('cloudflare worker controller: auth gating, APP_PASSWORD enforcement, APIs,
         makeReq('/mcp', { method: 'POST', headers: bearerHeaders, body: { jsonrpc: '2.0', id: 2, method: 'tools/list' } })
       )
     ).json();
-    assert.equal(listReply.result.tools.length, 19);
+    assert.equal(listReply.result.tools.length, 20);
     for (const { name } of listReply.result.tools) {
       const { result } = await (
         await ctrl.fetch(

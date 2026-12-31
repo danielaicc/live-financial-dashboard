@@ -198,13 +198,14 @@ export function createPlaidClient({
     },
 
     /**
-     * Credit card details from Plaid Liabilities: APRs, last statement,
-     * minimum payment and due date. Needs the "liabilities" permission on
+     * Card and loan details from Plaid Liabilities: rates, last statement,
+     * payments and due dates. Needs the "liabilities" permission on
      * the bank login (see /api/link/token with addProducts).
      */
     async getLiabilities(accessToken) {
       const data = await call(() => api.liabilitiesGet({ access_token: accessToken }));
-      return { credit: data.liabilities?.credit ?? [] };
+      const { credit, mortgage, student, loan } = data.liabilities ?? {};
+      return { credit: credit ?? [], mortgage: mortgage ?? [], student: student ?? [], loan: loan ?? [] };
     },
 
     /** One page of /transactions/sync. */
