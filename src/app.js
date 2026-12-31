@@ -78,6 +78,8 @@ import {
   updateScheduledPayment,
 } from './services/upcoming.js';
 
+import { AttentionError, needsAttention, putAway, restoreAll, saveAttentionSettings } from './services/attention.js';
+
 const MONEY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
 const toCentsParam = (v, name) => {
   if (v == null || v === '') return undefined;
@@ -524,6 +526,25 @@ export function createApp({
     res.json({ hidden: false });
   });
 
+  // --- Needs attention (Overview) ------------------------------------------------
+  app.get('/api/attention', (req, res) => {
+    res.json(needsAttention(db, env));
+  });
+
+  app.post('/api/attention/put-away', (req, res) => {
+    res.json(putAway(db, { key: req.body?.key, snooze: req.body?.snooze === true }));
+  });
+
+  app.post('/api/attention/restore', (req, res) => {
+    restoreAll(db);
+    res.json({ restored: true });
+  });
+
+  app.post('/api/attention/settings', (req, res) => {
+    saveAttentionSettings(db, req.body ?? {});
+    res.json({ saved: true });
+  });
+
   app.get('/api/report', (req, res) => {
     res.json(report(db, env, filterFromQuery(db, req.query)));
   });
@@ -911,7 +932,7 @@ export function createApp({
       return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof LoanError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {

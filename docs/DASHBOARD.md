@@ -18,8 +18,17 @@ or taking screenshots.
 what you pick: all cards, one of your groups, or a single card (use the row
 of buttons or the "Show" menu). It shows:
 
+- **Needs attention**, at the top when everything is shown: at most three
+  cards, each with one button. A bill or card payment due in the next few days
+  or overdue, a checking account that is low or may not cover a bill, a bank
+  that stopped updating or a balance over a month old, a regular bill that went up, a card at 90% of its
+  limit, or an unusually large charge. A card goes away by itself once the
+  cause is gone. **Later** hides it for a few days (one day for bills and low
+  balances), **Dismiss** hides it for good, and the next bill or price rise
+  still shows. **Choose alerts** turns kinds off and sets when checking counts
+  as low ($100 to start with).
 - Short notes worth knowing ("Spending is 20% higher than at this point last
-  month", "Card X is at 95% of its limit", "Payment due in 3 days").
+  month", "You paid $300 in card interest over the last 12 months").
 - Net worth, cash, card balances with how much of the limit is used, spending
   so far (compared with the same day last month), income, and interest and
   fees.

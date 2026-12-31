@@ -176,6 +176,17 @@
           <div id="ov-tray" class="tray" aria-label="Hidden panels"></div>
         </div>
 
+        <section id="ov-attention" class="attention" aria-labelledby="at-title" hidden>
+          <div class="at-head">
+            <h2 id="at-title" tabindex="-1">Needs attention</h2>
+            <span id="at-empty" class="muted" hidden>Nothing right now.</span>
+            <button type="button" id="at-more" class="link-btn" aria-controls="at-list" hidden></button>
+            <button type="button" id="at-restore" class="link-btn" hidden></button>
+            <button type="button" id="at-choose" class="link-btn">Choose alerts</button>
+          </div>
+          <ul id="at-list" class="at-list"></ul>
+        </section>
+
         <div id="ov-grid" class="widgets">
           <section class="widget" data-widget="balance" data-title="Balances">
             <div id="ov-balance" class="balance"><div class="skel skel-lg"></div><div class="skel"></div></div>
@@ -1108,6 +1119,7 @@
   <script src="/ai-connect.js"></script>
   <script src="/calendar.js"></script>
   <script src="/loans.js"></script>
+  <script src="/attention.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

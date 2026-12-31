@@ -27,6 +27,7 @@ import {
   categoryLabel,
 } from './classification.js';
 import { report } from './reports.js';
+import { needsAttention } from './attention.js';
 
 export { currentMonth, assertMonth, assertDate, monthRange, shiftMonth, accountGroup, balanceSheet, categoryLabel };
 
@@ -541,9 +542,13 @@ export function buildDashboard(db, environment, { manual = null, month, today = 
             })),
         }
       : { installed: false },
-    // Placeholders for features on the roadmap, so agents can say so plainly.
+    // Placeholder for a feature on the roadmap, so agents can say so plainly.
     budgets: { installed: false },
-    alerts: { installed: false },
+    // What the Overview shows under "Needs attention", without what was dismissed.
+    alerts: {
+      installed: true,
+      items: needsAttention(db, environment, { today }).items.map(({ kind, title, detail }) => ({ kind, title, detail })),
+    },
     recent_transactions: searchTransactions(db, environment, { limit: 8 }).transactions,
     data_status: { last_synced_at: status.last_synced_at, connections: status.connections },
     notices,
