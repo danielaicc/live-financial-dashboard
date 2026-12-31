@@ -280,6 +280,9 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         state: 'TX',
         postal_code: '78704',
       }, { environment: 'production' });
+      const seededLoanId = Number(
+        db.prepare(`INSERT INTO accounts (name, type, subtype, kind) VALUES ('Seed loan', 'loan', 'auto', 'liability')`).run().lastInsertRowid
+      );
       const seededPaymentId = Number(
         db.prepare(`INSERT INTO scheduled_payments (name, amount_cents, frequency, first_date) VALUES ('Seed', 1000, 'monthly', '2026-12-05')`).run().lastInsertRowid
       );
@@ -654,6 +657,20 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             expectedStatus: 200,
             body: { includeTokens: true },
           },
+          // Loan payoff routes (3)
+          'GET /api/loans': { expectedStatus: 200, query: '?extra=100' },
+          'POST /api/loans': {
+            expectedStatus: 201,
+            body: { kind: 'car_loan', name: 'Canary loan', balance: '9000', rate: '5', payment: '200' },
+            failBody: { kind: 'car_loan', name: 'Canary loan', balance: '' },
+          },
+          'POST /api/loans/:id/update': {
+            expectedStatus: 200,
+            params: { id: seededLoanId },
+            body: { rate: '5', payment: '200' },
+            failParams: { id: 999999 },
+            failBody: { rate: 'x' },
+          },
           // Needs attention routes (4)
           'GET /api/attention': { expectedStatus: 200 },
           'POST /api/attention/put-away': { expectedStatus: 200, body: { key: 'bank|1|', snooze: true }, failBody: { key: 'nope' } },
@@ -740,7 +757,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 121, `expected all 121 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 124, `expected all 124 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {
