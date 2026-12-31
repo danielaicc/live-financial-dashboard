@@ -17,7 +17,7 @@ const PASS = 'correct horse battery staple';
 const CSV = 'Date,Description,Amount\n12/02/2026,CORNER MARKET,-18.40\n12/05/2026,METRO PASS,-32.00\n';
 
 async function setup(t, { env = {}, ...opts } = {}) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-look-after-')));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-look-after-')));
   const clock = { ms: Date.parse('2026-12-31T12:00:00Z') };
   const drive = path.join(dir, 'drive');
   fs.mkdirSync(drive);

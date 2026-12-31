@@ -9,7 +9,7 @@ import { createCdpClient, requireChrome } from './cdp-helper.js';
 test('look after itself: pick folders, turn on the backup, and review a watched file on a phone', { timeout: 60_000 }, async (t) => {
   const chromePath = requireChrome(t);
   if (!chromePath) return;
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-look-after-ui-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-look-after-ui-')));
   const home = path.join(root, 'home');
   fs.mkdirSync(path.join(home, 'Downloads'), { recursive: true });
   const file = path.join(home, 'Downloads', 'bank.csv');
