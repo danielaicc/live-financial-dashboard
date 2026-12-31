@@ -51,6 +51,16 @@ docker compose down                           # stop (data is kept)
 docker compose exec -u node dashboard npm run status  # balances and counts
 ```
 
+Prefer not to download the code? Start the ready-made image, for Intel/AMD and
+ARM computers, with a password of your own (12 or more characters):
+
+```sh
+docker run -d --name finance-dashboard --restart unless-stopped \
+  -p 127.0.0.1:3000:3000 -v finance-data:/app/data \
+  -e APP_PASSWORD='choose-a-long-password' \
+  ghcr.io/danielaicc/live-financial-dashboard:latest
+```
+
 Your data is in the Docker volume `finance-data`. After changing `.env`, run
 `docker compose up -d` again to apply it.
 

@@ -154,6 +154,7 @@ test('migrations are applied once and re-opening is safe', async () => {
     '009_credit_profile.sql',
     '010_connection_nickname.sql',
     '011_upcoming_payments.sql',
-    '012_corrections.sql',
+    '012_file_balances.sql',
+    '013_corrections.sql',
   ]);
 });

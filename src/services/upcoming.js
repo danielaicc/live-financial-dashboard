@@ -100,7 +100,7 @@ function loadTransactions(db, environment, { today, accountIds }) {
 
 const isCardPayment = (t) =>
   t.account_type === 'depository' && t.amount_cents < 0 &&
-  (t.category_detailed === 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' 
+  (t.category_detailed === 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT'
     || (t.category_source === 'bank' && CARD_PAYMENT_WORDS.test(String(t.description).toUpperCase())));
 
 /** Whether a transaction could be a bill or a paycheck at all. */

@@ -261,6 +261,23 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
           bal -= sign * strictlyBefore[k].net_cents;
         }
       }
+
+      // Accounts kept up to date from bank files only have a balance for some
+      // days. Between two of them, work back from the later one the same way.
+      if (acct.connection_id == null) {
+        let k = 0;
+        for (let n = 1; n < anchors.length; n++) {
+          const until = anchors[n].as_of_date;
+          while (k < acctTxDays.length && acctTxDays[k].date <= anchors[n - 1].as_of_date) k++;
+          const from = k;
+          while (k < acctTxDays.length && acctTxDays[k].date < until) k++;
+          let bal = anchors[n].current_cents - sign * (txByDate.get(until) ?? 0);
+          for (let j = k - 1; j >= from; j--) {
+            acctEffective.push({ account_id: acct.id, as_of_date: acctTxDays[j].date, current_cents: bal, reconstructed: true });
+            bal -= sign * acctTxDays[j].net_cents;
+          }
+        }
+      }
     }
 
     acctEffective.sort((a, b) => (a.as_of_date < b.as_of_date ? -1 : a.as_of_date > b.as_of_date ? 1 : 0));

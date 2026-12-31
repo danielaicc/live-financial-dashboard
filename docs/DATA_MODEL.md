@@ -20,6 +20,7 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 | `connections`       | Linked login at a provider (a Plaid "Item")   | Holds the access token, sync cursor, and status (`active`, `needs_reauth`, `error`). `environment` is `sandbox` or `production`. |
 | `accounts`          | Account (checking, card, loan, brokerage, …)  | `connection_id` is NULL for accounts you add yourself. `type`/`subtype` use Plaid's vocabulary. |
 | `balance_snapshots` | Account per day                               | Gives balance history for net-worth-over-time charts. |
+| `balance_entries` | Balance typed in or taken from an imported file | For your own accounts. The newest entry for a day is that day's snapshot, so undoing an import brings the earlier one back. |
 | `transactions`      | Transaction                                   | `source` is `plaid`, `import` or `manual` (typed in by hand). Plaid's category (`category_primary`, `category_detailed`) and the full original record (`raw_json`) are kept. |
 | `category_rules`    | "Always do this" rule                       | Matches a shop name or words in the description; sets a category, a name, or both. Lowest `position` wins. |
 | `correction_history` | Change made by hand or to a rule             | What was there before, for undo. The last 50 are kept. |
