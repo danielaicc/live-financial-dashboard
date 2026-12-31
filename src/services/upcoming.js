@@ -49,7 +49,7 @@ const STALE_DAYS = 120; // stop guessing from data older than this
 const MAX_RANGE_DAYS = 400;
 
 const dayNumber = (date) => Date.parse(`${date}T00:00:00Z`) / 86400000;
-const daysBetween = (a, b) => dayNumber(b) - dayNumber(a);
+export const daysBetween = (a, b) => dayNumber(b) - dayNumber(a);
 const dayOf = (date) => Number(date.slice(8, 10));
 const inMonth = (month, day) => `${month}-${String(Math.min(day, dayOf(monthRange(month).to))).padStart(2, '0')}`;
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
@@ -83,7 +83,7 @@ function payeeKey(text) {
 }
 const titleCase = (s) => s.toLowerCase().replace(/(^|\s)\p{L}/gu, (c) => c.toUpperCase());
 
-function loadTransactions(db, environment, { today, accountIds }) {
+export function loadTransactions(db, environment, { today, accountIds }) {
   return db
     .prepare(
       `SELECT t.id, t.account_id, t.date, t.amount_cents, t.description, t.merchant_name,
@@ -99,7 +99,7 @@ function loadTransactions(db, environment, { today, accountIds }) {
     .filter((t) => !accountIds || accountIds.includes(t.account_id));
 }
 
-const isCardPayment = (t) =>
+export const isCardPayment = (t) =>
   t.account_type === 'depository' && t.amount_cents < 0 &&
   (t.category_detailed === 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT'
     || (t.category_source === 'bank' && CARD_PAYMENT_WORDS.test(String(t.description).toUpperCase())));

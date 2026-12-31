@@ -186,6 +186,12 @@ onBoth('"based on" matches what was asked', async (client) => {
   assert.match(ahead.content[0].text, /^Based on 2026-11-20 to 2026-12-19, expected from transactions up to 20/m);
   assert.ok(ahead.structuredContent.items.every((i) => /^(in|out)$/.test(i.direction) && !('key' in i)));
 
+  const payday = await client.callTool({ name: 'ok_until_payday', arguments: { amount: 999999 } });
+  assert.match(payday.content[0].text, /Free to spend until .* This is an estimate/);
+  assert.deepEqual([payday.structuredContent.status, payday.structuredContent.purchase.verdict], ['ready', 'no']);
+  assert.ok(payday.structuredContent.entries.every((e) => !('key' in e)));
+  assert.equal(payday.structuredContent.based_on.account_count, 1, 'only the accounts bills are paid from');
+
   assert.equal((await based('show_dashboard', { month: '2026-10' })).dates.month, '2026-10');
 });
 
