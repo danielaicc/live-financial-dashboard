@@ -237,7 +237,8 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     await cdp.evalJs(`document.getElementById('more-sheet').showPopover()`);
     await cdp.waitFor(`document.getElementById('more-sheet').matches(':popover-open')`);
     const touchTargetHeight = await cdp.evalJs(`document.querySelector('#more-sheet [data-mode-set="advanced"]').getBoundingClientRect().height`);
-    assert.ok(touchTargetHeight >= 44, `Expected >=44px touch target in More sheet, got ${touchTargetHeight}`);
+    // Browsers can report 44px as 43.99994, so allow a hundredth of a pixel.
+    assert.ok(touchTargetHeight >= 43.99, `Expected >=44px touch target in More sheet, got ${touchTargetHeight}`);
 
     await cdp.evalJs(`document.querySelector('#more-sheet [data-mode-set="advanced"]').click()`);
     await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'advanced'`);
