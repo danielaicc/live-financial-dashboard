@@ -76,6 +76,7 @@ import {
   upcomingPayments,
   updateScheduledPayment,
 } from './services/upcoming.js';
+import { okUntilPayday } from './services/payday.js';
 
 import { AttentionError, needsAttention, putAway, restoreAll, saveAttentionSettings } from './services/attention.js';
 
@@ -498,6 +499,11 @@ export function createApp({
     const { month, from, to, accounts, group, scope } = req.query;
     const accountIds = resolveAccountIds(db, { accounts, group, scope });
     res.json(upcomingPayments(db, env, { month: month || undefined, from: from || undefined, to: to || undefined, accountIds }));
+  });
+
+  // Its choices (amount to keep, accounts to count) are the 'payday' ui-setting.
+  app.get('/api/payday', (req, res) => {
+    res.json(okUntilPayday(db, env, { amountCents: toCentsParam(req.query.amount, 'amount') ?? null }));
   });
 
   app.post('/api/upcoming/scheduled', (req, res) => {
