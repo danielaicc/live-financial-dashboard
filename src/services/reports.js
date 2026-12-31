@@ -752,7 +752,10 @@ export function insights(o) {
   return out;
 }
 
-/** Prioritized, live-oriented observations with optional quick actions for the homepage. */
+/**
+ * Prioritized, live-oriented observations with optional quick actions for the
+ * homepage. `attention` marks the ones Needs attention (attention.js) shows too.
+ */
 export function liveInsights(o) {
   const out = [];
 
@@ -761,6 +764,7 @@ export function liveInsights(o) {
     const names = broken.map((c) => c.display_name || c.institution_name || 'A bank').slice(0, 2).join(', ');
     out.push({
       level: 'warning',
+      attention: true,
       text: `${names} ${broken.length === 1 ? 'needs' : 'need'} a fresh login to stay live.`,
       action: { kind: 'link', label: 'Reconnect', hash: '#/settings' },
     });
@@ -770,8 +774,9 @@ export function liveInsights(o) {
     if (c.card_details?.is_overdue) {
       out.push({
         level: 'warning',
+        attention: true,
         text: `${c.display_name} has an overdue payment.`,
-        action: { kind: 'link', label: 'Payoff plan', hash: '#/payoff' },
+        action: { kind: 'link', label: 'Payoff plan', hash: '#/cards' },
       });
     }
   }
@@ -782,9 +787,10 @@ export function liveInsights(o) {
       const duePhrase = days === 0 ? 'due today' : `due in ${days} day${days === 1 ? '' : 's'}`;
       out.push({
         level: days <= 3 ? 'warning' : 'info',
+        attention: days <= 5,
         text: `${p.display_name} ${duePhrase}` +
           (p.minimum_payment_cents != null ? ` (minimum ${dollars(p.minimum_payment_cents)}).` : '.'),
-        action: { kind: 'link', label: 'Payoff plan', hash: '#/payoff' },
+        action: { kind: 'link', label: 'Payoff plan', hash: '#/cards' },
       });
     }
   }
@@ -793,8 +799,9 @@ export function liveInsights(o) {
     if (c.utilization != null && c.utilization >= 0.7) {
       out.push({
         level: 'warning',
+        attention: c.utilization >= 0.9,
         text: `${c.display_name} is at ${Math.round(c.utilization * 100)}% of its credit limit.`,
-        action: { kind: 'link', label: 'Payoff plan', hash: '#/payoff' },
+        action: { kind: 'link', label: 'Payoff plan', hash: '#/cards' },
       });
     }
   }
@@ -828,7 +835,7 @@ export function liveInsights(o) {
       level: 'warning',
       text: `You paid ${dollars(o.last_12_months.interest_cents)} in card interest over the last 12 months` +
         (top && top.interest_12m_cents > 0 ? `, most on ${top.display_name} (${dollars(top.interest_12m_cents)}).` : '.'),
-      action: { kind: 'link', label: 'Payoff plan', hash: '#/payoff' },
+      action: { kind: 'link', label: 'Payoff plan', hash: '#/cards' },
     });
   }
 

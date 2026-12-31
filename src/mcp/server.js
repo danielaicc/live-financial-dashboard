@@ -3,7 +3,7 @@
  * finance dashboard and answer questions about your money.
  *
  * Every tool here is read-only. To add a feature later (investments,
- * budgets, alerts), add a function in src/services/ and register a tool for
+ * budgets), add a function in src/services/ and register a tool for
  * it below; see docs/MCP.md, "Adding a tool".
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -45,7 +45,8 @@ const INSTRUCTIONS = `The owner's personal finance data, from their own self-hos
 - Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
 - Mortgages are counted in loans and property values in real_estate so home equity is never double-counted.
 - If data_status shows a connection needing attention, mention it: numbers for that bank may be stale.
-- Budgets and alerts are not built yet; say so if asked.`;
+- What needs attention now (bills due, low balances, banks that stopped updating, price rises) is under alerts in show_dashboard.
+- Budgets are not built yet; say so if asked.`;
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 

@@ -123,7 +123,7 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
     if (have(10)) tx(checking, d(10), -400, 'Online Transfer to Savings', null, 'TRANSFER_OUT', 'TRANSFER_OUT_ACCOUNT_TRANSFER'), tx(savings, d(10), 400, 'Online Transfer from Checking', null, 'TRANSFER_IN', 'TRANSFER_IN_ACCOUNT_TRANSFER');
     if (have(28)) tx(savings, d(28), 58 + rnd() * 8, 'INTEREST PAYMENT', null, 'INCOME', 'INCOME_INTEREST_EARNED');
     if (have(12)) tx(checking, d(12), -112.4, 'SAFEHARBOR AUTO INSURANCE', 'SafeHarbor Insurance', 'GENERAL_SERVICES', 'GENERAL_SERVICES_INSURANCE');
-    if (have(19)) tx(travel, d(19), -11.99, 'TUNEBOX MUSIC SUBSCRIPTION', 'Tunebox Music', 'ENTERTAINMENT', 'ENTERTAINMENT_MUSIC_AND_AUDIO');
+    if (have(19)) tx(travel, d(19), new Date(d(19)) > TODAY - 32 * 864e5 ? -13.99 : -11.99, 'TUNEBOX MUSIC SUBSCRIPTION', 'Tunebox Music', 'ENTERTAINMENT', 'ENTERTAINMENT_MUSIC_AND_AUDIO');
     for (const [key, list] of Object.entries(M)) {
       const count = Math.round(FREQ[key] * season * (days / 30) * (0.8 + rnd() * 0.4));
       for (let i = 0; i < count; i++) {

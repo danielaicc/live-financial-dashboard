@@ -152,8 +152,8 @@ set `MCP_ENABLED=false` and restart.
    `src/services/dashboard.js` and render it in `src/mcp/ui/dashboard.html`.
 4. Add a test in `test/mcp.test.js`.
 
-Placeholders already exist for what's next: `budgets` and `alerts` in the
-dashboard data say `installed: false`, and the `investments` group already
+`alerts` in the dashboard data lists what the Overview shows under Needs
+attention. A placeholder exists for what's next: `budgets` says `installed: false`, and the `investments` group already
 counts brokerage accounts toward net worth once linked.
 
 Code map: `src/mcp/server.js` (tools), `src/mcp/http.js` (HTTPS endpoint),

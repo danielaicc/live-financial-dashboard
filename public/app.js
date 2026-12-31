@@ -345,6 +345,8 @@ function ask({ title, text = '', warning = '', fields = [], ok = 'OK', danger = 
           h('strong', { text: opt.label }),
           opt.desc ? h('small', { text: opt.desc }) : null)));
       fieldNodes.push(fs);
+    } else if (f.type === 'checkbox') {
+      fieldNodes.push(h('label', { class: 'ask-check' }, h('input', { type: 'checkbox', name: f.name, checked: Boolean(f.value) }), f.label));
     } else {
       fieldNodes.push(h('label', { class: 'field' }, f.label,
         h('input', {
@@ -370,7 +372,8 @@ function ask({ title, text = '', warning = '', fields = [], ok = 'OK', danger = 
         const checked = dlg.querySelector(`input[type="radio"][name="${f.name}"]:checked`);
         return [f.name, checked ? checked.value : ''];
       }
-      return [f.name, dlg.querySelector(`[name="${f.name}"]`).value];
+      const input = dlg.querySelector(`[name="${f.name}"]`);
+      return [f.name, f.type === 'checkbox' ? input.checked : input.value];
     })));
     const onFormSubmit = async (e) => {
       if (!onSubmit) return;
@@ -1071,7 +1074,8 @@ async function renderOverview(params) {
     return b;
   }));
 
-  const [o, soon] = await Promise.all([api(overviewUrl(scope)), api(upcomingUrl(scope)).catch(() => null)]);
+  const [o, soon, attention] = await Promise.all([api(overviewUrl(scope)), api(upcomingUrl(scope)).catch(() => null), loadAttention(scope)]);
+  drawAttention(attention);
   const syncBtn = $('ov-sync');
   if (syncBtn) {
     const hasPlaid = Boolean(status?.plaidEnabled || (o.connections?.length > 0));
@@ -1190,7 +1194,8 @@ async function renderOverview(params) {
 
   // Actionable Heads-up
   const insightIcon = { warning: 'alert', good: 'check', info: 'info' };
-  const liveIns = Array.isArray(o.live_insights) ? o.live_insights : (o.insights || []);
+  const liveIns = (Array.isArray(o.live_insights) ? o.live_insights : (o.insights || []))
+    .filter((i) => !(attention && i.attention)); // already under Needs attention
   $('ov-insights').replaceChildren(...(liveIns.length
     ? liveIns.map((i) => {
         const body = h('div', { class: 'insight-body' }, h('span', { text: i.text }));
@@ -1206,7 +1211,7 @@ async function renderOverview(params) {
         }
         return h('li', { class: `insight ${i.level}` }, icon(insightIcon[i.level] || 'info'), body);
       })
-    : [h('li', { class: 'insight empty', text: 'Nothing needs your attention right now.' })]));
+    : [h('li', { class: 'insight empty', text: 'Nothing new to point out.' })]));
 
   // Live rolling 30-day cash flow strip (with month-to-date context)
   const spendChange = change(r30.spending_cents, prior30.spending_cents);

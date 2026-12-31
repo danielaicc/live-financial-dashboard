@@ -1217,6 +1217,11 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: { localFilename: seededBackupFilename, confirm: true },
             failBody: { localFilename: seededBackupFilename, confirm: false },
           },
+          // Needs attention routes (4)
+          'GET /api/attention': { expectedStatus: 200 },
+          'POST /api/attention/put-away': { expectedStatus: 200, body: { key: 'bank|1|', snooze: true }, failBody: { key: 'nope' } },
+          'POST /api/attention/restore': { expectedStatus: 200, body: {} },
+          'POST /api/attention/settings': { expectedStatus: 200, body: { off: [], low_balance: '100' }, failBody: { off: ['nope'] } },
           // Upcoming payments routes (6)
           'GET /api/upcoming': { expectedStatus: 200, query: '?month=2026-12' },
           'POST /api/upcoming/scheduled': {
@@ -1382,7 +1387,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 98, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 102, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

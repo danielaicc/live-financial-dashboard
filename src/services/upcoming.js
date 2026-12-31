@@ -122,6 +122,20 @@ function isSteady(amounts) {
   return changes === 0 || (changes === 1 && amounts.length >= 3);
 }
 
+/** The latest price rise of a bill that otherwise costs the same every time. */
+function priceRise(txs, frequency) {
+  const last = txs[txs.length - 1];
+  if (last.amount_cents > 0 || isCardPayment(last)) return null;
+  const amounts = txs.map((t) => Math.abs(t.amount_cents));
+  const same = (a, b) => Math.abs(a - b) <= Math.max(2, b * 0.01);
+  let i = amounts.length - 1;
+  while (i > 0 && same(amounts[i - 1], amounts[amounts.length - 1])) i--;
+  const before = amounts[i - 1];
+  if (!i || amounts[i] - before < 50) return null;
+  if (frequency !== 'yearly' && !(i >= 2 && same(amounts[i - 2], before))) return null;
+  return { from_cents: before, to_cents: amounts[i], date: txs[i].date };
+}
+
 function amountsLookRegular(txs, frequency) {
   const amounts = txs.slice(-6).map((t) => Math.abs(t.amount_cents));
   if (isSteady(amounts)) return true;
@@ -234,6 +248,7 @@ function findRecurring(transactions, { dataThrough }) {
       amount_is_estimate: !steady,
       account_id: last.account_id,
       active: Boolean(next) && daysBetween(next, through) <= cadence.grace,
+      price_rise: priceRise(txs, cadence.frequency),
       transactions: txs,
     });
     return true;
@@ -471,7 +486,7 @@ function buildItems(db, environment, { from, to, today, accountIds }) {
   const recurring = [];
   for (const r of findRecurring(transactions, { dataThrough })) {
     if (hiddenKeys.has(r.key) || alreadyDue(r)) continue;
-    const { transactions: txs, active, ...base } = r;
+    const { transactions: txs, active, price_rise, ...base } = r;
     for (const t of txs) {
       if (used.has(t.id)) continue;
       push({
@@ -489,6 +504,7 @@ function buildItems(db, environment, { from, to, today, accountIds }) {
       account_name: byId.get(r.account_id)?.display_name ?? null,
       next_date: dates.find((d) => d >= today) ?? null,
       last_date: last,
+      price_rise,
     });
   }
   for (const p of scheduled) {
