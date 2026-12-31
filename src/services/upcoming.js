@@ -24,6 +24,7 @@ import {
   monthRange,
   shiftMonth,
 } from './classification.js';
+import { inCurrency, leftOutAccounts, mainCurrency } from './currency.js';
 import { accountsDetailed } from './reports.js';
 
 export class UpcomingError extends Error {}
@@ -390,6 +391,7 @@ function matchTransaction(p, date, transactions, used) {
 function buildItems(db, environment, { from, to, today, accountIds }) {
   const accounts = accountsDetailed(db, environment).filter((a) => !accountIds || accountIds.includes(a.id));
   const byId = new Map(accounts.map((a) => [a.id, a]));
+  const currency = mainCurrency(accounts);
   const transactions = loadTransactions(db, environment, { today, accountIds });
 
   // How far each account's data reaches: its last sync, or its last transaction.
@@ -410,6 +412,7 @@ function buildItems(db, environment, { from, to, today, accountIds }) {
     const account = byId.get(item.account_id);
     items.push({
       ...item,
+      currency: account?.currency ?? currency,
       account_name: account?.display_name ?? null,
       // Bought with a card: it leaves the bank later, with the card payment.
       on_card: item.kind !== 'card' && Boolean(account?.is_card),
@@ -501,6 +504,7 @@ function buildItems(db, environment, { from, to, today, accountIds }) {
     recurring.push({
       ...base,
       source: 'found',
+      currency: byId.get(r.account_id)?.currency ?? currency,
       account_name: byId.get(r.account_id)?.display_name ?? null,
       next_date: dates.find((d) => d >= today) ?? null,
       last_date: last,
@@ -511,7 +515,7 @@ function buildItems(db, environment, { from, to, today, accountIds }) {
     recurring.push({
       source: 'scheduled', key: `scheduled|${p.id}`, scheduled_id: p.id, name: p.name,
       kind: p.direction === 'in' ? 'income' : 'bill', direction: p.direction, frequency: p.frequency,
-      amount_cents: p.amount_cents, amount_is_estimate: false, account_id: null, account_name: null,
+      amount_cents: p.amount_cents, amount_is_estimate: false, currency, account_id: null, account_name: null,
       first_date: p.first_date, end_date: p.end_date,
       next_date: scheduledDates(p, today, addDays(today, MAX_RANGE_DAYS))[0] ?? null,
       last_date: null,
@@ -521,12 +525,12 @@ function buildItems(db, environment, { from, to, today, accountIds }) {
   recurring.sort((a, b) => (a.next_date ?? '9999').localeCompare(b.next_date ?? '9999') || b.amount_cents - a.amount_cents);
 
   items.sort((a, b) => a.date.localeCompare(b.date) || a.direction.localeCompare(b.direction) * -1 || (b.amount_cents ?? 0) - (a.amount_cents ?? 0));
-  return { items, recurring, hidden, accounts };
+  return { items, recurring, hidden, accounts, currency };
 }
 
-/** What is still to come in a list of items. Card purchases are kept apart so nothing is counted twice. */
-function sumItems(items) {
-  const open = items.filter((i) => i.status === 'expected' || i.status === 'overdue');
+/** What is still to come in a list of items, in one currency. Card purchases are kept apart so nothing is counted twice. */
+function sumItems(items, currency) {
+  const open = inCurrency(items, currency).filter((i) => i.status === 'expected' || i.status === 'overdue');
   const sum = (list) => list.reduce((s, i) => s + (i.amount_cents ?? 0), 0);
   const out = open.filter((i) => i.direction === 'out');
   return {
@@ -565,25 +569,27 @@ export function upcomingPayments(db, environment, { month, from, to, accountIds 
   const items = all.items.filter((i) => i.date >= from && i.date <= to);
   const soon = all.items.filter((i) => i.date >= today && i.date <= soonEnd);
 
-  const cashAccounts = all.accounts.filter((a) => accountGroup(a) === 'cash' && a.balance_cents != null);
+  const cashAccounts = inCurrency(all.accounts, all.currency).filter((a) => accountGroup(a) === 'cash' && a.balance_cents != null);
   const cash = cashAccounts.length ? cashAccounts.reduce((s, a) => s + a.balance_cents, 0) : null;
-  const payday = soon.find((i) => i.direction === 'in' && i.status === 'expected' && i.date > today)?.date ?? null;
+  const payday = inCurrency(soon, all.currency).find((i) => i.direction === 'in' && i.status === 'expected' && i.date > today)?.date ?? null;
 
   return {
     as_of: today,
     from,
     to,
+    currency: all.currency,
+    left_out_accounts: leftOutAccounts(all.accounts, all.currency),
     items,
-    totals: sumItems(items),
+    totals: sumItems(items, all.currency),
     next_30_days: {
       from: today,
       to: soonEnd,
-      ...sumItems(soon),
+      ...sumItems(soon, all.currency),
       cash_cents: cash,
       next_income_date: payday,
     },
     recurring: all.recurring,
-    monthly_bills_cents: all.recurring.filter((r) => r.direction === 'out').reduce((s, r) => s + r.monthly_cents, 0),
+    monthly_bills_cents: inCurrency(all.recurring, all.currency).filter((r) => r.direction === 'out').reduce((s, r) => s + r.monthly_cents, 0),
     hidden: all.hidden,
   };
 }

@@ -11,10 +11,16 @@ const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)')
 // ---------------------------------------------------------------------------
 // Formatting and small helpers
 
-const money = (cents, currency = 'USD') =>
+// The currency the totals on screen are in; the server says which.
+let viewCurrency = 'USD';
+function setViewCurrency(code) {
+  viewCurrency = code || 'USD';
+  Charts.setCurrency(viewCurrency);
+}
+const money = (cents, currency = viewCurrency) =>
   cents == null ? '—' : (cents / 100).toLocaleString('en-US', { style: 'currency', currency });
-const money0 = (cents) =>
-  cents == null ? '—' : (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+const money0 = (cents, currency = viewCurrency) =>
+  cents == null ? '—' : (cents / 100).toLocaleString('en-US', { style: 'currency', currency, maximumFractionDigits: 0 });
 const pct = (x) => (x == null ? '—' : `${Math.round(x * 100)}%`);
 const category = (c) =>
   c ? c.toLowerCase().replace(/_/g, ' ').replace(/^\w/, (s) => s.toUpperCase()) : 'Uncategorized';
@@ -698,6 +704,7 @@ async function route() {
     if (name === 'diagnostics') $('dg-heading')?.focus({ preventScroll: true });
   }
   currentView = name;
+  if (name !== 'overview' && name !== 'reports') setViewCurrency(meta.currency);
   const viewEl = document.querySelector(`.view[data-view="${name}"]`);
   viewEl.classList.add('loading');
   viewEl.setAttribute('aria-busy', 'true');
@@ -1055,10 +1062,6 @@ async function renderOverview(params) {
     reportsLink.href = rq.toString() ? `#/reports?${rq}` : '#/reports';
   }
 
-  // First run: nothing to show yet, so say how to get data in.
-  $('ov-welcome').hidden = meta.accounts.length > 0;
-  $('ov-welcome-link').hidden = !status?.plaidEnabled;
-
   // Quick chips: all, all cards, your groups, then accounts.
   const chips = [
     ['all', 'All'], ['cards', 'All cards'],
@@ -1075,6 +1078,9 @@ async function renderOverview(params) {
   }));
 
   const [o, soon, attention] = await Promise.all([api(overviewUrl(scope)), api(upcomingUrl(scope)).catch(() => null), loadAttention(scope)]);
+  setViewCurrency(o.currency);
+  await Welcome.render(o, scope);
+  Welcome.renderLeftOut($('ov-currency'), o);
   drawAttention(attention);
   const syncBtn = $('ov-sync');
   if (syncBtn) {
@@ -1246,7 +1252,8 @@ async function renderOverview(params) {
       for (const grp of ACCOUNT_GROUPS) {
         const rows = acctList.filter((a) => (grp.match ? grp.match(a.group) : a.group === grp.key));
         if (!rows.length) continue;
-        const grpTotal = rows.reduce((s, a) => s + (a.balance_cents ?? 0), 0);
+        const summed = rows.filter((a) => (a.currency ?? viewCurrency) === viewCurrency);
+        const grpTotal = summed.length ? summed.reduce((s, a) => s + (a.balance_cents ?? 0), 0) : null;
         const listEl = h('div', { class: 'acct-group-list' }, ...rows.map((a) => {
           const isFocused = scope === `acct:${a.id}`;
           const span = spanLabel(a.history_starts_on, o.as_of);
@@ -1266,7 +1273,7 @@ async function renderOverview(params) {
                   h('span', { class: 'util' }, h('span', { class: `util-fill${u >= 0.9 ? ' bad' : u >= 0.3 ? ' warn' : ''}`, style: `transform:scaleX(${Math.min(1, u)})` })),
                   h('span', { text: `${pct(u)} used` }))
               : (a.available_cents != null && a.available_cents !== a.balance_cents && !a.is_card
-                  ? h('span', { class: 'muted', text: `${money0(a.available_cents)} available` })
+                  ? h('span', { class: 'muted', text: `${money0(a.available_cents, a.currency)} available` })
                   : null)
           );
           return h('button', {
@@ -1279,7 +1286,7 @@ async function renderOverview(params) {
               h('strong', { text: a.display_name }),
               h('small', { text: subParts.join(' · ') || ' ' })),
             metaEl,
-            h('span', { class: `acct-bal${paidCard ? ' pos' : ''}` }, money(a.balance_cents), balanceAge(a))
+            h('span', { class: `acct-bal${paidCard ? ' pos' : ''}` }, money(a.balance_cents, a.currency), balanceAge(a))
           );
         }));
         groupsDom.push(
@@ -1344,7 +1351,7 @@ async function renderOverview(params) {
     const due = d.next_payment_due_date;
     const paid = c.balance_cents === 0;
     return h('button', { type: 'button', class: 'card-row', onclick: () => go('overview', { scope: `acct:${c.id}` }),
-      'aria-label': `${c.display_name}, balance ${money(c.balance_cents)}. Focus on this card.` },
+      'aria-label': `${c.display_name}, balance ${money(c.balance_cents, c.currency)}. Focus on this card.` },
     h('span', { class: 'name' }, c.display_name,
       h('small', { text: [d.purchase_apr != null ? `${d.purchase_apr.toFixed(2)}% APR` : null, c.interest_12m_cents > 0 ? `${money0(c.interest_12m_cents)} interest in 12 mo` : null].filter(Boolean).join(' · ') || ' ' })),
     h('span', { class: 'util-wrap' }, u == null ? '' : [
@@ -1353,7 +1360,7 @@ async function renderOverview(params) {
     h('span', { class: `due${due && daysUntil(due) <= 7 && !paid ? ' soon' : ''}` },
       paid ? h('span', { class: 'paid-off' }, icon('check'), 'Paid off')
         : due ? [h('strong', { text: `${money(d.minimum_payment_cents)} min` }), ` due ${shortDate(due)}`] : ''),
-    h('span', { class: `bal${c.balance_cents > 0 ? '' : ' pos'}`, text: money(c.balance_cents) }));
+    h('span', { class: `bal${c.balance_cents > 0 ? '' : ' pos'}`, text: money(c.balance_cents, c.currency) }));
   }));
   // Keep the order: name, usage, due, balance on laptops; balance next to the name on phones.
   for (const row of $('ov-cards').children) row.insertBefore(row.querySelector('.bal'), row.children[1]);
@@ -1822,6 +1829,8 @@ async function renderReports(params) {
   reportOffset = 0;
   const r = await api(`/api/report?${reportQuery(s, { limit: 100 })}`);
   if (seq !== reportRenderSeq) return;
+  setViewCurrency(r.currency);
+  Welcome.renderLeftOut($('rp-currency'), r);
   $('rp-csv').href = `/api/report.csv?${reportQuery(s)}`;
   const sum = r.summary;
   const csvNote = $('rp-csv-note');
@@ -2029,8 +2038,8 @@ async function renderCards() {
         cell(a.institution),
         cell(`${a.name}${a.mask ? ` ••${a.mask}` : ''}`),
         h('td', {}, input),
-        cell(money(a.balance_cents), 'num'),
-        cell(a.credit_limit_cents != null ? money(a.credit_limit_cents) : '—', 'num'),
+        cell(money(a.balance_cents, a.currency), 'num'),
+        cell(a.credit_limit_cents != null ? money(a.credit_limit_cents, a.currency) : '—', 'num'),
         cell(a.groups.map((g) => g.name).join(', ') || '—'),
         h('td', { class: 'row-actions' }, h('div', {}, hideBtn)));
     }));
@@ -2063,7 +2072,7 @@ async function renderCards() {
       return h('tr', {},
         cell(a.institution),
         cell(`${a.display_name}${a.mask && !a.display_name.includes(a.mask) ? ` ••${a.mask}` : ''}`),
-        cell(money(a.balance_cents), 'num'),
+        cell(money(a.balance_cents, a.currency), 'num'),
         h('td', { class: 'row-actions' }, h('div', {}, showBtn)));
     }));
   }
@@ -2981,7 +2990,7 @@ function renderOwnAccounts() {
       cell(a.institution),
       cell(a.display_name),
       cell(a.is_card ? 'Credit card' : category(a.subtype || a.type)),
-      h('td', { class: 'num' }, money(a.balance_cents), balanceAge(a)),
+      h('td', { class: 'num' }, money(a.balance_cents, a.currency), balanceAge(a)),
       h('td', { class: 'row-actions' }, h('div', {},
         h('button', { type: 'button', class: 'small ghost', 'data-focus-key': `rename-acct-${a.id}`, 'aria-label': `Rename ${a.display_name}`, text: 'Rename', onclick: async () => {
           const v = await ask({
@@ -3061,6 +3070,7 @@ function refreshOpenImportPreviews(newAccountId = null) {
 
 async function renderImport() {
   renderOwnAccounts();
+  if (!$('im-bank-help').childNodes.length) $('im-bank-help').append(Welcome.bankHelp());
   $('im-file').onchange = (e) => {
     for (const f of e.target.files) previewFile(f);
     e.target.value = '';
@@ -3102,23 +3112,23 @@ async function renderImport() {
  * comes from, and a box to correct it. `b` is the preview's balance (null when
  * a bank link keeps this account's balance).
  */
-function importBalance(b, typed, onInput) {
+function importBalance(b, typed, currency, onInput) {
   const none = { el: null, value: () => undefined, changes: () => false };
   if (!b) return none;
   if (!b.is_latest) {
-    const current = b.previous_cents == null ? '' : ` It stays at ${money(b.previous_cents)}, as of ${shortDate(b.previous_date)}.`;
+    const current = b.previous_cents == null ? '' : ` It stays at ${money(b.previous_cents, currency)}, as of ${shortDate(b.previous_date)}.`;
     return { ...none, el: h('p', { class: 'muted', text: `This file does not change your current balance.${current}` }) };
   }
   const asText = (cents) => (cents == null ? '' : (cents / 100).toFixed(2));
   const input = h('input', { inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: typed ?? asText(b.amount_cents), oninput: () => onInput(input.value) });
   const help = {
     file: 'This balance is in the file. Change it if it looks wrong.',
-    worked_out: `Your last balance of ${money(b.previous_cents)} plus the new transactions. Does it match your bank? Fix it here if not.`,
+    worked_out: `Your last balance of ${money(b.previous_cents, currency)} plus the new transactions. Does it match your bank? Fix it here if not.`,
     ask: `This file has no balance. Type ${b.owes ? 'what you owed' : 'it'} to include this account in your totals, or leave it blank.`,
   }[b.source];
   return {
     el: h('div', { class: 'import-balance' },
-      h('label', {}, `${b.owes ? 'What you owe' : 'Balance'} after this file, as of ${shortDate(b.as_of)} ($)`, input),
+      h('label', {}, `${b.owes ? 'What you owe' : 'Balance'} after this file, as of ${shortDate(b.as_of)} (${currency === 'USD' ? '$' : currency})`, input),
       h('p', { class: 'muted', text: help }),
       b.source !== 'ask' && b.previous_cents != null ? h('p', { class: 'muted', text: 'Leave it blank to keep the balance you have now.' }) : null),
     value: () => input.value,
@@ -3145,7 +3155,7 @@ async function previewFile(file) {
   const content = await file.text();
   let currentAccountId = null;
   let includeSyncedOverlap = false;
-  let inlineAddOpen = false;
+  let inlineAddOpen = !meta.accounts.length; // First file: go straight to naming its account.
   let typedBalance = null; // what the person typed in the balance box, kept while the preview redraws
 
   const show = async (accountId) => {
@@ -3169,15 +3179,17 @@ async function previewFile(file) {
           inlineAddOpen = !inlineAddOpen;
           show(select.value || null);
         },
-      }, icon('plus'), inlineAddOpen ? 'Cancel' : 'Add account');
+      }, inlineAddOpen ? null : icon('plus'), inlineAddOpen ? 'Cancel' : 'Add account');
 
       let inlineAddForm = null;
       if (inlineAddOpen) {
         const kinds = meta.account_kinds ?? [];
-        const nameIn = h('input', { name: 'name', required: true, maxlength: 80, placeholder: 'e.g. Everyday checking' });
-        const bankIn = h('input', { name: 'institution', maxlength: 80, placeholder: p.bank || 'e.g. Chase (optional)' });
+        const kindName = p.is_card === true ? 'card' : p.is_card === false ? 'checking' : 'account';
+        const nameIn = h('input', { name: 'name', required: true, maxlength: 60, value: p.bank ? `${p.bank} ${kindName}`.replace(/card card$/i, 'Card') : meta.accounts.length ? '' : `My ${kindName}`, placeholder: 'e.g. Everyday checking' });
+        const bankIn = h('input', { name: 'institution', maxlength: 60, value: p.bank || '', placeholder: p.bank || 'e.g. Chase (optional)' });
         const kindSel = h('select', { name: 'kind' }, kinds.map((k) => h('option', { value: k.value, text: k.label })));
-        const maskIn = h('input', { name: 'mask', maxlength: 4, inputmode: 'numeric', placeholder: 'Last 4 (optional)' });
+        if (p.is_card) kindSel.value = 'credit_card';
+        const maskIn = h('input', { name: 'mask', maxlength: 4, value: p.account_last4 || '', inputmode: 'numeric', placeholder: 'Last 4 (optional)' });
         const saveBtn = h('button', { type: 'submit', class: 'primary small', text: 'Save account' });
         inlineAddForm = h('form', {
           class: 'import-inline-add',
@@ -3212,7 +3224,7 @@ async function previewFile(file) {
       lines.push(`${FORMAT_NAMES[p.format] || p.format}${p.bank && p.format === 'ofx' ? ` from ${p.bank}` : ''} · ${plural(p.rows_in_file, 'transaction')}` +
         (p.first_date ? ` from ${shortDate(p.first_date)} to ${shortDate(p.last_date)}` : ''));
       if (p.account_id != null && p.suggested_account_id === p.account_id) lines.push(`Matched to this account by ${p.suggestion_reason}.`);
-      else if (p.account_id == null && !meta.accounts.length) lines.push('Add the account this file belongs to right here—your file stays ready.');
+      else if (p.account_id == null && !meta.accounts.length) lines.push('Your file is ready. First, check the name of the account it belongs to and click Save account.');
       else if (p.account_id == null) lines.push(`Which account is this? (${p.suggestion_reason}) Pick one or click Add account.`);
 
       const syncLabel = includeSyncedOverlap
@@ -3243,7 +3255,8 @@ async function previewFile(file) {
         h('tbody', {}, p.sample.map((r) => h('tr', {}, cell(shortDate(r.date)), cell(r.description, 'desc'),
           cell(r.category_detailed === 'BANK_FEES_INTEREST_CHARGE' ? 'Interest' : category(r.category_primary)), cell(''),
           cell(money(r.amount_cents), r.amount_cents > 0 ? 'num pos' : 'num')))))) : null;
-      const bal = importBalance(p.balance, typedBalance, (value) => {
+      const accountCurrency = meta.accounts.find((a) => a.id === p.account_id)?.currency;
+      const bal = importBalance(p.balance, typedBalance, accountCurrency, (value) => {
         typedBalance = value;
         updateGo();
       });
@@ -3264,7 +3277,8 @@ async function previewFile(file) {
             delete box._refreshPreview;
             box.replaceChildren(h('strong', { text: file.name }),
               h('p', { class: 'paid-off' }, icon('check'), `Added ${plural(r.added, 'transaction')} to ${accountName(r.account_id)}.` +
-                (r.balance_saved && r.balance?.is_latest ? ` Balance is now ${money(r.balance_saved.balance_cents)} as of ${shortDate(r.balance_saved.balance_date)}.` : '')));
+                (r.balance_saved && r.balance?.is_latest ? ` Balance is now ${money(r.balance_saved.balance_cents, accountCurrency)} as of ${shortDate(r.balance_saved.balance_date)}.` : '')),
+              h('a', { href: '#/overview', class: 'link-arrow', text: 'See your overview' }));
             await renderImport();
             ($('im-previews').querySelector('button:not(:disabled)') || $('im-history').querySelector('button') || $('im-file'))?.focus();
           } catch (err) {
@@ -3343,6 +3357,14 @@ function updatePracticeBanner() {
   }
 }
 
+function updateSampleBanner() {
+  // The public live demo has a banner of its own; `npm run demo` has nothing to go back to.
+  $('sample-banner').hidden = status?.mode !== 'demo' || Boolean(window.__demo);
+  $('sample-exit').hidden = !SampleData.active;
+  $('sample-own-note').hidden = !SampleData.active;
+}
+$('sample-exit').onclick = () => SampleData.exit();
+
 async function switchPlaidMode(mode) {
   try {
     await apiWithStepUp('/api/setup/plaid/mode', { mode });
@@ -3367,7 +3389,7 @@ $('practice-back-btn')?.addEventListener('click', (e) => busy(e.currentTarget, a
   }
   const ok = await switchPlaidMode('real');
   if (ok && !onSettings) {
-    const heading = document.querySelector('.view:not([hidden]) h1, .view:not([hidden]) h2') || $('nav')?.querySelector('a.active');
+    const heading = [...document.querySelectorAll('.view:not([hidden]) h1, .view:not([hidden]) h2')].find((el) => el.getClientRects().length) || $('nav')?.querySelector('a.active');
     if (heading) {
       if (!heading.hasAttribute('tabindex') && !heading.matches('a,button,input,select,textarea')) {
         heading.setAttribute('tabindex', '-1');
@@ -3380,10 +3402,14 @@ $('practice-back-btn')?.addEventListener('click', (e) => busy(e.currentTarget, a
 async function loadStatus() {
   cache.delete('/api/status');
   status = await api('/api/status');
+  // Never show real data under the sample banner, whatever the server is.
+  if (SampleData.active && status.mode !== 'demo') SampleData.exit();
   const isProd = status.environment === 'production';
   const inPractice = status.mode === 'sandbox';
   for (const badge of [$('env-badge'), $('env-badge-2')]) {
-    badge.textContent = inPractice
+    badge.textContent = status.mode === 'demo'
+      ? 'Sample data'
+      : inPractice
       ? 'Practice mode'
       : !status.plaidEnabled
         ? 'Bank files only'
@@ -3393,7 +3419,8 @@ async function loadStatus() {
     badge.className = isProd && !inPractice ? 'badge production' : 'badge';
   }
   updatePracticeBanner();
-  $('env-note').textContent = inPractice || !status.plaidEnabled
+  updateSampleBanner();
+  $('env-note').textContent = inPractice || status.mode === 'demo' || !status.plaidEnabled
     ? ''
     : !isProd
       ? 'Sandbox mode. In Plaid Link pick any bank and log in with username user_good and password pass_good. Nothing here is real, and it does not count against any Plaid limit.'
@@ -7427,6 +7454,10 @@ function paletteSource() {
     add('Actions', 'Sync now', 'sync', () => syncNow());
     add('Actions', 'Pull full bank history', 'sync', () => pullFullHistory(), { keywords: 'backfill timeline transactions plaid history' });
   }
+  if (SampleData.active) add('Actions', 'Exit sample data', 'x', () => SampleData.exit(), { keywords: 'demo leave real' });
+  else if (status?.capabilities?.sampleData) {
+    add('Actions', 'Look around with sample data', 'search', () => SampleData.enter().catch((err) => showMessage(err.message, true)), { keywords: 'demo example try' });
+  }
   add('Actions', 'Export transactions (CSV)', 'download', () => triggerCsvDownload(), { keywords: 'export csv download spreadsheet transactions report' });
   add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid connect' });
   if (versionInfo?.checking) add('Actions', 'Check for updates', 'info', () => checkForUpdatesNow(), { keywords: 'version release upgrade' });
@@ -9483,6 +9514,8 @@ initPhonePwa();
     if (status?.capabilities?.inAppUpdates) {
       refreshUpdateActionStatus().catch(() => {});
     }
+    // A bank link waiting to finish belongs to the real data: leave it alone here.
+    if (SampleData.active) return await route();
     // H2: resume any in-page link completion saved in sessionStorage across a
     // reload or a forced sign-in redirect.
     const pendingComplete = readPendingComplete();

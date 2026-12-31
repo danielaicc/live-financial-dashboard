@@ -11,6 +11,7 @@
 import { localDate } from './sync.js';
 import { IS_SPENDING, VISIBLE_SQL, addDays, assertDate } from './classification.js';
 import { accountsDetailed, listConnectionsWithLiabilities } from './reports.js';
+import { formatMoney, mainCurrency } from './currency.js';
 import { upcomingPayments } from './upcoming.js';
 import { getUiSetting, setUiSetting } from './uiSettings.js';
 
@@ -43,7 +44,6 @@ const MAX_KEY = 400;
 const MAX_SAVED_BYTES = 8_000;
 
 const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
-const dollars = (cents) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 const shortDate = (date) =>
   new Date(`${date}T12:00:00Z`).toLocaleString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const inDays = (n) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
@@ -115,8 +115,8 @@ function billsDue(items, today) {
     if (p.direction !== 'out' || p.on_card) continue;
     const isCard = p.kind === 'card';
     const amount = p.amount_cents == null ? null
-      : `${p.amount_is_estimate ? 'About ' : ''}${dollars(p.amount_cents)}${p.source === 'card' ? ' minimum' : ''}`;
-    const statement = p.statement_balance_cents ? `${dollars(p.statement_balance_cents)} statement` : null;
+      : `${p.amount_is_estimate ? 'About ' : ''}${formatMoney(p.amount_cents, p.currency)}${p.source === 'card' ? ' minimum' : ''}`;
+    const statement = p.statement_balance_cents ? `${formatMoney(p.statement_balance_cents, p.currency)} statement` : null;
     const detail = [amount, statement].filter(Boolean).join(' · ') || 'Amount not known yet';
     if (p.status === 'overdue') {
       out.push({
@@ -142,6 +142,7 @@ function lowBalances(db, accounts, items, floor, today) {
     `SELECT MAX(as_of_date) FROM balance_snapshots
       WHERE account_id = ? AND as_of_date <= ? AND MIN(current_cents, COALESCE(available_cents, current_cents)) >= ?`
   ).pluck();
+  const main = mainCurrency(accounts);
   const out = [];
   for (const a of accounts) {
     if (a.type !== 'depository' || ![null, undefined, '', 'checking'].includes(a.subtype)) continue;
@@ -156,20 +157,22 @@ function lowBalances(db, accounts, items, floor, today) {
       .sort((x, y) => x.date.localeCompare(y.date) || x.direction.localeCompare(y.direction));
     let left = balance;
     const short = balance < 0 ? null : soon.find((i) => (left += i.direction === 'in' ? i.amount_cents : -i.amount_cents) < 0);
-    const has = `${dollars(balance)} available`;
+    // The limit is an amount in the main currency; elsewhere only below zero counts.
+    const limit = a.currency === main ? floor : 0;
+    const has = `${formatMoney(balance, a.currency)} available`;
     if (short) {
       out.push({
         key: `low_balance|cover|${a.id}|${short.key}|${short.date}`, rank: 1, date: short.date, level: 'warning',
         title: `${a.display_name} may not cover ${short.name}`,
-        detail: `${has} · ${short.amount_is_estimate ? 'about ' : ''}${dollars(short.amount_cents)} due ${shortDate(short.date)}`,
+        detail: `${has} · ${short.amount_is_estimate ? 'about ' : ''}${formatMoney(short.amount_cents, a.currency)} due ${shortDate(short.date)}`,
         action: calendarLink(short.date),
       });
-    } else if (balance < floor || balance < 0) {
+    } else if (balance < limit || balance < 0) {
       out.push({
-        key: `low_balance|below|${a.id}|${lastFine.get(a.id, today, Math.max(0, floor)) ?? ''}`, rank: 1, date: today,
+        key: `low_balance|below|${a.id}|${lastFine.get(a.id, today, limit) ?? ''}`, rank: 1, date: today,
         level: balance < 0 ? 'urgent' : 'warning',
         title: `${a.display_name} is ${balance < 0 ? 'below zero' : 'running low'}`,
-        detail: balance < 0 ? `${dollars(balance)} balance` : has,
+        detail: balance < 0 ? `${formatMoney(balance, a.currency)} balance` : has,
         action: calendarLink(today),
       });
     }
@@ -217,8 +220,8 @@ function priceRises(recurring, today) {
     .map((r) => ({
       // Not the date: it can move when a pending charge posts.
       key: `price_rise|${r.key}|${r.price_rise.to_cents}`, rank: 4, date: r.price_rise.date, level: 'info',
-      title: `${r.name} went up by ${dollars(r.price_rise.to_cents - r.price_rise.from_cents)}`,
-      detail: `${dollars(r.price_rise.from_cents)} to ${dollars(r.price_rise.to_cents)} ${EVERY[r.frequency]}`,
+      title: `${r.name} went up by ${formatMoney(r.price_rise.to_cents - r.price_rise.from_cents, r.currency)}`,
+      detail: `${formatMoney(r.price_rise.from_cents, r.currency)} to ${formatMoney(r.price_rise.to_cents, r.currency)} ${EVERY[r.frequency]}`,
       action: reportLink('See charges', 'last_12m', longestWord(r.name), r.account_id),
     }));
 }
@@ -233,13 +236,14 @@ function cardsNearLimit(db, accounts, today) {
     .map((a) => ({
       key: `card_limit|${a.id}|${lastFine.get(a.id, today, CARD_LIMIT_SHARE) ?? ''}`, rank: 3, date: today, level: 'warning',
       title: a.utilization > 1 ? `${a.display_name} is over its limit` : `${a.display_name} is close to its limit`,
-      detail: `${dollars(a.balance_cents)} of ${dollars(a.credit_limit_cents)} used`,
+      detail: `${formatMoney(a.balance_cents, a.currency)} of ${formatMoney(a.credit_limit_cents, a.currency)} used`,
       action: { kind: 'link', label: 'Payoff plan', hash: '#/cards' },
     }));
 }
 
 /** The biggest one-off charge of the week, if nothing in the 3 months before it comes close. */
-function largeCharges(db, environment, items, today) {
+function largeCharges(db, environment, accounts, items, today) {
+  const currency = mainCurrency(accounts); // amounts in others can't be compared
   const regular = new Set(items.filter((i) => i.transaction_id != null).map((i) => i.transaction_id));
   const from = addDays(today, -(LARGE_COMPARE_DAYS + LARGE_NEW_DAYS));
   const visible = `FROM transactions t JOIN accounts a ON a.id = t.account_id
@@ -251,10 +255,10 @@ function largeCharges(db, environment, items, today) {
   const charges = db
     .prepare(
       `SELECT t.id, t.account_id, t.date, -t.amount_cents AS cents, COALESCE(t.merchant_name, t.description) AS name ${visible}
-          AND t.amount_cents < 0 AND ${IS_SPENDING} AND t.date >= @from AND t.date <= @today
+          AND a.currency = @currency AND t.amount_cents < 0 AND ${IS_SPENDING} AND t.date >= @from AND t.date <= @today
         ORDER BY cents DESC, t.date DESC, t.id`
     )
-    .all({ environment, from, today })
+    .all({ environment, currency, from, today })
     .filter((t) => !regular.has(t.id));
   const top = charges[0];
   if (!top || top.cents < LARGE_CENTS || daysBetween(top.date, today) > LARGE_NEW_DAYS) return [];
@@ -263,7 +267,7 @@ function largeCharges(db, environment, items, today) {
   return [{
     // Not the transaction's id: it changes when a pending charge posts.
     key: `large_charge|${top.account_id}|${top.cents}`, rank: 5, date: top.date, level: 'info',
-    title: `Large charge: ${dollars(top.cents)}`,
+    title: `Large charge: ${formatMoney(top.cents, currency)}`,
     detail: `${top.name} on ${shortDate(top.date)}`,
     action: reportLink('See charge', 'last_30', top.name, top.account_id),
   }];
@@ -285,7 +289,7 @@ export function needsAttention(db, environment, { today = localDate() } = {}) {
     bank: () => [...banksBehind(listConnectionsWithLiabilities(db, environment), today), ...oldBalances(accounts)],
     price_rise: () => priceRises(recurring, today),
     card_limit: () => cardsNearLimit(db, accounts, today),
-    large_charge: () => largeCharges(db, environment, items, today),
+    large_charge: () => largeCharges(db, environment, accounts, items, today),
   };
   const all = Object.keys(ATTENTION_KINDS)
     .filter((kind) => !saved.off.includes(kind))

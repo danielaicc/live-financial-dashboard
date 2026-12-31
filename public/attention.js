@@ -70,7 +70,7 @@ async function chooseAlerts(a) {
     title: 'Choose what to be told about',
     fields: [
       ...a.kinds.map((k) => ({ name: k.kind, label: k.label, type: 'checkbox', value: k.on })),
-      { name: 'low_limit', label: 'Checking counts as low below ($)', inputmode: 'decimal', value: (a.low_balance_cents / 100).toFixed(2).replace(/\.00$/, '') },
+      { name: 'low_limit', label: 'Checking counts as low below', inputmode: 'decimal', value: (a.low_balance_cents / 100).toFixed(2).replace(/\.00$/, '') },
     ],
     ok: 'Save',
     onSubmit: (v) => api('/api/attention/settings', {

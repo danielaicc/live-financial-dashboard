@@ -7,7 +7,7 @@ import { AttentionError, needsAttention, putAway, restoreAll, saveAttentionSetti
 import { addScheduledPayment } from '../src/services/upcoming.js';
 import { addDays } from '../src/services/classification.js';
 import { localDate } from '../src/services/sync.js';
-import { seedDemo } from '../demo/seed.js';
+import { seedDemo } from '../src/sample/seed.js';
 import { createCdpClient, requireChrome } from './cdp-helper.js';
 
 const TODAY = '2026-11-20';
@@ -145,6 +145,17 @@ test('a balance from a file that is over a month old asks for a newer file', () 
   assert.equal(get('2026-12-10').items[0].action.hash, '#/import');
   putAway(db, { key: get('2026-12-10').items[0].key }, { today: '2026-12-10' });
   assert.deepEqual(titles('2026-12-20'), []);
+});
+
+test('another currency keeps its own sign, and the dollar limit is not used for it', () => {
+  const { db, balance, get, titles } = setup();
+  const id = Number(db.prepare(`INSERT INTO accounts (name, nickname, type, subtype, kind, currency) VALUES ('Euro', 'Euro', 'depository', 'checking', 'asset', 'EUR')`).run().lastInsertRowid);
+  db.prepare(`INSERT INTO transactions (account_id, source, provider_transaction_id, date, amount_cents, currency, description) VALUES (?, 'import', 'e1', '2026-11-15', -90000, 'EUR', 'Reise')`).run(id);
+  balance(id, TODAY, 40);
+  assert.deepEqual(titles(), []);
+  balance(id, TODAY, -40);
+  assert.deepEqual(titles(), ['Euro is below zero']);
+  assert.equal(get().items[0].detail, '-€40.00 balance');
 });
 
 test('a price rise shows for a steady bill, not for one that varies', () => {

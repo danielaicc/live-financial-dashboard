@@ -6,6 +6,7 @@
  * on sql.js without shims. Never stores SSNs, DOBs, or identity documents.
  */
 import { accountsDetailed } from './reports.js';
+import { inCurrency, mainCurrency } from './currency.js';
 import { localDate } from './sync.js';
 
 export const BUREAUS = Object.freeze(['experian', 'equifax', 'transunion', 'other']);
@@ -404,8 +405,9 @@ export function getCreditProfile(db, environment, { today = localDate() } = {}) 
   // Live metrics directly from accountsDetailed (matches overview().selection exactly).
   const allAccounts = accountsDetailed(db, environment);
   const rawCards = allAccounts.filter((a) => a.is_card);
-  const totalRevolvingDebtCents = rawCards.reduce((s, c) => s + (c.balance_cents ?? 0), 0);
-  const totalCreditLimitCents = rawCards.reduce((s, c) => s + (c.credit_limit_cents ?? 0), 0);
+  const summedCards = inCurrency(rawCards, mainCurrency(allAccounts));
+  const totalRevolvingDebtCents = summedCards.reduce((s, c) => s + (c.balance_cents ?? 0), 0);
+  const totalCreditLimitCents = summedCards.reduce((s, c) => s + (c.credit_limit_cents ?? 0), 0);
   const overallUtilization = totalCreditLimitCents > 0
     ? Math.round((totalRevolvingDebtCents / totalCreditLimitCents) * 1000) / 1000
     : null;
