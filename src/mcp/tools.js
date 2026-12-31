@@ -31,10 +31,11 @@ import { listProperties, netWorthBreakdown } from '../services/properties.js';
 import { displayName, listGroups } from '../services/accountSettings.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../services/reports.js';
 import { cardPayoffPlan } from '../services/payoff.js';
+import { loansOverview } from '../services/loans.js';
 import { getCreditProfile } from '../services/creditProfile.js';
 import { okUntilPayday } from '../services/payday.js';
 import { upcomingPayments } from '../services/upcoming.js';
-import { dashboardMarkdown, dollarsToCents, money, paydaySummary, upcomingSummary } from './format.js';
+import { dashboardMarkdown, dollarsToCents, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).describe('A month, like 2026-11');
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -386,6 +387,22 @@ export const TOOLS = [
     },
   },
 
+  {
+    name: 'loan_payoff',
+    label: 'Loan payoff',
+    summary: 'When each mortgage, car loan or student loan is paid off, the interest left, and what paying extra saves.',
+    title: 'Loan payoff',
+    description:
+      'When each mortgage, car loan, student loan or other loan account is paid off, the interest still to pay, how the next payment splits into interest, principal and taxes and insurance, and what paying extra each month saves. Not for credit cards (card_payoff_plan) or money owed to people (list_manual_entries). Estimate only, not financial advice.',
+    input: {
+      extra_monthly: z.number().nonnegative().optional().describe('Extra dollars a month to compare (default 100)'),
+      ...accountInput,
+    },
+    run: ({ db, environment, today, pickAccounts }, { extra_monthly: extra, account, group }) => {
+      const o = loansOverview(db, environment, { extra, accountIds: account || group ? pickAccounts({ account, group }) : null, today });
+      return { data: o, summary: loansSummary(o), basis: { accountIds: o.loans.map((l) => l.id) } };
+    },
+  },
   {
     name: 'upcoming_payments',
     label: 'Upcoming payments',

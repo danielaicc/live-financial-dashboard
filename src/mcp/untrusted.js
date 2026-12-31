@@ -32,14 +32,14 @@ const SHORT_KEYS = new Set(['description', 'merchant_name', 'merchant']);
  */
 const APP_TEXT_KEYS = new Set([
   'about_quoted_text', 'apr_data_status', 'apr_status_text', 'band', 'bureau_label', 'disclaimer', 'label',
-  'model_label', 'note_from_app', 'period', 'status_text', 'utilization_band',
+  'kind_label', 'model_label', 'note_from_app', 'period', 'status_text', 'utilization_band',
 ]);
 
 /** Fixed codes such as FOOD_AND_DRINK. Labelled anyway if they don't look like a code. */
 const CODE_KEYS = new Set([
   'category', 'category_primary', 'category_detailed', 'currency', 'environment', 'estimate_strategy', 'group',
   'kind', 'level', 'mask', 'last4', 'property_type', 'source', 'status', 'strategy', 'subtype', 'type',
-  'account_mask', 'apr_source', 'basis', 'band_key', 'bureau', 'cadence', 'direction', 'frequency', 'minimum_source', 'model', 'sources_used',
+  'account_mask', 'apr_source', 'basis', 'band_key', 'bureau', 'cadence', 'direction', 'frequency', 'minimum_source', 'missing', 'model', 'payment_source', 'rate_source', 'sources_used',
   'category_codes', 'match_field', 'strategy_requested', 'strategy_used', 'value', 'verdict',
 ]);
 const CODE = /^[A-Za-z0-9_.+-]{1,80}$/;

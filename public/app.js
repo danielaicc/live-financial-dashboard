@@ -766,7 +766,7 @@ const DEFAULT_LAYOUT = [
   { id: 'credit', size: 'half' },
   { id: 'upcoming', size: 'half' },
   { id: 'cards', size: 'full', hidden: true },
-  { id: 'loans', size: 'half', hidden: true },
+  { id: 'loans', size: 'half' },
 ];
 const SIZES = [['third', '⅓'], ['half', '½'], ['two-thirds', '⅔'], ['full', 'Full']];
 let layout = structuredClone(DEFAULT_LAYOUT);
@@ -838,7 +838,7 @@ function applyLayout() {
     const el = widgetEl(w.id);
     if (!el) continue;
     el.dataset.size = w.size;
-    el.hidden = w.hidden || ((w.id === 'cards' || w.id === 'upcoming' || w.id === 'accounts') && el.dataset.empty === 'true' && !editing);
+    el.hidden = w.hidden || ((w.id === 'cards' || w.id === 'upcoming' || w.id === 'accounts' || w.id === 'loans') && el.dataset.empty === 'true' && !editing);
     grid.append(el);
   }
   renderTray();
@@ -1416,10 +1416,10 @@ async function renderOverview(params) {
 
   // Loans & gifts (only fetched when the panel is showing)
   if (!layout.find((w) => w.id === 'loans')?.hidden) {
-    api('/api/manual-entries').then(({ summary }) => {
-      $('ov-loans').replaceChildren(
-        h('div', {}, h('span', { text: 'Still owed' }), h('strong', { text: money0(summary.loansOutstandingCents) })),
-        h('div', {}, h('span', { text: 'Gifts received' }), h('strong', { text: money0(summary.giftsTotalCents) })));
+    renderLoansPanel($('ov-loans')).then((empty) => {
+      const el = widgetEl('loans');
+      el.dataset.empty = String(empty);
+      if (!editing) el.hidden = empty || Boolean(layout.find((w) => w.id === 'loans')?.hidden);
     }).catch(() => {});
   }
 
@@ -2796,7 +2796,7 @@ $('cr-factors-form').onsubmit = async (event) => {
 
 async function renderLoans() {
   const { summary } = await api('/api/accounts');
-  await renderManualEntries(summary.netCashCents);
+  await Promise.all([renderLoanPayoff(), renderManualEntries(summary.netCashCents)]);
 }
 
 async function renderManualEntries(netCashCents) {
@@ -7419,7 +7419,7 @@ const VIEW_KEYWORDS = {
   cards: 'accounts groups nickname limits credit cards',
   assets: 'home real estate house property equity valuation',
   credit: 'score fico utilization bureau report',
-  loans: 'gifts debt owed family repayments',
+  loans: 'mortgage car student loan payoff interest gifts debt owed family repayments',
   import: 'csv qfx ofx upload file statement',
   settings: 'settings banks sync plaid password backup restore mcp ai connect',
   diagnostics: 'health logs support debug',
@@ -7481,6 +7481,7 @@ function paletteSource() {
   if (versionInfo?.checking) add('Actions', 'Check for updates', 'info', () => checkForUpdatesNow(), { keywords: 'version release upgrade' });
   add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });
   add('Actions', 'Add a bill or payment', 'calendar', () => { go('calendar'); setTimeout(() => editScheduled(), 50); }, { keywords: 'upcoming due recurring subscription' });
+  add('Actions', 'Add a mortgage, car or student loan', 'loans', () => { go('loans'); setTimeout(() => addLoanDialog(), 50); }, { keywords: 'payoff debt' });
   add('Actions', 'Add a loan or gift', 'loans', () => { go('loans'); setTimeout(() => { $('me-form-wrap').open = true; }, 50); });
   add('Actions', 'Customize the overview', 'edit', () => { go('overview'); setTimeout(() => setEditing(true), 50); });
   add('Actions', 'Switch to Simple view', 'overview', () => setExperienceMode('simple', { announce: true }),

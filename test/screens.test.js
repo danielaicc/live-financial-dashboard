@@ -32,7 +32,7 @@ const SCREENS = [
   { view: 'cards', ready: `document.querySelectorAll('#cd-accounts tr').length > 0 && document.getElementById('cd-payoff-section')?.hidden === false` },
   { view: 'assets', ready: `document.querySelectorAll('#as-summary .stat').length > 0` },
   { view: 'credit', ready: `document.querySelectorAll('#cr-latest > *').length > 0 && document.querySelectorAll('#cr-live-stats .stat').length > 0` },
-  { view: 'loans', ready: `document.querySelectorAll('#manual-entries tr').length > 0` },
+  { view: 'loans', ready: `document.querySelectorAll('#manual-entries tr').length > 0 && document.querySelectorAll('.loan-card').length === 2` },
   { view: 'import', ready: `document.querySelectorAll('#im-account-kind option').length > 0` },
   { view: 'settings', ready: `document.querySelectorAll('#connections li').length > 0` },
 ];

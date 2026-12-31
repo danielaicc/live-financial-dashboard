@@ -28,6 +28,9 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
   const card = (id, apr, stmt, min, dueIn, intr) => db.prepare(`INSERT INTO credit_card_details (account_id, purchase_apr, aprs_json, last_statement_balance_cents, last_statement_issue_date, minimum_payment_cents, next_payment_due_date, last_payment_amount_cents, last_payment_date, is_overdue, statement_interest_cents) VALUES (?,?,?,?,?,?,?,?,?,0,?)`)
     .run(id, apr, JSON.stringify([{ type: 'purchase_apr', percent: apr }]), stmt, iso(new Date(TODAY - 12 * 864e5)), min, iso(new Date(+TODAY + dueIn * 864e5)), 60000, iso(new Date(TODAY - 20 * 864e5)), intr);
   card(travel, 21.24, 171020, 4000, 13, 0); card(cashback, 26.99, 298410, 9500, 4, 6712);
+  const carLoan = acct(harbor, 'Car Loan', '6204', 'loan', 'auto', 'liability', 1420000);
+  const loanDetails = db.prepare(`INSERT INTO loan_details (account_id, bank_rate_percent, bank_rate_type, bank_payment_cents, bank_original_cents, bank_term_months, bank_updated_at) VALUES (?,?,'fixed',?,?,?,datetime('now'))`);
+  loanDetails.run(mortgage, 5.875, 246500, 33500000, 360); loanDetails.run(carLoan, 6.9, 38900, null, null);
   setNickname(db, travel, 'Travel card'); setNickname(db, cashback, 'Cash back card');
   saveGroup(db, { name: 'Household', accountIds: [checking, cashback] });
 

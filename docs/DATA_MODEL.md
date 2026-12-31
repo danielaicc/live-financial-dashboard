@@ -30,6 +30,7 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 | `manual_entries`    | Loan or gift entered by hand                  | `entry_type` is `loan` (to be repaid) or `gift` (not repaid). `counterparty` is who paid or gave it, `category` uses Plaid's style (e.g. `EDUCATION`). Amounts are positive cents. |
 | `manual_entry_repayments` | Repayment against a loan                | Outstanding on a loan = `amount_cents` − sum of its repayments (never below 0). Gifts are never outstanding. |
 | `account_groups`, `account_group_members` | Your groups of accounts | Short names are `accounts.nickname`. |
+| `loan_details` | Loan account | Rate and monthly payment. `bank_*` columns come from Plaid Liabilities, `own_*` columns are typed and win. The payoff math is in `services/payoff.js` (`loanSchedule`) and `services/loans.js`. |
 | `credit_card_details` | Card | APR, statement, minimum payment and due date from Plaid Liabilities. |
 | `import_batches`    | Imported bank file                            | Lets an import be undone. |
 | `scheduled_payments` | Payment added by hand to the Calendar   | `frequency` repeats it from `first_date`. `replaces_key` marks one that corrects a payment the app found. |
