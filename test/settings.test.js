@@ -1191,6 +1191,8 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           CANARIES.githubUpdateToken,
         ],
         routeCases: {
+          'GET /api/budget': { expectedStatus: 200 },
+          'POST /api/budget': { expectedStatus: 200, body: { changes: [{ category: 'FOOD_AND_DRINK', amount: '400' }] }, failBody: { changes: [] } },
           ...correctionRouteCases(runtime.current.db),
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
           'GET /api/ui-settings/:key': { params: { key: 'overview-layout' } },
@@ -1332,7 +1334,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 118, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 120, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

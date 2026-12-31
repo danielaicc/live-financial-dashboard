@@ -967,6 +967,8 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
         markers: secretMarkers,
         requireExpectedStatus: true,
         routeCases: {
+          'GET /api/budget': { expectedStatus: 200 },
+          'POST /api/budget': { expectedStatus: 200, body: { changes: [{ category: 'FOOD_AND_DRINK', amount: '400' }] }, failBody: { changes: [] } },
           ...correctionRouteCases(db),
           'GET /healthz': { expectedStatus: 200 },
           'GET /api/session': { expectedStatus: 200 },
@@ -1391,7 +1393,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 118, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 120, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

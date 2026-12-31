@@ -98,3 +98,16 @@ export function paydaySummary(p) {
   }
   return parts.join(' ');
 }
+
+/** One-paragraph answer to "am I on budget?". */
+export function budgetSummary(b) {
+  if (!b.is_set) return b.is_current ? 'No budget is set yet. The owner can set one on the Budget page.' : `No budget was set for ${b.month}.`;
+  const amount = (cents) => formatMoney(cents, b.currency);
+  const { budget_cents: budget, spent_cents: spent } = b.totals;
+  const parts = [`${b.month}: ${amount(spent)} spent of ${amount(budget)} budgeted.`];
+  const names = (status) => [b.all_spending, ...b.lines].filter((l) => l?.status === status).map((l) => l.label).join(', ');
+  if (names('over')) parts.push(`Over budget: ${names('over')}.`);
+  if (names('ahead')) parts.push(`Running ahead of pace: ${names('ahead')}.`);
+  if (!names('over') && !names('ahead')) parts.push(b.is_current ? 'Everything is on pace.' : 'Every category stayed within its budget.');
+  return parts.join(' ');
+}

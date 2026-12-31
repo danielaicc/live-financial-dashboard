@@ -206,6 +206,10 @@ export const PORTABLE_TABLES = Object.freeze([
     columns: Object.freeze(['id', 'summary', 'before_json', 'created_at', 'undone_at']),
   },
   {
+    name: 'budgets',
+    columns: Object.freeze(['category', 'from_month', 'amount_cents', 'updated_at']),
+  },
+  {
     name: 'sync_runs',
     columns: Object.freeze([
       'id',

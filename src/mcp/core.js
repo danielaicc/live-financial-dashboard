@@ -41,7 +41,7 @@ export const INSTRUCTIONS = `The owner's personal finance data, from their own s
 - Mortgages are counted in loans and property values in real_estate so home equity is never double-counted.
 - These tools only read. They cannot move money or change anything.
 - What needs attention now (bills due, low balances, banks that stopped updating, price rises) is under alerts in show_dashboard.
-- Budgets are not built yet; say so if asked.`;
+- For budgets ("am I on budget", "how much is left for groceries", "what should my budget be"), call budget. The owner sets the amounts on the Budget page; you can suggest amounts but not save them.`;
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
