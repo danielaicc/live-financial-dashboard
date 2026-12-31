@@ -1,0 +1,57 @@
+name: Docker image
+
+# Builds the Docker image, starts it, and checks that the dashboard answers.
+# Publishes it only when release.yml passes a version.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Version to publish, such as 1.4.0"
+        type: string
+        required: true
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Dockerfile
+      - docker-entrypoint.sh
+      - .dockerignore
+      - package-lock.json
+      - .github/workflows/docker.yml
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and start the image
+        run: |
+          docker build -t dashboard:trial .
+          docker run -d --name trial -p 127.0.0.1:3000:3000 -e APP_PASSWORD=trial-only-password -v trial-data:/app/data dashboard:trial
+          for _ in $(seq 30); do
+            if curl -fsS --max-time 2 http://127.0.0.1:3000/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker logs trial
+          echo "The dashboard did not answer within 30 seconds." >&2
+          exit 1
+
+      - name: Publish for Intel/AMD and ARM computers
+        if: inputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker run --privileged --rm tonistiigi/binfmt --install arm64
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --tag "$image:$VERSION" --tag "$image:latest" .

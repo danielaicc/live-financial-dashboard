@@ -27,24 +27,21 @@ Deploy your own private copy of Personal Finance Dashboard to Cloudflare Workers
 
 1. Click the **Deploy to Cloudflare** button above.
 2. Sign in to a free Cloudflare account (or create one at [dash.cloudflare.com](https://dash.cloudflare.com/sign-up)).
-3. Cloudflare forks this repository into your GitHub account, runs `npm run cf:build`, and deploys the Worker using `wrangler.jsonc`.
-4. Wait about 1–2 minutes for the first deploy to finish.
-
-If you open your new `*.workers.dev` URL right away, you will see a setup page reminding you to set `APP_PASSWORD`. That is expected.
+3. Choose a password under **`APP_PASSWORD`**: at least 12 characters, saved in your password manager. It is the only thing you need to fill in; leave everything else as it is.
+4. Click the button to create and deploy. Cloudflare copies this repository into your own GitHub account and builds your dashboard from that copy.
+5. Wait about 1–2 minutes for the first deploy to finish, open your new `*.workers.dev` address, and sign in.
 
 ---
 
-## Step 2: Set your dashboard password (`APP_PASSWORD`)
+## Step 2: If you need to set or change the password
+
+Your dashboard stays locked, and shows a setup page, until it has a password of 12 or more characters. To add or change it:
 
 1. Open the [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages**.
 2. Click your **`personal-finance-dashboard`** Worker.
 3. Go to **Settings** → **Variables and Secrets**.
-4. Click **Add**:
-   - **Type:** `Secret` (encrypted — never shown again after saving)
-   - **Variable name:** `APP_PASSWORD`
-   - **Value:** a strong password you will remember, **at least 12 characters long**
-5. Click **Save and deploy**.
-6. Reload your `*.workers.dev` URL and sign in.
+4. Add or edit **`APP_PASSWORD`** with the type **Secret** (encrypted, and never shown again after saving).
+5. Click **Save and deploy**, then reload your dashboard and sign in.
 
 Your session cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`, stored only as a SHA-256 hash inside SQLite. Sensitive changes (overwriting Plaid keys, saving/removing a RentCast key, changing AI access settings) ask you to re-enter your password if your sign-in is older than 15 minutes.
 
@@ -152,16 +149,13 @@ If you want an email one-time code, Google SSO, or passkey prompt *in front of* 
 
 Your Worker checks GitHub Releases at most once a day (cached inside your Durable Object's SQLite storage so it survives restarts without repeating requests) and pops up an **Update available** banner inside the dashboard whenever a new release ships. You can also click **Check for updates** at the bottom of **Banks & sync** anytime.
 
-Because the **Deploy to Cloudflare** button creates a fork in your GitHub account, you have two easy ways to apply updates:
+The **Deploy to Cloudflare** button gives you your own copy of this repository, not a GitHub fork, so GitHub does not show a **Sync fork** button on it. Use the update workflow that comes with your copy:
 
-1. **One-click GitHub Sync fork:**
-   - Click **Sync on GitHub** from the in-app update popup (or open your fork on GitHub).
-   - Click **Sync fork → Update branch**.
-   - Cloudflare automatically rebuilds (`npm run cf:build`) and redeploys your Worker while keeping all your data inside `FinanceDashboardDO` intact.
-2. **Automatic weekly Sync PR (built-in GitHub Action):**
-   - Your fork includes `.github/workflows/sync-upstream-pr.yml` (**Sync upstream updates (PR)**).
-   - In your fork's **Actions** tab, enable workflows (and under **Settings → Actions → General**, allow GitHub Actions to create pull requests).
-   - Every Monday — or whenever you click **Run workflow** — it checks upstream, verifies `npm run cf:build`, and opens a Pull Request ready for 1-click merge.
+1. Open your copy on GitHub and go to **Actions**. Enable workflows if GitHub asks. Once, under **Settings → Actions → General**, also allow GitHub Actions to create pull requests.
+2. Choose **Sync upstream updates (PR)** and click **Run workflow**. It also runs by itself every Monday.
+3. It fetches the newest release, checks that `npm run cf:build` works, and opens a pull request. Merge it, and Cloudflare rebuilds and redeploys your Worker. Your data stays in `FinanceDashboardDO`.
+
+If you made your copy with GitHub's **Fork** button instead, open it on GitHub and click **Sync fork → Update branch**.
 
 New database migrations in `src/db/migrations/` run automatically on the first request after deploy.
 
