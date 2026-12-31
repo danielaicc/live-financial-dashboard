@@ -10,6 +10,7 @@
 import { isOldBalance } from './fileBalances.js';
 import { listAccounts } from './queries.js';
 import { listConnections } from './connections.js';
+import { SIMPLEFIN } from '../providers/simplefin.js';
 import { localDate } from './sync.js';
 import { LIABILITIES_STATUS_TEXT } from './liabilities.js';
 import { explainPlaidError } from '../plaid/errors.js';
@@ -149,7 +150,9 @@ export function listConnectionsWithLiabilities(db, environment) {
   );
   return listConnections(db, environment).map((c) => {
     const errorHelp = c.status !== 'active' && c.last_error_code
-      ? explainPlaidError(c.last_error_code, { message: c.last_error_message })
+      ? c.provider === SIMPLEFIN.id
+        ? SIMPLEFIN.explain(c.last_error_code, c.last_error_message)
+        : explainPlaidError(c.last_error_code, { message: c.last_error_message })
       : null;
     const statusText = c.status === 'active'
       ? 'Working'

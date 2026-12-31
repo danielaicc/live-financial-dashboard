@@ -926,8 +926,14 @@
         <div id="update-note" class="note update update-card" hidden></div>
         <p id="plaid-off" class="note" hidden>Automatic bank linking is not turned on here. Until then, add transactions on the <a href="#/import">Import</a> page.</p>
         <p id="plaid-usage" class="note" hidden></p>
+        <section class="panel" id="bank-feeds-section" hidden>
+          <div id="bank-feeds-panel"></div>
+        </section>
         <section class="panel" id="plaid-wizard-section" hidden>
-          <div id="plaid-wizard"></div>
+          <details id="plaid-wizard-fold" class="disclosure feed-folded" open>
+            <summary hidden><svg class="icon"><use href="#i-plus"/></svg>Set up Plaid: free, but more steps</summary>
+            <div id="plaid-wizard"></div>
+          </details>
         </section>
         <section class="panel">
           <h2>Bank connections</h2>
@@ -1164,6 +1170,7 @@
   <script src="/payday.js"></script>
   <script src="/attention.js"></script>
   <script src="/categories.js"></script>
+  <script src="/bank-feeds.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
