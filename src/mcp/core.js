@@ -39,7 +39,8 @@ export const INSTRUCTIONS = `The owner's personal finance data, from their own s
 - Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
 - Mortgages are counted in loans and property values in real_estate so home equity is never double-counted.
 - These tools only read. They cannot move money or change anything.
-- Budgets and alerts are not built yet; say so if asked.`;
+- What needs attention now (bills due, low balances, banks that stopped updating, price rises) is under alerts in show_dashboard.
+- Budgets are not built yet; say so if asked.`;
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 

@@ -54,8 +54,11 @@ kept.
 - **Investments.** Investment accounts already fit in `accounts` (type
   `investment`) and `balance_snapshots`. Holdings and securities would get
   their own tables, filled from Plaid's Investments product.
-- **Budgets and alerts.** `budgets` (category + monthly amount) and `alerts`
-  (rule + threshold + last fired) tables would read from `transactions` and
-  `balance_snapshots`. The category index on `transactions` is there for this.
+- **Needs attention.** Alerts are not stored: `src/services/attention.js`
+  works them out each time. Each has a key naming the event (this card, this
+  due date). Only dismissed and snoozed keys and the chosen kinds are saved,
+  in `ui_settings` under `attention`.
+- **Budgets.** A `budgets` table (category + monthly amount) would read from
+  `transactions` and `balance_snapshots`. The category index on `transactions` is there for this.
 - **Another aggregator.** `connections.provider` allows a second provider
   alongside Plaid without changing the other tables.

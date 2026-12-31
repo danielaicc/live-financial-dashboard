@@ -648,6 +648,11 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             expectedStatus: 200,
             body: { includeTokens: true },
           },
+          // Needs attention routes (4)
+          'GET /api/attention': { expectedStatus: 200 },
+          'POST /api/attention/put-away': { expectedStatus: 200, body: { key: 'bank|1|', snooze: true }, failBody: { key: 'nope' } },
+          'POST /api/attention/restore': { expectedStatus: 200, body: {} },
+          'POST /api/attention/settings': { expectedStatus: 200, body: { off: [], low_balance: '100' }, failBody: { off: ['nope'] } },
           // Upcoming payments routes (6)
           'GET /api/upcoming': { expectedStatus: 200, query: '?month=2026-12' },
           'POST /api/upcoming/scheduled': {
@@ -728,7 +733,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 99, `expected all 99 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 103, `expected all 103 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {
