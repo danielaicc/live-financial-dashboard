@@ -17,6 +17,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { InvalidGrantError, InvalidTokenError, InvalidRequestError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { accessWording } from './core.js';
 
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60; // 1 hour
 export const REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 90; // 90 days, renewed on each use
@@ -240,7 +241,7 @@ export function createOAuthProvider({
       noFraming(res);
       const id = randomToken(24);
       pending.set(id, { clientId: client.client_id, params, expiresAt: now() + PENDING_TTL_MS });
-      res.status(200).type('html').send(approvalPage({ id, client, params, approvePath }));
+      res.status(200).type('html').send(approvalPage({ id, client, params, approvePath, access: accessWording(db) }));
     },
 
     async challengeForAuthorizationCode(client, code) {
@@ -380,7 +381,7 @@ export function createOAuthProvider({
       }
       const ok = await checkPassword(String(passphrase ?? '').trim());
       if (!ok) {
-        return res.status(401).type('html').send(approvalPage({ id, client, params: p.params, approvePath, error: 'Wrong password.' }));
+        return res.status(401).type('html').send(approvalPage({ id, client, params: p.params, approvePath, access: accessWording(db), error: 'Wrong password.' }));
       }
       attempt.release();
 
@@ -478,7 +479,7 @@ h1{font-size:18px;margin:0 0 8px}p{margin:8px 0;color:#52514e}input{width:100%;b
 button.primary{background:#2a78d6;color:#fff;border-color:#2a78d6}.err{color:#c4312f}code{background:#f0efec;padding:1px 4px;border-radius:4px}
 @media (prefers-color-scheme:dark){body{background:#121211;color:#f0efec}main{background:#1a1a19;border-color:#2e2e2c}p{color:#c3c2b7}input,button{background:#121211;color:#f0efec;border-color:#3a3a37}code{background:#2e2e2c}}`;
 
-function approvalPage({ id, client, params, approvePath, error }) {
+function approvalPage({ id, client, params, approvePath, access, error }) {
   const appName = client?.client_name || 'An app';
   let host = '';
   try {
@@ -489,7 +490,7 @@ function approvalPage({ id, client, params, approvePath, error }) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow">
 <title>Allow access to your finances?</title><style>${PAGE_STYLE}</style></head><body><main>
 <h1>Allow access to your finances?</h1>
-<p><strong>${esc(appName)}</strong> (returning to <code>${esc(host)}</code>) wants read-only access to your finance dashboard.</p>
+<p><strong>${esc(appName)}</strong> (returning to <code>${esc(host)}</code>) ${esc(access)}</p>
 <p>Only continue if you just added this connector yourself.</p>
 ${error ? `<p class="err">${esc(error)}</p>` : ''}
 <form method="post" action="${esc(approvePath)}">

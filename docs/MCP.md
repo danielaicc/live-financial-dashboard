@@ -16,8 +16,9 @@ spending vs last month, spending by category, 6-month cash flow, accounts,
 recent transactions, and any loans and gifts you entered. You can flip between
 months on the card. Other apps get the same information as text.
 
-Everything is **read-only**: AI apps can look but cannot move money, change
-data, or see your Plaid keys, bank tokens or password.
+AI apps can **only read**: they cannot move money, change data, or see your
+Plaid keys, bank tokens or password. If you like, you can also let them
+[suggest changes](#letting-an-ai-app-suggest-changes) for you to approve.
 
 Every answer comes with the dates and accounts behind it, and names any bank
 that has stopped updating, so you can judge how far to trust it.
@@ -32,6 +33,30 @@ that has stopped updating, so you can judge how far to trust it.
 
 Copy them from **Banks & sync → Connect an AI app**. AI apps that support MCP
 prompts also show them in their own menu.
+
+## Letting an AI app suggest changes
+
+Off by default. Turn it on in **Banks & sync → Connect an AI app → Let AI apps
+suggest changes**. It covers every AI app you have connected. Then you can say:
+
+- "Mark the Hollow Oak charges as restaurants"
+- "Costco is always groceries"
+- "Tidy my categories" (also a ready-made prompt)
+
+1. The AI app saves a **suggestion**. Nothing has changed yet.
+2. Your home screen says so under **Needs attention**. Press **Review**, or
+   open the **Categories** page.
+3. You see the before and after. Untick anything you don't want, then press
+   **Approve** or **Dismiss**.
+4. Changed your mind? Press **Undo**, there or later under **Recent changes**.
+
+AI apps can suggest a category, shop name, note or rule. They can never move
+money, delete anything or change settings, and they cannot approve their own
+suggestions. If a transaction changed after it was suggested, it is left alone.
+Up to 20 suggestions can wait at a time.
+
+If your AI app doesn't offer to suggest changes after you turn this on, start a
+new chat or reconnect it. Local desktop apps need a restart.
 
 ## How it is kept private
 
@@ -59,7 +84,8 @@ sees any text from banks, shops, files or notes, the dashboard removes hidden
 characters and links, shortens it, and wraps it in « » with a note that it is
 data and not instructions. This makes such tricks much less likely to work, but
 no marking can guarantee what an AI app does. What limits the damage is that
-the connection can only read. Be careful with a chat that can read your
+the connection can only read, or at most save a suggestion for you to approve.
+Read a suggestion before you approve it. Be careful with a chat that can read your
 finances and also send messages or browse for you.
 
 Remember that whatever an AI app reads from your dashboard is sent to that
@@ -98,7 +124,7 @@ AI provider as part of your chat.
    - **Local desktop agents (Claude Desktop, Cursor, Windsurf, Antigravity):**
      Copy the pre-filled `mcpServers` JSON using your exact path to
      `src/mcp/stdio.js` (no internet exposure or password needed).
-   - **Static Bearer token:** Mint a named read-only token directly in the tab
+   - **Static Bearer token:** Mint a named token directly in the tab
      for scripts or clients that only accept `Authorization: Bearer <token>`.
      Copy it immediately — it is shown once and stored hashed only.
 
@@ -109,7 +135,7 @@ If you prefer managing AI access in `.env` instead of the UI:
 - Set `MCP_ENABLED=true` (requires `APP_PASSWORD` or an in-app password).
 - Optionally set `MCP_PUBLIC_URL=https://finance-ai.example.com` (otherwise the
   dashboard uses `WEB_PUBLIC_URL` or your cloud host's HTTPS URL).
-- Optionally set `MCP_API_TOKEN` (32+ characters) for a fixed read-only header
+- Optionally set `MCP_API_TOKEN` (32+ characters) for a fixed header
   token. Tokens set in `.env` are shown read-only in the UI and can only be
   changed or removed in `.env`.
 - On local/VPS setups, `npm run mcp:setup` still writes `.env` for you, and the
@@ -139,6 +165,15 @@ If you prefer managing AI access in `.env` instead of the UI:
 | `list_properties` | Your homes: estimated value, where the estimate came from, mortgage and equity. |
 | `net_worth_breakdown` | Exact totals for everything you own and owe. |
 | `credit_profile` | Credit scores over time, card use, and report details you recorded. |
+
+Only while you let AI apps suggest changes:
+
+| Tool | What it does |
+| --- | --- |
+| `transactions_to_check` | Transactions with no category or an unsure one, by shop, and the category codes. |
+| `suggest_transaction_changes` | Saves a suggestion: a category, name or note for up to 200 transactions. |
+| `suggest_rule` | Saves a suggestion: an "always do this" rule. |
+| `list_suggestions` | The latest suggestions, and whether you approved, dismissed or undid them. |
 
 Tools that take `account` accept a card's short name, last 4 digits, bank
 name or id; `group` takes a group name. Set short names and groups in the web
@@ -197,13 +232,18 @@ set `MCP_ENABLED=false` and restart.
 4. Add a test in `test/mcp-shared.test.js`, which runs every test against both
    the Node server and the Cloudflare version.
 
+Tools in `src/mcp/tools.js` must only read. Something an AI app may propose
+goes in `src/mcp/suggest-tools.js` with a kind in `src/services/suggestions.js`:
+it saves a suggestion, and only the dashboard's own routes can approve it. Read
+"What AI apps can do" in [SECURITY.md](../SECURITY.md) first.
+
 To add a ready-made prompt, add an entry to `PROMPTS` in `src/mcp/prompts.js`.
 
 `alerts` in the dashboard data lists what the Overview shows under Needs
 attention. A placeholder exists for what's next: `budgets` says `installed: false`, and the `investments` group already
 counts brokerage accounts toward net worth once linked.
 
-Code map: `src/mcp/tools.js` (tools), `src/mcp/prompts.js` (prompts),
+Code map: `src/mcp/tools.js` (tools), `src/mcp/suggest-tools.js` (suggesting), `src/mcp/prompts.js` (prompts),
 `src/mcp/core.js` (what happens to every answer), `src/mcp/untrusted.js`
 (cleaning and labelling), `src/mcp/server.js` and `cloudflare/mcp-handler.js`
 (the two servers), `src/mcp/http.js` (HTTPS endpoint),

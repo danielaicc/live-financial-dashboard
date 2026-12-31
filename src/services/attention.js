@@ -13,6 +13,7 @@ import { CORRECTED_TRANSACTIONS, IS_SPENDING, VISIBLE_SQL, addDays, assertDate }
 import { accountsDetailed, listConnectionsWithLiabilities } from './reports.js';
 import { formatMoney, mainCurrency } from './currency.js';
 import { upcomingPayments } from './upcoming.js';
+import { waitingSuggestions } from './suggestions.js';
 import { getUiSetting, setUiSetting } from './uiSettings.js';
 
 export class AttentionError extends Error {}
@@ -25,6 +26,7 @@ export const ATTENTION_KINDS = {
   price_rise: { label: 'A regular bill went up', snooze: 7 },
   card_limit: { label: 'A card is close to its limit', snooze: 7 },
   large_charge: { label: 'An unusually large charge', snooze: 3 },
+  suggestion: { label: 'An AI app suggested a change', snooze: 1 },
 };
 
 const SETTING = 'attention';
@@ -273,6 +275,19 @@ function largeCharges(db, environment, accounts, items, today) {
   }];
 }
 
+function suggestionsWaiting(db, today) {
+  const waiting = waitingSuggestions(db);
+  if (!waiting.length) return [];
+  const [newest] = waiting;
+  const apps = [...new Set(waiting.map((s) => s.app_name))];
+  return [{
+    key: `suggestion|${newest.id}`, rank: 2.5, date: today, level: 'info',
+    title: `${apps.length === 1 ? apps[0] : 'AI apps'} suggested ${waiting.length === 1 ? 'a change' : `${waiting.length} changes`}`,
+    detail: `${newest.title}${waiting.length > 1 ? `, and ${waiting.length - 1} more` : ''}. Nothing changes until you approve.`,
+    action: { kind: 'link', label: 'Review', hash: '#/categories' },
+  }];
+}
+
 // ---------------------------------------------------------------------------
 
 /** Everything that needs attention now, most pressing first. */
@@ -290,6 +305,7 @@ export function needsAttention(db, environment, { today = localDate() } = {}) {
     price_rise: () => priceRises(recurring, today),
     card_limit: () => cardsNearLimit(db, accounts, today),
     large_charge: () => largeCharges(db, environment, accounts, items, today),
+    suggestion: () => suggestionsWaiting(db, today),
   };
   const all = Object.keys(ATTENTION_KINDS)
     .filter((kind) => !saved.off.includes(kind))

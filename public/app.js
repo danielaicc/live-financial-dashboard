@@ -4871,7 +4871,7 @@ function renderMcpSection(mcpStatus) {
     h('p', {
       class: 'muted lead',
       style: 'margin:0',
-      text: 'Ask Claude or ChatGPT about your money in plain words. AI apps can only look: they cannot move money, change your data, or see your bank sign-ins or password. What an AI app reads is sent to the company that runs it.',
+      text: 'Ask Claude or ChatGPT about your money in plain words. AI apps cannot move money, change your data, or see your bank sign-ins or password. What an AI app reads is sent to the company that runs it.',
     })
   );
 
@@ -4898,6 +4898,7 @@ function renderMcpSection(mcpStatus) {
   }
 
   wrap.append(renderClaudeConnect(mcpStatus));
+  wrap.append(renderSuggestionSwitch(mcpStatus));
   const promptsBlock = renderAiPrompts(mcpStatus.prompts);
   if (promptsBlock) wrap.append(promptsBlock);
 
@@ -5053,7 +5054,7 @@ function renderMcpSection(mcpStatus) {
         {},
         h('li', {}, 'Add a new custom MCP connector using the Connector URL below.'),
         h('li', {}, 'Select ', h('strong', { text: 'OAuth' }), ' sign-in (leave client ID/secret empty for dynamic registration).'),
-        h('li', {}, 'Enter your dashboard password on the approval page to grant read-only access.')
+        h('li', {}, 'Enter your dashboard password on the approval page and press Allow.')
       ),
       h(
         'div',
@@ -5285,11 +5286,11 @@ function renderMcpSection(mcpStatus) {
   const details = h(
     'details',
     { class: 'bkp-details' },
-    h('summary', { text: `What AI agents can read (${tools.length} read-only tools)` }),
+    h('summary', { text: mcpStatus.suggestions ? `What AI agents can read and suggest (${tools.length} tools)` : `What AI agents can read (${tools.length} read-only tools)` }),
     h('p', {
       class: 'muted',
       style: 'font-size:13px',
-      text: 'Never exposed: Plaid client ID or secrets, bank access tokens, your dashboard password, password hashes, or static Bearer tokens. Agents cannot add, edit, or delete data.',
+      text: 'Never exposed: Plaid client ID or secrets, bank access tokens, your dashboard password, password hashes, or static Bearer tokens. Agents cannot add, edit, or delete data' + (mcpStatus.suggestions ? ' themselves: a suggestion does nothing until you approve it on the Categories page.' : '.'),
     }),
     h(
       'ul',

@@ -8,7 +8,7 @@ import { createMcpServer } from './server.js';
 
 const config = loadConfig();
 const db = openDatabase(config.databasePath);
-const server = await createMcpServer({ db, environment: config.plaid.env });
+const server = await createMcpServer({ db, environment: config.plaid.env, app: 'An AI app on this computer' });
 await server.connect(new StdioServerTransport());
 // Logs go to stderr; stdout is reserved for the MCP protocol.
 console.error(`Finance MCP server ready (${config.plaid.env}, ${config.databasePath})`);

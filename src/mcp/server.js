@@ -12,15 +12,15 @@ import { readPackageInfo } from '../updates.js';
 import {
   DASHBOARD_UI,
   DASHBOARD_UI_URI,
-  INSTRUCTIONS,
-  PROMPTS,
   RESOURCE_MIME_TYPE,
   SERVER_NAME,
   SERVER_TITLE,
-  TOOLS,
+  instructionsFor,
+  promptsFor,
   runPrompt,
   runTool,
   toolConfig,
+  toolsFor,
 } from './core.js';
 import { dashboardHtml } from './ui.js';
 
@@ -30,15 +30,16 @@ export const SERVER_VERSION = readPackageInfo().version;
 /**
  * Builds the MCP server. `environment` is 'sandbox' or 'production'.
  * `manual` overrides the manual entries module (tests); by default it is
- * loaded from src/services/manualEntries.js when installed.
+ * loaded from src/services/manualEntries.js when installed. `app` is the name
+ * shown next to what this AI app suggests.
  */
-export async function createMcpServer({ db, environment, manual, today } = {}) {
+export async function createMcpServer({ db, environment, manual, app, today } = {}) {
   const manualModule = manual !== undefined ? manual : await loadManualEntries();
   const getManual = () => (manualModule && hasManualEntriesTable(db) ? manualModule : null);
 
   const server = new McpServer(
     { name: SERVER_NAME, title: SERVER_TITLE, version: SERVER_VERSION },
-    { instructions: INSTRUCTIONS }
+    { instructions: instructionsFor(db) }
   );
 
   const { name: uiName, ...uiConfig } = DASHBOARD_UI;
@@ -46,13 +47,13 @@ export async function createMcpServer({ db, environment, manual, today } = {}) {
     contents: [{ uri: DASHBOARD_UI_URI, mimeType: RESOURCE_MIME_TYPE, text: dashboardHtml() }],
   }));
 
-  for (const tool of TOOLS) {
+  for (const tool of toolsFor(db)) {
     server.registerTool(tool.name, { ...toolConfig(tool), inputSchema: tool.input }, async (args) =>
-      runTool(tool, args, { db, environment, manual: getManual(), today })
+      runTool(tool, args, { db, environment, manual: getManual(), app, today })
     );
   }
 
-  for (const prompt of PROMPTS) {
+  for (const prompt of promptsFor(db)) {
     server.registerPrompt(
       prompt.name,
       { title: prompt.title, description: prompt.summary, argsSchema: prompt.args },

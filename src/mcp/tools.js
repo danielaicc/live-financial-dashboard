@@ -3,7 +3,8 @@
  * Worker (cloudflare/mcp-handler.js) both serve this list through core.js, and
  * the dashboard's settings page shows its labels and summaries.
  *
- * Every tool here is read-only. To add one, add an entry; see docs/MCP.md,
+ * Every tool here is read-only; the ones that suggest changes are in
+ * suggest-tools.js. To add one, add an entry; see docs/MCP.md,
  * "Adding a tool". `run` returns:
  *   data     the answer, with money as integer `*_cents`
  *   basis    the dates and accounts behind it; see basis.js

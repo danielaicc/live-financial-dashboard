@@ -206,6 +206,13 @@ export const PORTABLE_TABLES = Object.freeze([
     columns: Object.freeze(['id', 'summary', 'before_json', 'created_at', 'undone_at']),
   },
   {
+    // ai_permissions stays out on purpose: on a new install, AI apps must be allowed again.
+    name: 'ai_suggestions',
+    columns: Object.freeze([
+      'id', 'kind', 'title', 'payload_json', 'app_name', 'reason', 'status', 'change_id', 'created_at', 'decided_at',
+    ]),
+  },
+  {
     name: 'sync_runs',
     columns: Object.freeze([
       'id',

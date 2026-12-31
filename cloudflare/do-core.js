@@ -12,6 +12,7 @@ import { createAddressSuggester } from '../src/properties/addressSuggest.js';
 import { createRentCastClient } from '../src/properties/rentcast.js';
 import { createRentCastSetupRoutes, createRentCastService } from '../src/properties/setup.js';
 import { promptCatalog, toolCatalog } from '../src/mcp/core.js';
+import { allowSuggestions, suggestionsAllowed } from '../src/services/suggestions.js';
 import { createMcpSetupRoutes, createMcpSetupService } from '../src/services/mcpSetup.js';
 import { createBackupRoutes } from '../src/services/backupPortable.js';
 import { createCfBackupsService } from './backups.js';
@@ -678,7 +679,8 @@ export function createDashboardController(
 
     const mcpSetupService = createMcpSetupService({
       now,
-      getCatalog: () => ({ tools: toolCatalog(), prompts: promptCatalog() }),
+      getCatalog: () => ({ tools: toolCatalog(db), prompts: promptCatalog(db) }),
+      allowSuggestions: (on) => allowSuggestions(db, on),
       getSnapshot() {
         const s = store.read();
         const usage = listStaticTokenUsage(db);
@@ -694,6 +696,7 @@ export function createDashboardController(
           enabled: enabledVal,
           configuredEnabled: enabledVal,
           hasPassword: true,
+          suggestions: suggestionsAllowed(db),
           publicUrl: envMcpPublicUrl || s.mcp.publicUrl || null,
           knownHttpsUrl: effUrl,
           localStdioPath: null,

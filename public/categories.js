@@ -321,8 +321,10 @@ async function openTypedTransaction(t = null) {
 
 async function renderCategories() {
   const token = routeToken;
-  const c = await api('/api/corrections');
+  // Not from the cache: an AI app may have suggested something a moment ago.
+  const [c, { waiting }] = await Promise.all([api('/api/corrections'), request('/api/suggestions')]);
   if (token !== routeToken) return;
+  drawSuggestions(waiting);
   const act = (button, path, body, message) => busy(button, async () => {
     try {
       const r = await api(path, body);

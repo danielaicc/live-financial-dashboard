@@ -470,6 +470,11 @@
           <div><h1>Categories</h1><p class="muted hint">Fix a category once and it stays fixed, everywhere.</p></div>
           <div class="head-actions"><button type="button" id="ct-add"><svg class="icon"><use href="#i-plus"/></svg>Add a transaction</button></div>
         </div>
+        <section class="panel" id="ct-suggestions-section" hidden>
+          <h2>To approve</h2>
+          <p class="muted lead">Your AI app suggested these. Nothing changes until you approve them.</p>
+          <ul id="ct-suggestions" class="fix-list"></ul>
+        </section>
         <section class="panel">
           <h2 id="ct-check-title">To check</h2>
           <ul id="ct-check" class="fix-list"></ul>
@@ -1164,6 +1169,7 @@
   <script src="/payday.js"></script>
   <script src="/attention.js"></script>
   <script src="/categories.js"></script>
+  <script src="/suggestions.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

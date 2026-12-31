@@ -8,7 +8,7 @@
  */
 import { createApp } from '../app.js';
 import { PlaidApiError } from '../plaid/client.js';
-import { seedDemo } from './seed.js';
+import { seedDemo, seedSuggestion } from './seed.js';
 
 const ENVIRONMENT = 'sandbox';
 export const SAMPLE_LINK_MESSAGE =
@@ -23,6 +23,7 @@ export function createSampleApp({
   capabilities = {},
 }) {
   seedDemo(db, { environment: ENVIRONMENT });
+  seedSuggestion(db, { environment: ENVIRONMENT });
   const noLinking = async () => {
     throw new PlaidApiError('DEMO', linkMessage);
   };

@@ -1391,7 +1391,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 118, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 121, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

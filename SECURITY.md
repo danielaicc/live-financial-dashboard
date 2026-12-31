@@ -24,11 +24,40 @@ you would like it.
 - Getting past the password sign-in, or reading data without signing in
 - Reading the database, Plaid keys, bank access tokens or the password
   through the web app or the AI (MCP) server
-- Making the AI (MCP) server change data (it is meant to be read-only)
+- Making the AI (MCP) server change anything by itself: see "What AI apps can
+  do" below
 - Getting text from a bank, shop, file or note to an AI app without the « »
   label, or with a way out of it (see `src/mcp/untrusted.js`)
 - A crafted bank file (CSV, QFX, OFX) that does more than import rows
 - Cross-site attacks against a signed-in browser
+
+## What AI apps can do
+
+An AI app you connect can **read** your finances. That is all, unless you turn
+on **Let AI apps suggest changes** (Banks & sync, Connect an AI app). It is off
+by default.
+
+With it on, an AI app can also **save a suggestion**: a new category, shop
+name or note for transactions, or an "always do this" rule. The promise is:
+
+- A suggestion changes nothing until you approve it in the dashboard, where
+  you see the before and after. You can undo what you approved.
+- An AI app cannot approve its own suggestion. Its access works on the AI
+  address (`/mcp`) only, and approving needs the dashboard's own sign-in.
+- What you approve is what you saw. A suggestion cannot be edited after it is
+  saved, and a transaction that changed since then is left alone.
+- No AI app can move money, delete anything, or read or change passwords,
+  bank keys or settings, with or without your approval.
+
+Any way around one of these is a vulnerability, so please report it. That
+includes text in a bank transaction that gets something changed without your
+approval. Text that only persuades an AI app to make a bad suggestion is the
+reason approval exists, so read a suggestion before you approve it.
+
+One limit: on the computer that runs the dashboard, if you open it without a
+password, any program on that computer can open it too, including an AI app
+that can control your browser or run commands. Set a password and turn on
+`REQUIRE_LOGIN=true` in `.env` if you use one.
 
 ## What users are responsible for
 
