@@ -311,3 +311,11 @@ test('the web routes work end to end and answer plain errors', async (t) => {
   assert.equal((await call(`/api/transactions/${id('a')}/correct`, { category: 'NOPE' })).status, 400);
   assert.ok((await call('/api/meta')).body.category_options.some((c) => c.category === 'NOT_SPENDING'));
 });
+
+test('cash is typed in the currency the household uses', () => {
+  const db = openDatabase(':memory:');
+  db.prepare("INSERT INTO accounts (name, type, kind, currency) VALUES ('Girokonto', 'depository', 'asset', 'EUR')").run();
+  const t = addTransaction(db, ENV, { date: '2026-11-10', amount: '4', description: 'Market' });
+  assert.equal(t.currency, 'EUR');
+  assert.equal(overview(db, ENV, { today: TODAY }).currency, 'EUR');
+});

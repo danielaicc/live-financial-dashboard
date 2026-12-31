@@ -15,6 +15,7 @@ import { LIABILITIES_STATUS_TEXT } from './liabilities.js';
 import { explainPlaidError } from '../plaid/errors.js';
 import { displayName, listGroups } from './accountSettings.js';
 import { toCheck } from './corrections.js';
+import { formatMoney, inCurrency, leftOutAccounts, mainCurrency } from './currency.js';
 import {
   CORRECTED_TRANSACTIONS,
   VISIBLE_SQL,
@@ -111,6 +112,7 @@ export function accountsDetailed(db, environment, { includeHidden = false, today
       type: a.type,
       subtype: a.subtype,
       kind: a.kind,
+      currency: a.currency,
       group: accountGroup(a),
       is_card: isCard,
       groups: groups.filter((g) => g.account_ids.includes(a.id)).map((g) => ({ id: g.id, name: g.name })),
@@ -235,11 +237,18 @@ function buildFilter(environment, f = {}) {
  * matching transactions.
  */
 export function report(db, environment, f = {}) {
-  const { where, params } = buildFilter(environment, f);
-  const accounts = new Map(accountsDetailed(db, environment).map((a) => [a.id, a]));
+  const { where, params: filterParams } = buildFilter(environment, f);
+  const allAccounts = accountsDetailed(db, environment);
+  const accounts = new Map(allAccounts.map((a) => [a.id, a]));
+  const selected = f.accountIds ? allAccounts.filter((a) => f.accountIds.includes(a.id)) : allAccounts;
+  // Totals add up one currency. The list and its count still show every match.
+  const currency = mainCurrency(selected);
+  const params = { ...filterParams, currency };
+  const summed = `${where} AND a.currency = @currency`;
   const categoryExpr = spendingCategorySql(f.detailed);
 
-  const summary = withSums(db.prepare(`SELECT ${SUMS} ${FROM} WHERE ${where}`).get(params));
+  const summary = withSums(db.prepare(`SELECT ${SUMS} ${FROM} WHERE ${summed}`).get(params));
+  summary.transaction_count = db.prepare(`SELECT COUNT(*) AS n ${FROM} WHERE ${where}`).get(params).n;
   const span = db.prepare(`SELECT MIN(t.date) AS first_date, MAX(t.date) AS last_date ${FROM} WHERE ${where}`).get(params);
   const overall = db.prepare(`SELECT MIN(t.date) AS first_date, MAX(t.date) AS last_date ${FROM} WHERE ${VISIBLE_SQL}`).get({ environment });
   const todayStr = f.today || localDate();
@@ -261,7 +270,7 @@ export function report(db, environment, f = {}) {
   const byCategory = db
     .prepare(
       `SELECT ${categoryExpr} AS category, ${SUMS} ${FROM}
-        WHERE ${where} AND ${IS_SPENDING} GROUP BY category ORDER BY spending_cents DESC`
+        WHERE ${summed} AND ${IS_SPENDING} GROUP BY category ORDER BY spending_cents DESC`
     )
     .all(params)
     .map((r) => ({
@@ -273,7 +282,7 @@ export function report(db, environment, f = {}) {
     }));
 
   const byAccount = db
-    .prepare(`SELECT t.account_id, ${SUMS} ${FROM} WHERE ${where} GROUP BY t.account_id ORDER BY spending_cents DESC`)
+    .prepare(`SELECT t.account_id, ${SUMS} ${FROM} WHERE ${summed} GROUP BY t.account_id ORDER BY spending_cents DESC`)
     .all(params)
     .map((r) => {
       const a = accounts.get(r.account_id);
@@ -281,7 +290,7 @@ export function report(db, environment, f = {}) {
     });
 
   const byMonth = db
-    .prepare(`SELECT substr(t.date, 1, 7) AS month, ${SUMS} ${FROM} WHERE ${where} GROUP BY month ORDER BY month`)
+    .prepare(`SELECT substr(t.date, 1, 7) AS month, ${SUMS} ${FROM} WHERE ${summed} GROUP BY month ORDER BY month`)
     .all(params)
     .map(withSums);
 
@@ -289,7 +298,7 @@ export function report(db, environment, f = {}) {
     .prepare(
       `SELECT COALESCE(t.merchant_name, t.description) AS merchant,
               -SUM(t.amount_cents) AS spending_cents, COUNT(*) AS transaction_count
-         ${FROM} WHERE ${where} AND ${IS_SPENDING} AND NOT ${IS_INTEREST} AND NOT ${IS_FEE}
+         ${FROM} WHERE ${summed} AND ${IS_SPENDING} AND NOT ${IS_INTEREST} AND NOT ${IS_FEE}
         GROUP BY merchant ORDER BY spending_cents DESC LIMIT 15`
     )
     .all(params);
@@ -303,6 +312,8 @@ export function report(db, environment, f = {}) {
 
   return {
     filter: { ...f, accountIds: f.accountIds ?? null, type: f.type || 'all' },
+    currency,
+    left_out_accounts: leftOutAccounts(selected, currency),
     summary: { ...summary, ...span },
     by_category: byCategory,
     by_account: byAccount,
@@ -463,6 +474,7 @@ export function overview(db, environment, { month, accountIds = null, manual = n
   const lastMonth = shiftMonth(thisMonth, -1);
   const all = accountsDetailed(db, environment, { today });
   const selected = accountIds ? all.filter((a) => accountIds.includes(a.id)) : all;
+  const currency = mainCurrency(selected);
   const manualSummary = manual ? manual.manualEntriesSummary(db) : null;
   const sheet = balanceSheet(
     all.map((a) => ({ ...a, current_cents: a.balance_cents, institution_name: a.institution })),
@@ -568,11 +580,12 @@ export function overview(db, environment, { month, accountIds = null, manual = n
   });
 
   const cards = enrichedAccounts.filter((a) => a.is_card);
+  const summedCards = inCurrency(cards, currency);
   const selection = {
     count: selected.length,
     cards: cards.length,
-    card_debt_cents: cards.reduce((s, c) => s + (c.balance_cents ?? 0), 0),
-    credit_limit_cents: cards.reduce((s, c) => s + (c.credit_limit_cents ?? 0), 0),
+    card_debt_cents: summedCards.reduce((s, c) => s + (c.balance_cents ?? 0), 0),
+    credit_limit_cents: summedCards.reduce((s, c) => s + (c.credit_limit_cents ?? 0), 0),
     cash_cents: selectedSheet.cash_cents,
     investments_cents: selectedSheet.investments_cents,
     real_estate_cents: selectedSheet.real_estate_cents,
@@ -640,6 +653,8 @@ export function overview(db, environment, { month, accountIds = null, manual = n
     as_of: today,
     month: thisMonth,
     environment,
+    currency,
+    left_out_accounts: leftOutAccounts(selected, currency),
     balance_sheet: sheet,
     selection,
     this_month: {
@@ -686,14 +701,14 @@ const pick = (s) => ({
   transaction_count: s.transaction_count,
 });
 
-const dollars = (cents) =>
-  (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+const wholeAmount = (currency) => (cents) => formatMoney(cents, currency, { maximumFractionDigits: 0 });
 
 const monthDisplay = (ym) =>
   new Date(`${ym}-15T12:00:00Z`).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 /** Short, plain-English observations for calendar-month callers (API/MCP compatibility). */
 export function insights(o) {
+  const dollars = wholeAmount(o.currency);
   const out = [];
   const tm = o.this_month;
   const isCurrent = o.month === currentMonth(o.as_of);
@@ -768,6 +783,7 @@ export function insights(o) {
 
 /** Prioritized, live-oriented observations with optional quick actions for the homepage. */
 export function liveInsights(o) {
+  const dollars = wholeAmount(o.currency);
   const out = [];
 
   if (o.connections.some((c) => c.status !== 'active')) {

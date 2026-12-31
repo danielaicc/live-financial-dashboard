@@ -1,36 +1,14 @@
 // Live demo: runs the app's real routes (src/app.js) in the browser against
 // an in-memory SQLite database filled with made-up data. Nothing leaves the
 // page and nothing is saved: reloading starts over.
-import { createApp } from '../../src/app.js';
-import { PlaidApiError } from '../../src/plaid/client.js';
+import { createSampleApp } from '../../src/sample/app.js';
 import migrations from 'demo:migrations';
-import { seedDemo } from '../seed.js';
 import { adaptDatabase } from './sqlite-adapter.js';
 
 const base = new URL('.', document.currentScript.src);
 const realFetch = window.fetch.bind(window);
 
 const DEMO_LINK_MESSAGE = "Linking a real bank is turned off in this demo. In your own copy, this opens your bank's sign-in.";
-// A pretend bank link: "Sync now" finds nothing new, and linking is turned off.
-const noLinking = async () => {
-  throw new PlaidApiError('DEMO', DEMO_LINK_MESSAGE);
-};
-const demoPlaid = {
-  env: 'sandbox',
-  enabled: true,
-  createLinkToken: noLinking,
-  exchangePublicToken: noLinking,
-  getInstitution: noLinking,
-  getAccounts: async () => [],
-  syncTransactions: async (accessToken, cursor) => ({ added: [], modified: [], removed: [], nextCursor: cursor ?? 'demo', hasMore: false }),
-};
-
-const demoLinkRoutes = (app) => {
-  app.post('/api/link/sessions', (req, res) => {
-    res.status(502).json({ error: DEMO_LINK_MESSAGE, code: 'DEMO' });
-  });
-  app.get('/api/link/sessions', (req, res) => res.json({ recent: [] }));
-};
 
 const DEMO_ADDRESSES = [
   { label: '742 Maple Ridge Dr, Austin, TX 78704', address_line1: '742 Maple Ridge Dr', city: 'Austin', state: 'TX', postal_code: '78704', country: 'US', source: 'demo' },
@@ -54,14 +32,7 @@ const ready = (async () => {
   const raw = new SQL.Database();
   for (const sql of migrations) raw.exec(sql);
   const db = adaptDatabase(raw);
-  seedDemo(db, { environment: demoPlaid.env });
-  return createApp({
-    db,
-    plaid: demoPlaid,
-    addressSuggest: demoAddressSuggest,
-    routes: [demoLinkRoutes],
-    capabilities: { linkSessions: true },
-  });
+  return createSampleApp({ db, linkMessage: DEMO_LINK_MESSAGE, addressSuggest: demoAddressSuggest });
 })();
 
 const isApi = (url) => url.origin === location.origin && (url.pathname.startsWith('/api/') || url.pathname === '/logout');

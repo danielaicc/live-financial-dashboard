@@ -7,6 +7,7 @@
  * and CORRECTED_TRANSACTIONS (classification.js) decides which value counts:
  * the person's own choice, then the first matching rule, then the bank's.
  */
+import { mainCurrency } from './currency.js';
 import {
   CATEGORY_OPTIONS,
   CORRECTED_TRANSACTIONS,
@@ -544,7 +545,7 @@ export function toCheck(db, environment, { today = localDate(), limit = 50 } = {
   const groups = new Map();
   for (const row of rows) {
     const match = suggestMatch(row);
-    const key = `${match.match_field}|${norm(match.match_value)}`;
+    const key = `${match.match_field}|${norm(match.match_value)}|${row.currency}`; // never add up two currencies
     let g = groups.get(key);
     if (!g) {
       const t = shape(row);
@@ -599,10 +600,15 @@ export function accountsForTyping(db) {
 }
 
 /** The "Cash" account, made the first time it is needed. It has no balance, so net worth is unchanged. */
-function cashAccount(db) {
+function cashAccount(db, environment) {
   const found = db.prepare(`SELECT id FROM accounts WHERE connection_id IS NULL AND subtype = 'cash' AND is_hidden = 0 ORDER BY id`).pluck().get();
-  return found ?? Number(
-    db.prepare(`INSERT INTO accounts (connection_id, name, type, subtype, kind) VALUES (NULL, 'Cash', 'depository', 'cash', 'asset')`).run().lastInsertRowid
+  if (found != null) return found;
+  // In the currency the totals use, or adding cash would change which one that is.
+  const currency = mainCurrency(
+    db.prepare(`SELECT a.currency FROM accounts a LEFT JOIN connections c ON c.id = a.connection_id WHERE ${VISIBLE_SQL}`).all({ environment })
+  );
+  return Number(
+    db.prepare(`INSERT INTO accounts (connection_id, name, type, subtype, kind, currency) VALUES (NULL, 'Cash', 'depository', 'cash', 'asset', ?)`).run(currency).lastInsertRowid
   );
 }
 
@@ -632,7 +638,7 @@ export function addTransaction(db, environment, input = {}) {
   const category = input.category ? parseCategory(db, input.category) : null;
   const note = text(input.note, 500, 'note');
   const id = db.transaction(() => {
-    const accountId = typed.account_id ?? cashAccount(db);
+    const accountId = typed.account_id ?? cashAccount(db, environment);
     const newId = Number(
       db.prepare(
         `INSERT INTO transactions (account_id, source, date, amount_cents, currency, description, pending, note,
@@ -671,7 +677,7 @@ export function updateTransaction(db, environment, id, input = {}) {
     db.prepare(
       `UPDATE transactions SET date = @date, amount_cents = @amount_cents, description = @description, account_id = @account_id,
               updated_at = datetime('now') WHERE id = @id`
-    ).run({ ...typed, account_id: typed.account_id ?? cashAccount(db), id: t.id });
+    ).run({ ...typed, account_id: typed.account_id ?? cashAccount(db, environment), id: t.id });
     applyRules(db, { transactionId: t.id });
   })();
   return getTransaction(db, environment, t.id);

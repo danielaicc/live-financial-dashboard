@@ -1,11 +1,14 @@
 // Cloudflare Worker entrypoint exported for `wrangler.jsonc`.
 import { DurableObject } from 'cloudflare:workers';
 import { createDashboardController } from './do-core.js';
+import { SAMPLE_OBJECT_NAME, createSampleController } from './sample.js';
 
 export class FinanceDashboardDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.controller = createDashboardController(ctx, env);
+    // One class, two objects: the dashboard, and made-up sample data in storage of its own.
+    const isSample = ctx.id.equals(env.DASHBOARD_DO.idFromName(SAMPLE_OBJECT_NAME));
+    this.controller = isSample ? createSampleController(ctx) : createDashboardController(ctx, env);
   }
 
   async fetch(request) {

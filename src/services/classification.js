@@ -6,6 +6,7 @@
  * Kept free of Node-only imports so the browser demo bundle can run it on
  * sql.js without shims.
  */
+import { inCurrency, mainCurrency } from './currency.js';
 import { localDate } from './localDate.js';
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -64,8 +65,11 @@ export function accountGroup(a) {
  * paid for you that you'll repay). Gifts are not owed, so they don't change
  * net worth. Mortgages stay in `loans_cents` while properties stay in
  * `real_estate_cents` so home equity is never double-counted.
+ *
+ * Everything is in one currency; accounts in another one are left out (list
+ * them with `leftOutAccounts`), never added as if they were the same money.
  */
-export function balanceSheet(accounts, owedToPeopleCents = 0) {
+export function balanceSheet(accounts, owedToPeopleCents = 0, currency = mainCurrency(accounts)) {
   const t = {
     cash_cents: 0,
     investments_cents: 0,
@@ -75,7 +79,7 @@ export function balanceSheet(accounts, owedToPeopleCents = 0) {
     loans_cents: 0,
     owed_to_people_cents: 0,
   };
-  for (const a of accounts) {
+  for (const a of inCurrency(accounts, currency)) {
     if (a.current_cents == null) continue;
     t[`${accountGroup(a)}_cents`] += a.current_cents;
   }

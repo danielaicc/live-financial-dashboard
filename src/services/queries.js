@@ -1,4 +1,5 @@
 import { CORRECTED_TRANSACTIONS } from './classification.js';
+import { inCurrency } from './currency.js';
 
 /** Accounts with their most recent balance. */
 export function listAccounts(db, environment, { includeHidden = false } = {}) {
@@ -22,7 +23,7 @@ export function listAccounts(db, environment, { includeHidden = false } = {}) {
 export function cashSummary(accounts) {
   let cashCents = 0;
   let debtCents = 0;
-  for (const a of accounts) {
+  for (const a of inCurrency(accounts)) {
     if (a.current_cents == null) continue;
     if (a.kind === 'liability') debtCents += a.current_cents;
     else if (a.type === 'depository') cashCents += a.current_cents;

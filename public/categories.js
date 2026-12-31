@@ -338,7 +338,7 @@ async function renderCategories() {
   $('ct-check-title').textContent = total ? `To check · ${total}` : 'To check';
   $('ct-check').replaceChildren(...(groups.length ? groups.map((g) => {
     const sum = g.money_out_cents && g.money_in_cents
-      ? `${money(g.money_out_cents)} out, ${money(g.money_in_cents)} in` : g.money_in_cents ? `${money(g.money_in_cents)} in` : money(g.money_out_cents);
+      ? `${money(g.money_out_cents, g.latest.currency)} out, ${money(g.money_in_cents, g.latest.currency)} in` : g.money_in_cents ? `${money(g.money_in_cents, g.latest.currency)} in` : money(g.money_out_cents, g.latest.currency);
     return h('li', {},
       h('div', { class: 'fix-row-text' }, h('strong', { text: g.label }),
         h('span', { class: 'muted', text: `${plural(g.count, 'transaction')} · ${sum} · latest ${shortDate(g.latest.date)}` }),
