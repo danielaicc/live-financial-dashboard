@@ -19,9 +19,10 @@ import * as manualEntries from '../src/services/manualEntries.js';
 import { displayName, listGroups, resolveAccountIds } from '../src/services/accountSettings.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../src/services/reports.js';
 import { cardPayoffPlan } from '../src/services/payoff.js';
+import { loansOverview } from '../src/services/loans.js';
 import { getCreditProfile } from '../src/services/creditProfile.js';
 import { upcomingPayments } from '../src/services/upcoming.js';
-import { dashboardMarkdown, dollarsToCents, money, toDollars, upcomingSummary } from '../src/mcp/format.js';
+import { dashboardMarkdown, dollarsToCents, loansSummary, money, toDollars, upcomingSummary } from '../src/mcp/format.js';
 import { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE, dashboardHtml } from './stubs/mcp-ui.js';
 import { APP_VERSION } from './stubs/package-info.js';
 
@@ -48,6 +49,7 @@ const MCP_EXACT_PATHS = new Set([
 const INSTRUCTIONS = `The owner's personal finance data, from their own self-hosted app (bank and card accounts linked through Plaid or imported from bank files, real estate properties with multi-source valuations, plus loans and gifts entered by hand).
 - When asked to "show my dashboard" or for the big picture, call show_dashboard.
 - For questions, prefer the specific tools: spending_by_category, search_transactions, cash_flow, list_accounts, balance_history, net_worth_breakdown, list_properties, credit_profile, list_manual_entries, data_status.
+- For mortgages, car loans and student loans (payoff date, interest left, what an extra payment saves), call loan_payoff.
 - For what is due and when (bills, subscriptions, card and loan payments, expected paychecks), call upcoming_payments. Repeating payments are worked out from past transactions, so call their dates and amounts expected, not certain.
 - Amounts are US dollars. For transactions, positive = money in, negative = money out. Debt balances are positive amounts owed.
 - Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
@@ -311,6 +313,17 @@ const TOOL_DEFINITIONS = [
     annotations: { title: 'Credit card payoff plan', ...READ_ONLY },
   },
   {
+    name: 'loan_payoff',
+    title: 'Loan payoff',
+    description:
+      'When each mortgage, car loan, student loan or other loan account is paid off, the interest still to pay, how the next payment splits into interest, principal and taxes and insurance, and what paying extra each month saves. Not for credit cards (card_payoff_plan) or money owed to people (list_manual_entries). Estimate only, not financial advice.',
+    inputSchema: {
+      type: 'object',
+      properties: { extra_monthly: { type: 'number', minimum: 0 }, account: { type: 'string' }, group: { type: 'string' } },
+    },
+    annotations: { title: 'Loan payoff', ...READ_ONLY },
+  },
+  {
     name: 'upcoming_payments',
     title: 'Upcoming payments',
     description:
@@ -565,6 +578,11 @@ function executeTool(name, args = {}, { db, environment, today }) {
           `smallest balance first (snowball) pays off in ${sb.months} months (${sb.debt_free_month}, ${money(sb.total_interest_cents)} interest). ${plan.disclaimer}`;
       }
       return toolResult(plan, summary);
+    }
+    case 'loan_payoff': {
+      const { extra_monthly: extra, account, group } = args;
+      const loans = loansOverview(db, environment, { extra, accountIds: account || group ? pickAccounts({ account, group }) : null, today });
+      return toolResult(loans, loansSummary(loans));
     }
     case 'upcoming_payments': {
       const { from, to } = args;

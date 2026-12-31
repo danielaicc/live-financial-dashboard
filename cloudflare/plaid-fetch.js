@@ -191,7 +191,8 @@ export function createPlaidClient({
 
     async getLiabilities(accessToken) {
       const data = await call('/liabilities/get', { access_token: accessToken });
-      return { credit: data.liabilities?.credit ?? [] };
+      const { credit, mortgage, student, loan } = data.liabilities ?? {};
+      return { credit: credit ?? [], mortgage: mortgage ?? [], student: student ?? [], loan: loan ?? [] };
     },
 
     async syncTransactions(accessToken, cursor) {

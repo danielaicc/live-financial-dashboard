@@ -18,6 +18,8 @@ all your accounts and transactions in one place.
 - **Reports** over any dates with filters and a CSV download.
 - **Cards:** how much of each limit is used, APR, minimum payment and due
   date (when your bank shares them), and what interest is costing you.
+- **Loans made plain:** when your mortgage, car loan or student loan is paid
+  off, the interest still to come, and what an extra $100 a month saves.
 - **Short names and groups** for your accounts, and a place to note **loans
   and gifts** that never went through a bank.
 - **Ask your AI app** (Claude, ChatGPT and others) about your money through

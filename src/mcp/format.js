@@ -74,3 +74,20 @@ export function upcomingSummary(u) {
   if (overdue.length) parts.push(`Overdue: ${overdue.map((i) => i.name).join(', ')}.`);
   return parts.join(' ');
 }
+
+/** One line per loan, for agents that only read text. */
+export function loansSummary(o) {
+  if (!o.loans.length) return 'No loan accounts yet.';
+  const lines = o.loans.map((l) => {
+    if (l.status === 'ready') {
+      const x = l.with_extra;
+      return `${l.name}: ${l.owed_is_estimate ? 'about ' : ''}${money(l.owed_now_cents)} owed, paid off ${l.payoff_month}, ${money(l.interest_left_cents)} interest left.` +
+        (x ? ` With ${money(x.extra_cents)} more a month: ${x.payoff_month}, saving ${money(x.interest_saved_cents)}.` : '') +
+        (l.escrow_unknown ? ' The payment may include taxes and insurance, so the real date may be later.' : '');
+    }
+    if (l.status === 'needs_details') return `${l.name}: missing ${l.missing.join(' and ')}. The owner can add it under Loans & gifts.`;
+    if (l.status === 'payment_too_low') return `${l.name}: the payment does not cover the interest, or would take more than 50 years.`;
+    return `${l.name}: ${l.status.replaceAll('_', ' ')}.`;
+  });
+  return [...lines, o.disclaimer].join('\n');
+}

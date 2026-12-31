@@ -41,6 +41,7 @@ import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
 import { cardPayoffPlan } from './services/payoff.js';
+import { LoanError, addLoan, loansOverview, updateLoan } from './services/loans.js';
 import { balanceHistoryDetailed } from './services/dashboard.js';
 import {
   ESTIMATE_STRATEGIES,
@@ -536,6 +537,20 @@ export function createApp({
     );
   });
 
+  // --- Loan payoff (mortgages, car loans, student loans) -----------------------
+  app.get('/api/loans', (req, res) => {
+    res.json(loansOverview(db, env, { extra: req.query.extra }));
+  });
+
+  app.post('/api/loans', (req, res) => {
+    res.status(201).json({ id: addLoan(db, req.body ?? {}) });
+  });
+
+  app.post('/api/loans/:id/update', (req, res) => {
+    if (!updateLoan(db, env, req.params.id, req.body ?? {})) return res.status(404).json({ error: 'Loan not found.' });
+    res.json({ updated: true });
+  });
+
   app.get('/api/ui-settings/:key', (req, res) => {
     res.json({ value: getUiSetting(db, req.params.key) });
   });
@@ -862,7 +877,7 @@ export function createApp({
       return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof LoanError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {

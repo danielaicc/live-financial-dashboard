@@ -1,6 +1,7 @@
 /**
  * Credit card details from Plaid Liabilities: APRs, last statement balance,
- * statement interest, minimum payment and due date.
+ * statement interest, minimum payment and due date. Rates and payments of
+ * mortgages, student loans and other loans come along and go to loans.js.
  *
  * Bank logins linked before this feature only gave permission for
  * transactions. For those, Plaid answers ADDITIONAL_CONSENT_REQUIRED and the
@@ -9,6 +10,7 @@
  * a new Plaid connection.
  */
 import { PlaidApiError } from '../plaid/client.js';
+import { saveBankLoanDetails } from './loans.js';
 const toCents = (value) => (value === null || value === undefined ? null : Math.round(value * 100));
 
 const CONSENT_CODES = new Set(['ADDITIONAL_CONSENT_REQUIRED', 'ACCESS_NOT_GRANTED', 'PRODUCT_NOT_CONSENTED']);
@@ -47,8 +49,9 @@ export async function syncLiabilities(db, plaid, conn, opts = {}) {
     `UPDATE connections SET liabilities_status = ?, liabilities_error = ?, liabilities_updated_at = datetime('now') WHERE id = ?`
   );
   try {
-    const { credit } = await plaid.getLiabilities(conn.access_token);
-    const saved = saveCreditDetails(db, conn.id, credit);
+    const liabilities = await plaid.getLiabilities(conn.access_token);
+    const saved = saveCreditDetails(db, conn.id, liabilities.credit);
+    saveBankLoanDetails(db, conn.id, liabilities);
     setStatus.run('ok', null, conn.id);
     return { status: 'ok', cards: saved };
   } catch (err) {

@@ -133,7 +133,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     assert.equal(initialDesktop.simplePressed, 'true');
     assert.equal(initialDesktop.advPressed, 'false');
     assert.equal(initialDesktop.interestVisible, false);
-    assert.equal(initialDesktop.loansVisible, false);
+    assert.equal(initialDesktop.loansVisible, true);
     assert.equal(initialDesktop.importVisible, false);
     assert.equal(initialDesktop.overviewVisible, true);
     assert.equal(initialDesktop.reportsVisible, true);

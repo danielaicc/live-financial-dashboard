@@ -22,6 +22,7 @@ export const MCP_TOOL_CATALOG = [
   { name: 'list_manual_entries', label: 'Loans & gifts', summary: 'Loans and gifts you entered by hand, including balances still owed.' },
   { name: 'data_status', label: 'Sync & bank status', summary: 'When data was last synced and which bank connections need attention.' },
   { name: 'card_details', label: 'Credit card details', summary: 'Balance, credit limit usage, APR, statement balance, minimum payment, due date, and interest per card.' },
+  { name: 'loan_payoff', label: 'Loan payoff', summary: 'When each mortgage, car loan or student loan is paid off, the interest left, and what paying extra saves.' },
   { name: 'upcoming_payments', label: 'Upcoming payments', summary: 'What is due and when: card due dates, repeating bills and subscriptions, expected paychecks, and payments you added.' },
   { name: 'interest_report', label: 'Interest & fees', summary: 'Interest and bank fees over time, per card and per month, with yearly pace.' },
   { name: 'report', label: 'Custom reports', summary: 'Filtered totals, category/account/month breakdowns, top merchants, and matching transactions.' },

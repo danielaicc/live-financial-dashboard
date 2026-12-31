@@ -8,7 +8,7 @@ const MIN_FLOOR_CENTS = 2500;
 export const PAYOFF_DISCLAIMER =
   'Arithmetic estimate only, not financial advice. Assumes steady APRs, no new charges, and monthly compounding.';
 
-function parseMoneyInputCents(value, label) {
+export function parseMoneyInputCents(value, label) {
   if (value === undefined || value === null || value === '') return null;
   const cleaned = typeof value === 'string' ? value.trim().replace(/^\$/, '').replace(/,/g, '') : value;
   const n = Number(cleaned);
@@ -153,6 +153,34 @@ export function simulatePayoff(cards, { strategy, monthlyBudgetCents = null, sta
       total_paid_cents: c.total_paid_cents,
     })),
   };
+}
+
+/**
+ * One loan with a steady payment, month by month: interest is added to what is
+ * owed, then the payment comes off. `balances[n]` is what is owed after `n`
+ * payments and `interest[n]` the interest paid by then. `cannot_pay_off` means
+ * the payment never clears the loan (or takes more than 50 years).
+ */
+export function loanSchedule({ balanceCents, ratePercent, paymentCents }) {
+  const balances = [balanceCents];
+  const interest = [0];
+  let owed = balanceCents;
+  while (owed > 0) {
+    const charge = Math.round(owed * (ratePercent / 100 / 12));
+    if (paymentCents <= charge || balances.length > MAX_MONTHS) return { cannot_pay_off: true, balances, interest };
+    owed += charge - paymentCents;
+    // Lenders add a last few dollars to the final payment, not another month.
+    if (owed < paymentCents * 0.05) owed = 0;
+    balances.push(owed);
+    interest.push(interest[interest.length - 1] + charge);
+  }
+  return { cannot_pay_off: false, months: balances.length - 1, total_interest_cents: interest[interest.length - 1], balances, interest };
+}
+
+/** The level payment that clears a loan in `months`. */
+export function levelPaymentCents({ balanceCents, ratePercent, months }) {
+  const r = ratePercent / 100 / 12;
+  return Math.ceil(r > 0 ? (balanceCents * r) / (1 - (1 + r) ** -months) : balanceCents / months);
 }
 
 function diffPlan(baseline, candidate) {

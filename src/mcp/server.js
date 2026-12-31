@@ -25,10 +25,11 @@ import { hasManualEntriesTable, loadManualEntries } from '../services/manualEntr
 import { displayName, listGroups, resolveAccountIds } from '../services/accountSettings.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../services/reports.js';
 import { cardPayoffPlan } from '../services/payoff.js';
+import { loansOverview } from '../services/loans.js';
 import { getCreditProfile } from '../services/creditProfile.js';
 import { upcomingPayments } from '../services/upcoming.js';
 import { readPackageInfo } from '../updates.js';
-import { dashboardMarkdown, dollarsToCents, money, toDollars, upcomingSummary } from './format.js';
+import { dashboardMarkdown, dollarsToCents, loansSummary, money, toDollars, upcomingSummary } from './format.js';
 import { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE, dashboardHtml } from './ui.js';
 
 export const SERVER_NAME = 'personal-finance-dashboard';
@@ -40,6 +41,7 @@ const INSTRUCTIONS = `The owner's personal finance data, from their own self-hos
 - Cards have short names (nicknames) and the owner can group accounts (e.g. "Business cards"). Tools that take \`account\` accept a nickname, the last 4 digits, the bank name or an id; \`group\` takes a group name.
 - For credit cards (balance, limit, how much of the limit is used, APR, minimum payment, due date, interest paid), call card_details. For credit scores, score trend, live utilization, and credit-report factors, call credit_profile. For interest and fees over time, call interest_report. For any filtered report over dates, accounts, groups, categories or types (spending, income, interest, fees, transfers), call report.
 - APRs, minimum payments and due dates come from the bank through Plaid and may be missing until the owner turns on "interest rates" in the app's Settings; interest actually charged is always available from transactions.
+- For mortgages, car loans and student loans (payoff date, interest left, what an extra payment saves), call loan_payoff.
 - For what is due and when (bills, subscriptions, card and loan payments, expected paychecks), call upcoming_payments. Repeating payments are worked out from past transactions, so call their dates and amounts expected, not certain.
 - Amounts are US dollars. For transactions, positive = money in, negative = money out. Debt balances are positive amounts owed.
 - Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
@@ -428,6 +430,24 @@ export async function createMcpServer({ db, environment, manual, today } = {}) {
           `smallest balance first (snowball) pays off in ${sb.months} months (${sb.debt_free_month}, ${money(sb.total_interest_cents)} interest). ${plan.disclaimer}`;
       }
       return result(plan, summary);
+    }
+  );
+
+  server.registerTool(
+    'loan_payoff',
+    {
+      title: 'Loan payoff',
+      description:
+        'When each mortgage, car loan, student loan or other loan account is paid off, the interest still to pay, how the next payment splits into interest, principal and taxes and insurance, and what paying extra each month saves. Not for credit cards (card_payoff_plan) or money owed to people (list_manual_entries). Estimate only, not financial advice.',
+      inputSchema: {
+        extra_monthly: z.number().nonnegative().optional().describe('Extra dollars a month to compare (default 100)'),
+        ...accountInput,
+      },
+      annotations: { title: 'Loan payoff', ...READ_ONLY },
+    },
+    async ({ extra_monthly: extra, account, group }) => {
+      const loans = loansOverview(db, environment, { extra, accountIds: account || group ? pickAccounts({ account, group }) : null, today: todayFn() });
+      return result(loans, loansSummary(loans));
     }
   );
 
