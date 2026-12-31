@@ -113,8 +113,6 @@ const swaps = {
       if (a.path === 'cf:mcp-ui') {
         return {
           contents: [
-            `export const DASHBOARD_UI_URI = "ui://personal-finance/dashboard.html";`,
-            `export const RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";`,
             `const HTML = ${JSON.stringify(dashboardHtml)};`,
             `export function dashboardHtml() { return HTML; }`,
           ].join('\n'),

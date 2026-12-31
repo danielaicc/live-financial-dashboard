@@ -143,7 +143,7 @@ Anything that runs a Dockerfile with a saved disk works. Give it:
   and keep encrypted in-app downloads for off-host copies.
 - **AI apps (MCP):** works right on your main cloud address at
   `https://<your-app-address>/mcp` — no second port needed. Open **Banks & sync
-  → AI Agent (MCP)** to turn it on, copy your Connector URL and setup guide for
+  → Connect an AI app** to turn it on, copy your Connector URL and setup guide for
   Claude, ChatGPT, or Claude Code, and manage or disconnect connected apps. See
   [MCP.md](MCP.md).
 - **Plaid on a phone:** no redirect address is needed by default. On a phone,

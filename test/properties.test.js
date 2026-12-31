@@ -11,6 +11,7 @@ import { createRuntime } from '../src/runtime.js';
 import { createApp } from '../src/app.js';
 import { createMcpServer } from '../src/mcp/server.js';
 import { toDollars } from '../src/mcp/format.js';
+import { stripLabels } from '../src/mcp/untrusted.js';
 import { balanceSheet, accountGroup } from '../src/services/classification.js';
 import { addFileAccount } from '../src/services/accounts.js';
 import { addManualEntry } from '../src/services/manualEntries.js';
@@ -312,7 +313,7 @@ test('MCP list_properties, net_worth_breakdown, and balance_history match HTTP e
     const aiNw = (await client.callTool({ name: 'net_worth_breakdown', arguments: {} })).structuredContent;
 
     assert.equal(aiProps.properties.length, webProps.properties.length);
-    assert.equal(aiProps.properties[0].address, webProps.properties[0].formatted_address);
+    assert.equal(stripLabels(aiProps.properties[0].address), webProps.properties[0].formatted_address);
     assert.equal(aiProps.properties[0].home_equity, toDollars(webProps.properties[0]).home_equity);
     assert.equal(aiNw.real_estate, toDollars(webOverview.balance_sheet).real_estate);
     assert.equal(aiNw.net_worth, toDollars(webOverview.balance_sheet).net_worth);

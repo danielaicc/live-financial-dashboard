@@ -4711,6 +4711,7 @@ const mcpUi = {
   tokenNameDraft: '',
   publicUrlDraft: null,
   focusTargetId: null,
+  moreOpen: false,
 };
 
 function formatMcpDate(value) {
@@ -4740,7 +4741,7 @@ function renderMcpSection(mcpStatus) {
 
   // Header + status badge + Enable/Disable toggle
   const head = h('div', { class: 'mcp-head' });
-  const titleWrap = h('div', { class: 'mcp-head-title' }, h('h2', { text: 'AI Agent (MCP)' }));
+  const titleWrap = h('div', { class: 'mcp-head-title' }, h('h2', { text: 'Connect an AI app' }));
   titleWrap.append(
     h('span', {
       id: 'mcp-state-badge',
@@ -4762,7 +4763,7 @@ function renderMcpSection(mcpStatus) {
   const toggleBtn = h('button', {
     id: 'mcp-toggle',
     type: 'button',
-    class: mcpStatus.enabled ? 'ghost' : 'primary',
+    class: 'ghost',
     disabled: mcpUi.busy || mcpStatus.enabledManagedBy === 'environment' ? '' : null,
     'aria-pressed': mcpStatus.enabled ? 'true' : 'false',
     text: mcpUi.busy ? 'Saving…' : mcpStatus.enabled ? 'Turn off' : 'Turn on AI access',
@@ -4775,7 +4776,7 @@ function renderMcpSection(mcpStatus) {
     h('p', {
       class: 'muted lead',
       style: 'margin:0',
-      text: 'Read-only access. Whatever an AI agent reads is sent to that AI provider. AI agents cannot move money, change your data, or see your Plaid keys, bank tokens, or password.',
+      text: 'Ask Claude or ChatGPT about your money in plain words. AI apps can only look: they cannot move money, change your data, or see your bank sign-ins or password. What an AI app reads is sent to the company that runs it.',
     })
   );
 
@@ -4801,6 +4802,16 @@ function renderMcpSection(mcpStatus) {
     );
   }
 
+  wrap.append(renderClaudeConnect(mcpStatus));
+  const promptsBlock = renderAiPrompts(mcpStatus.prompts);
+  if (promptsBlock) wrap.append(promptsBlock);
+
+  // Everything below is for other AI apps and for setting things up by hand.
+  const more = h('details', { id: 'mcp-more', class: 'bkp-details mcp-block' },
+    h('summary', { text: 'Other AI apps and manual setup' }));
+  more.open = mcpUi.moreOpen;
+  more.addEventListener('toggle', () => { mcpUi.moreOpen = more.open; });
+
   // Connector URL & optional public HTTPS URL config
   const urlBlock = h('div', { class: 'mcp-block' });
   urlBlock.append(h('h3', { text: 'Connector URL' }));
@@ -4817,7 +4828,7 @@ function renderMcpSection(mcpStatus) {
       style: 'font-size:13px',
       text: mcpStatus.isPublicUrl
         ? 'Cloud AI apps (Claude, ChatGPT, Claude Code) connect directly to this HTTPS address and ask for your dashboard password once.'
-        : 'No public HTTPS address is set yet, so this URL only works on this computer. Use the Local desktop tab below, or add your HTTPS tunnel/proxy address below to connect from your phone or cloud AI apps.',
+        : 'No public HTTPS address is set yet, so this URL only works on this computer. Use the Local desktop tab below, or add your https:// address below to connect from your phone or cloud AI apps.',
     })
   );
   if (mcpStatus.standalonePort) {
@@ -4863,7 +4874,7 @@ function renderMcpSection(mcpStatus) {
     );
     urlBlock.append(publicForm);
   }
-  wrap.append(urlBlock);
+  more.append(urlBlock);
 
   // Tabbed setup guides
   const guidesBlock = h('div', { class: 'mcp-block' });
@@ -5074,7 +5085,7 @@ function renderMcpSection(mcpStatus) {
   }
 
   guidesBlock.append(panel);
-  wrap.append(guidesBlock);
+  more.append(guidesBlock);
 
   // Connected AI apps & static tokens manager
   const appsBlock = h('div', { class: 'mcp-block' });
@@ -5171,6 +5182,7 @@ function renderMcpSection(mcpStatus) {
     appsBlock.append(list);
   }
   wrap.append(appsBlock);
+  wrap.append(more);
 
   // Plain-language catalog of what AI agents can read
   const tools = Array.isArray(mcpStatus.tools) ? mcpStatus.tools : [];
@@ -5283,6 +5295,7 @@ async function createMcpToken(mcpStatus, rawName) {
   try {
     const res = await apiWithStepUp('/api/mcp/tokens', { name }, { actionPhrase: 'to create an AI access token' });
     mcpUi.busy = false;
+    mcpUi.moreOpen = true;
     mcpUi.tokenNameDraft = '';
     mcpUi.tab = 'token';
     mcpUi.newToken = { id: res.id, name: res.name, token: res.token, createdAt: res.createdAt };

@@ -98,18 +98,18 @@ https://<your-worker>.workers.dev/mcp
 
 ### Turn it on
 
-1. In your dashboard, open **Settings → AI apps (MCP)**.
-2. Switch **AI agent access** to **On** (or set the Worker variable `MCP_ENABLED=true`).
+1. In your dashboard, open **Banks & sync → Connect an AI app**.
+2. For Claude, press **Connect Claude**: it turns access on and opens Claude with the address filled in. For other apps, press **Turn on AI access** (or set the Worker variable `MCP_ENABLED=true`).
 
 ### Option A: Claude / ChatGPT (OAuth 2.1)
 
-1. In Claude or ChatGPT, add a custom remote MCP connector pointing to `https://<your-worker>.workers.dev/mcp`.
+1. Press **Connect Claude**, or in Claude or ChatGPT add a custom remote MCP connector pointing to `https://<your-worker>.workers.dev/mcp`.
 2. When the approval page opens, enter your `APP_PASSWORD` and click **Allow**.
-3. Your AI app gets its own rotating OAuth 2.1 access token (PKCE S256). You can revoke it anytime in **Settings → AI apps**.
+3. Your AI app gets its own rotating OAuth 2.1 access token (PKCE S256). You can revoke it anytime in **Banks & sync → Connect an AI app**.
 
 ### Option B: Claude Code / Cursor / scripts (Bearer token)
 
-1. In **Settings → AI apps**, create a **named token** (e.g. `Claude Code laptop`).
+1. In **Banks & sync → Connect an AI app**, create a **named token** (e.g. `Claude Code laptop`).
 2. Copy the `pfd_mcp_...` token immediately — it is shown once and only its SHA-256 hash is stored.
 3. Configure your MCP client with header:
    ```text
