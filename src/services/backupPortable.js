@@ -290,6 +290,25 @@ export const PORTABLE_TABLES = Object.freeze([
       'updated_at',
     ]),
   },
+  {
+    name: 'scheduled_payments',
+    columns: Object.freeze([
+      'id',
+      'name',
+      'direction',
+      'amount_cents',
+      'frequency',
+      'first_date',
+      'end_date',
+      'replaces_key',
+      'created_at',
+      'updated_at',
+    ]),
+  },
+  {
+    name: 'hidden_recurring',
+    columns: Object.freeze(['key', 'name', 'created_at']),
+  },
 ]);
 
 const PORTABLE_TABLE_MAP = new Map(
