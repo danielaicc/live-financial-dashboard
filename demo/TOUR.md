@@ -41,6 +41,7 @@ Everything is in [tour-scenes.mjs](tour-scenes.mjs). Copy a scene and edit it:
 | `{ scrollTo: '#some-id' }` | Glide down to that part of the page |
 | `{ click: '#some-id' }` | Move the pointer there and click |
 | `{ type: { into: '#some-id', text: '120' } }` | Type into a box |
+| `{ choose: { from: '#some-id', option: 'Travel' } }` | Pick from a drop-down list |
 | `{ file: { name, content } }` | Choose a made-up file on the Import page |
 
 A scene stays on screen until its voiceover ends. Two extras: `stillFirst: true`

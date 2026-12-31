@@ -156,6 +156,10 @@ async function play(scene, frame, { shoot = async () => {}, glide = async (secon
         await shoot(0.15);
       }
     },
+    async choose({ from, option }) {
+      await frame.locator(from).selectOption({ label: option });
+      await settle(frame);
+    },
     async file({ name, content }) {
       await frame.locator('#im-file').setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(content()) });
       await frame.locator('#im-previews > *').first().waitFor();

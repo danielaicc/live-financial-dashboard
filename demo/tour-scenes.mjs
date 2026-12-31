@@ -25,7 +25,7 @@ ${sale(14, -72.4, 'CITY FUEL')}
 `;
 
 export const SCENES = [
-  { card: true, title: 'All your money in one place', text: 'A private dashboard that runs on your own computer or cloud account.', say: 'This is your private money dashboard. It brings everything together, on your own computer or cloud account.' },
+  { card: true, title: 'All your money in one place', text: 'A private dashboard that runs on your own computer or cloud account.', say: 'This is a private dashboard for all your money, on your own computer or cloud account.' },
   {
     id: 'overview', view: 'overview',
     title: 'See your whole picture',
@@ -58,6 +58,14 @@ export const SCENES = [
     say: 'Reports show where your money goes, by category, account and store, over any dates you choose.',
     steps: [{ hold: 1.5 }, { click: '[data-range="last_90"]' }, { scrollTo: 'section:has(> #rp-categories)' }, { hold: 3 }],
     picture: 'Any dates, filtered by account, category or store, with a CSV download',
+  },
+  {
+    id: 'categories', view: 'categories',
+    title: 'Fix a category once',
+    text: 'It stays fixed, for past and future transactions.',
+    say: 'If something is in the wrong category, fix it once, and it stays fixed.',
+    steps: [{ hold: 1 }, { click: '#ct-check button' }, { choose: { from: 'dialog[open] select[name="category"]', option: 'Gyms and fitness centers' } }, { hold: 2.5 }],
+    picture: 'Choosing a category for a shop, for past and future transactions',
   },
   {
     id: 'cards', view: 'cards',
