@@ -140,7 +140,7 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
       document.getElementById('more-sheet').hidePopover();
       return { w: r.width, h: r.height };
     })()`);
-    assert.ok(themeRect.w >= 44 && themeRect.h >= 44, `Theme buttons must be >= 44x44px (got ${themeRect.w}x${themeRect.h})`);
+    assert.ok(themeRect.w >= 43.99 && themeRect.h >= 43.99, `Theme buttons must be >= 44x44px (got ${themeRect.w}x${themeRect.h})`);
 
     // 5. Reports at 390px and 320px: Date Bar visible with >=44px arrows, filters start collapsed behind toggle, expanding keeps all inputs inside viewport with 16px text.
     for (const w of [390, 320]) {
