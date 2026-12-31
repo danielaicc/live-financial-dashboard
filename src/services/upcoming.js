@@ -47,7 +47,7 @@ const STALE_DAYS = 120; // stop guessing from data older than this
 const MAX_RANGE_DAYS = 400;
 
 const dayNumber = (date) => Date.parse(`${date}T00:00:00Z`) / 86400000;
-const daysBetween = (a, b) => dayNumber(b) - dayNumber(a);
+export const daysBetween = (a, b) => dayNumber(b) - dayNumber(a);
 const dayOf = (date) => Number(date.slice(8, 10));
 const inMonth = (month, day) => `${month}-${String(Math.min(day, dayOf(monthRange(month).to))).padStart(2, '0')}`;
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
@@ -81,7 +81,7 @@ function payeeKey(text) {
 }
 const titleCase = (s) => s.toLowerCase().replace(/(^|\s)\p{L}/gu, (c) => c.toUpperCase());
 
-function loadTransactions(db, environment, { today, accountIds }) {
+export function loadTransactions(db, environment, { today, accountIds }) {
   return db
     .prepare(
       `SELECT t.id, t.account_id, t.date, t.amount_cents, t.description, t.merchant_name,
@@ -97,7 +97,7 @@ function loadTransactions(db, environment, { today, accountIds }) {
     .filter((t) => !accountIds || accountIds.includes(t.account_id));
 }
 
-const isCardPayment = (t) =>
+export const isCardPayment = (t) =>
   t.account_type === 'depository' && t.amount_cents < 0 &&
   (t.category_detailed === 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' || CARD_PAYMENT_WORDS.test(String(t.description).toUpperCase()));
 
@@ -121,6 +121,20 @@ function isSteady(amounts) {
     if (diff > Math.max(2, amounts[i - 1] * 0.01)) changes++;
   }
   return changes === 0 || (changes === 1 && amounts.length >= 3);
+}
+
+/** The latest price rise of a bill that otherwise costs the same every time. */
+function priceRise(txs, frequency) {
+  const last = txs[txs.length - 1];
+  if (last.amount_cents > 0 || isCardPayment(last)) return null;
+  const amounts = txs.map((t) => Math.abs(t.amount_cents));
+  const same = (a, b) => Math.abs(a - b) <= Math.max(2, b * 0.01);
+  let i = amounts.length - 1;
+  while (i > 0 && same(amounts[i - 1], amounts[amounts.length - 1])) i--;
+  const before = amounts[i - 1];
+  if (!i || amounts[i] - before < 50) return null;
+  if (frequency !== 'yearly' && !(i >= 2 && same(amounts[i - 2], before))) return null;
+  return { from_cents: before, to_cents: amounts[i], date: txs[i].date };
 }
 
 function amountsLookRegular(txs, frequency) {
@@ -235,6 +249,7 @@ function findRecurring(transactions, { dataThrough }) {
       amount_is_estimate: !steady,
       account_id: last.account_id,
       active: Boolean(next) && daysBetween(next, through) <= cadence.grace,
+      price_rise: priceRise(txs, cadence.frequency),
       transactions: txs,
     });
     return true;
@@ -474,7 +489,7 @@ function buildItems(db, environment, { from, to, today, accountIds }) {
   const recurring = [];
   for (const r of findRecurring(transactions, { dataThrough })) {
     if (hiddenKeys.has(r.key) || alreadyDue(r)) continue;
-    const { transactions: txs, active, ...base } = r;
+    const { transactions: txs, active, price_rise, ...base } = r;
     for (const t of txs) {
       if (used.has(t.id)) continue;
       push({
@@ -493,6 +508,7 @@ function buildItems(db, environment, { from, to, today, accountIds }) {
       account_name: byId.get(r.account_id)?.display_name ?? null,
       next_date: dates.find((d) => d >= today) ?? null,
       last_date: last,
+      price_rise,
     });
   }
   for (const p of scheduled) {

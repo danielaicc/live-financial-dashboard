@@ -76,6 +76,9 @@ import {
   upcomingPayments,
   updateScheduledPayment,
 } from './services/upcoming.js';
+import { okUntilPayday } from './services/payday.js';
+
+import { AttentionError, needsAttention, putAway, restoreAll, saveAttentionSettings } from './services/attention.js';
 
 const MONEY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
 const toCentsParam = (v, name) => {
@@ -498,6 +501,11 @@ export function createApp({
     res.json(upcomingPayments(db, env, { month: month || undefined, from: from || undefined, to: to || undefined, accountIds }));
   });
 
+  // Its choices (amount to keep, accounts to count) are the 'payday' ui-setting.
+  app.get('/api/payday', (req, res) => {
+    res.json(okUntilPayday(db, env, { amountCents: toCentsParam(req.query.amount, 'amount') ?? null }));
+  });
+
   app.post('/api/upcoming/scheduled', (req, res) => {
     res.status(201).json({ payment: addScheduledPayment(db, req.body ?? {}) });
   });
@@ -521,6 +529,25 @@ export function createApp({
   app.post('/api/upcoming/unhide', (req, res) => {
     unhideRecurring(db, req.body?.key);
     res.json({ hidden: false });
+  });
+
+  // --- Needs attention (Overview) ------------------------------------------------
+  app.get('/api/attention', (req, res) => {
+    res.json(needsAttention(db, env));
+  });
+
+  app.post('/api/attention/put-away', (req, res) => {
+    res.json(putAway(db, { key: req.body?.key, snooze: req.body?.snooze === true }));
+  });
+
+  app.post('/api/attention/restore', (req, res) => {
+    restoreAll(db);
+    res.json({ restored: true });
+  });
+
+  app.post('/api/attention/settings', (req, res) => {
+    saveAttentionSettings(db, req.body ?? {});
+    res.json({ saved: true });
   });
 
   app.get('/api/report', (req, res) => {
@@ -896,7 +923,7 @@ export function createApp({
       return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {
