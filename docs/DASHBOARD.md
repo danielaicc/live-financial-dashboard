@@ -21,7 +21,7 @@ of buttons or the "Show" menu). It shows:
 - **Needs attention**, at the top when everything is shown: at most three
   cards, each with one button. A bill or card payment due in the next few days
   or overdue, a checking account that is low or may not cover a bill, a bank
-  that stopped updating, a regular bill that went up, a card at 90% of its
+  that stopped updating or a balance over a month old, a regular bill that went up, a card at 90% of its
   limit, or an unusually large charge. A card goes away by itself once the
   cause is gone. **Later** hides it for a few days (one day for bills and low
   balances), **Dismiss** hides it for good, and the next bill or price rise

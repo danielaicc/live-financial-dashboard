@@ -136,6 +136,17 @@ test('banks: sign in again, stopped, and late; a good sync ends the event', () =
   assert.equal(get().items[0].action.kind, 'sync');
 });
 
+test('a balance from a file that is over a month old asks for a newer file', () => {
+  const { db, balance, get, titles } = setup();
+  const id = Number(db.prepare(`INSERT INTO accounts (name, nickname, type, subtype, kind) VALUES ('Old savings', 'Old savings', 'depository', 'savings', 'asset')`).run().lastInsertRowid);
+  balance(id, '2026-11-01', 50);
+  assert.deepEqual(titles(), []);
+  assert.deepEqual(titles('2026-12-10'), ['Old savings has an old balance']);
+  assert.equal(get('2026-12-10').items[0].action.hash, '#/import');
+  putAway(db, { key: get('2026-12-10').items[0].key }, { today: '2026-12-10' });
+  assert.deepEqual(titles('2026-12-20'), []);
+});
+
 test('a price rise shows for a steady bill, not for one that varies', () => {
   const { card, tx, get, titles } = setup();
   for (const [d, a] of [['2026-08-05', 15.99], ['2026-09-05', 15.99], ['2026-10-05', 15.99], ['2026-11-05', 17.99]]) tx(d, -a, 'Streamly', { account: card, primary: 'ENTERTAINMENT' });

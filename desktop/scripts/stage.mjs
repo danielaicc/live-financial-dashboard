@@ -22,6 +22,29 @@ function copyEntry(src, dest) {
   }
 }
 
+/**
+ * better-sqlite3 ships one ready-made build per OS and chip, plus the source
+ * code to compile it. Keeps only this OS's builds (all chips, because the Mac
+ * build packages both), so the installer is smaller and Mac signing never
+ * meets Linux or Windows files.
+ */
+export function pruneSqliteBuilds(outDir, platform = process.platform) {
+  const sqliteDir = path.join(outDir, 'node_modules', 'better-sqlite3');
+  const buildsDir = path.join(sqliteDir, 'prebuilds');
+  const names = fs.readdirSync(buildsDir);
+  const kept = names.filter((name) => name.startsWith(`${platform}-`) && name.endsWith('.node'));
+  if (kept.length === 0) {
+    throw new Error(`better-sqlite3 has no ready-made build for ${platform} in ${buildsDir}.`);
+  }
+  for (const name of names) {
+    if (!kept.includes(name)) fs.rmSync(path.join(buildsDir, name), { recursive: true, force: true });
+  }
+  for (const sourceDir of ['deps', 'src']) {
+    fs.rmSync(path.join(sqliteDir, sourceDir), { recursive: true, force: true });
+  }
+  return kept.sort();
+}
+
 export function stageAppBundle({
   repoRoot = DEFAULT_REPO_ROOT,
   outDir = DEFAULT_OUT_DIR,
@@ -58,6 +81,7 @@ export function stageAppBundle({
     if (res.status !== 0) {
       throw new Error(`npm ci --omit=dev failed in ${outDir} (exit code ${res.status ?? 1}).`);
     }
+    pruneSqliteBuilds(outDir, platform);
   }
 
   return {

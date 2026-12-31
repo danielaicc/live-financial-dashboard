@@ -25,6 +25,8 @@ you would like it.
 - Reading the database, Plaid keys, bank access tokens or the password
   through the web app or the AI (MCP) server
 - Making the AI (MCP) server change data (it is meant to be read-only)
+- Getting text from a bank, shop, file or note to an AI app without the « »
+  label, or with a way out of it (see `src/mcp/untrusted.js`)
 - A crafted bank file (CSV, QFX, OFX) that does more than import rows
 - Cross-site attacks against a signed-in browser
 

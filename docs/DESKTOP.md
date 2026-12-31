@@ -11,11 +11,20 @@ The desktop app runs Personal Finance Dashboard directly on your computer as a r
 
 ## Download and install
 
-Download the installer for your computer from the [GitHub Releases](https://github.com/danielaicc/live-financial-dashboard/releases) page (no GitHub account required):
+Download the file for your computer (no GitHub account required):
 
-- **Mac (Apple Silicon M1–M4 or Intel):** `.dmg` (or `.zip`)
-- **Windows (10/11, 64-bit):** `.exe` (installs per-user — no Administrator / UAC prompt required)
-- **Linux (64-bit):** `.AppImage` (portable) or `.deb` (Debian/Ubuntu)
+| Your computer | Download |
+| --- | --- |
+| **Mac with an Apple chip** (M1 or newer) | [Mac installer, Apple chip (.dmg)](https://github.com/danielaicc/live-financial-dashboard/releases/latest/download/Personal-Finance-Dashboard-mac-arm64.dmg) |
+| **Mac with an Intel chip** | [Mac installer, Intel (.dmg)](https://github.com/danielaicc/live-financial-dashboard/releases/latest/download/Personal-Finance-Dashboard-mac-x64.dmg) |
+| **Windows 10 or 11** (64-bit) | [Windows installer (.exe)](https://github.com/danielaicc/live-financial-dashboard/releases/latest/download/Personal-Finance-Dashboard-win-x64.exe) |
+| **Ubuntu or Debian** (64-bit) | [Linux package (.deb)](https://github.com/danielaicc/live-financial-dashboard/releases/latest/download/Personal-Finance-Dashboard-linux-amd64.deb) |
+| **Other Linux** (64-bit) | [Portable app (.AppImage)](https://github.com/danielaicc/live-financial-dashboard/releases/latest/download/Personal-Finance-Dashboard-linux-x86_64.AppImage) |
+
+Not sure which Mac you have? Open the Apple menu and choose **About This Mac**:
+it says either "Chip: Apple" or "Processor: Intel".
+
+The Windows installer is per-user, so it does not ask for an Administrator password. Every file, including a `.zip` of the Mac app, is on the [Releases](https://github.com/danielaicc/live-financial-dashboard/releases/latest) page.
 
 ### macOS: first-time launch (unsigned build)
 
@@ -36,8 +45,8 @@ Until code signing is configured on releases, macOS Gatekeeper warns the first t
 
 ### Linux: first-time launch
 
-- **AppImage:** Right-click the `.AppImage` file → **Properties** → **Permissions** → enable **Allow executing file as program** (or run `chmod +x "Personal Finance Dashboard-*.AppImage"`), then double-click to launch.
-- **Debian/Ubuntu (`.deb`):** Double-click the `.deb` file to open it in your software installer, or run `sudo apt install "./Personal Finance Dashboard-*.deb"`.
+- **AppImage:** On Ubuntu and Debian, use the `.deb` instead, because recent versions block AppImages from starting without extra setup. Elsewhere, right-click the `.AppImage` file → **Properties** → **Permissions** → enable **Allow executing file as program** (or run `chmod +x Personal-Finance-Dashboard-linux-x86_64.AppImage`), then double-click to launch.
+- **Debian/Ubuntu (`.deb`):** Double-click the `.deb` file to open it in your software installer, or run `sudo apt install ./Personal-Finance-Dashboard-linux-amd64.deb`.
 
 ---
 
@@ -97,13 +106,14 @@ You can move your entire history — accounts, transactions, properties, manual 
 ### Decision: Go (desktop packaging in isolated `desktop/` workspace)
 
 - **Why isolated `desktop/`:** Keeping Electron and `electron-builder` strictly inside `desktop/package.json` keeps root `package.json`, `npm ci`, Docker images, cloud builds, and the `bare-install` CI job 100% free of Electron download bloat.
-- **How the server is bundled:** `desktop/scripts/stage.mjs` copies `src/`, `public/`, `package.json`, `package-lock.json`, and `.npmrc` into `desktop/app-bundle/` and runs `npm ci --omit=dev --ignore-scripts`. During `electron-builder` packaging, `desktop/scripts/before-pack.mjs` invokes `@electron/rebuild` per target architecture (`arm64`, `x64`) so `better-sqlite3`'s native binary matches Electron's ABI cleanly. The bundle ships in `extraResources` (outside `app.asar`) so native bindings, SQLite files, SQL migrations, and Express static assets load straight from disk.
+- **How the server is bundled:** `desktop/scripts/stage.mjs` copies `src/`, `public/`, `package.json`, `package-lock.json`, and `.npmrc` into `desktop/app-bundle/` and runs `npm ci --omit=dev --ignore-scripts`. `better-sqlite3` ships ready-made Node-API builds that load in Electron as they are, so nothing is compiled; `stage.mjs` keeps only the builds for the current OS. The bundle ships in `extraResources` (outside `app.asar`) so native bindings, SQLite files, SQL migrations, and Express static assets load straight from disk. `electron-builder` drops a `node_modules` folder at the top of an `extraResources` copy, so `electron-builder.yml` copies it by name.
+- **How it is checked:** `.github/workflows/desktop.yml` installs and opens every installer except the Mac `.zip` files on real Mac (Apple and Intel), Windows and Linux machines, and `desktop/scripts/smoke-test.mjs` confirms the dashboard shows in the window. It runs on pull requests that touch packaging and before every release. To check a build by hand, copy the unpacked app outside this repository first: inside it, a broken app borrows the repository's `node_modules` and seems to work.
 - **Security posture:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, `allowRunningInsecureContent: false`, minimal frozen `window.desktopApp` bridge (version passed via `additionalArguments`), strict origin equality checks on `will-navigate` and `will-redirect`, `http:`/`https:` external-only allow-list on `setWindowOpenHandler`, single-instance lock, and loopback-only binding (`127.0.0.1`) with `.env` loading disabled by default.
 - **Approximate installer size:** ~95–120 MB compressed per platform (Electron Chromium + Node runtime + app bundle + `better-sqlite3`).
 
 ### Code signing & notarization costs
 
-The `.github/workflows/desktop.yml` workflow builds installers cleanly **unsigned** when no secrets are set, and automatically signs/notarizes once repository secrets are added:
+The `.github/workflows/desktop.yml` workflow builds installers without a certificate when no secrets are set (Mac apps get a free "ad-hoc" signature, because macOS calls an app with no valid signature "damaged" and offers no way to open it), and automatically signs/notarizes once repository secrets are added:
 
 - **macOS (Apple Developer Program):** **\$99/year.** Required for Developer ID Application signing + notarization (removes the Gatekeeper "Open Anyway" step). Configure GitHub secrets: `CSC_LINK` (base64 `.p12`), `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`. `desktop/assets/entitlements.mac.plist` already grants `allow-jit`, `allow-unsigned-executable-memory`, and `disable-library-validation` required for Electron + `better-sqlite3` under Hardened Runtime.
 - **Windows (Code Signing):**
@@ -120,12 +130,12 @@ The `.github/workflows/desktop.yml` workflow builds installers cleanly **unsigne
 
 ```bash
 cd desktop
-npm install        # installs Electron, electron-builder, @electron/rebuild locally
+npm ci             # installs Electron and electron-builder locally
 npm run icons      # regenerates desktop/assets/*.png and icon.svg via pure Node zlib
 npm run stage      # stages ../src, ../public, manifests, and prod node_modules into app-bundle/
-npm run rebuild    # rebuilds better-sqlite3 inside app-bundle/ for Electron's ABI
 npm start          # runs the Electron shell locally against the staged app-bundle/
 npm run dist:mac   # builds macOS .dmg + .zip (arm64 + x64)
+npm run dist:mac:unsigned # the same without a certificate (ad-hoc signature)
 npm run dist:win   # builds Windows per-user NSIS .exe
 npm run dist:linux # builds Linux .AppImage + .deb
 ```

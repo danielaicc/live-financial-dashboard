@@ -20,7 +20,7 @@ export class AttentionError extends Error {}
 export const ATTENTION_KINDS = {
   bill_due: { label: 'A bill or card payment is due or overdue', snooze: 1 },
   low_balance: { label: 'A checking account is running low', snooze: 1 },
-  bank: { label: 'A bank stopped updating', snooze: 3 },
+  bank: { label: 'A bank or balance stopped updating', snooze: 3 },
   price_rise: { label: 'A regular bill went up', snooze: 7 },
   card_limit: { label: 'A card is close to its limit', snooze: 7 },
   large_charge: { label: 'An unusually large charge', snooze: 3 },
@@ -197,6 +197,18 @@ function banksBehind(connections, today) {
   return out;
 }
 
+/** Accounts kept up with bank files or by hand, not updated for over a month. */
+function oldBalances(accounts) {
+  const old = accounts.filter((a) => a.balance_is_old).sort((a, b) => a.balance_date.localeCompare(b.balance_date));
+  if (!old.length) return [];
+  return [{
+    key: `bank|old|${old.map((a) => `${a.id}:${a.balance_date}`).join(',')}`.slice(0, MAX_KEY), rank: 3.5, date: old[0].balance_date, level: 'info',
+    title: old.length === 1 ? `${old[0].display_name} has an old balance` : `${old.length} accounts have old balances`,
+    detail: `${old.length === 1 ? 'From' : 'Oldest from'} ${shortDate(old[0].balance_date)}, so totals may be off`,
+    action: { kind: 'link', label: 'Import a newer file', hash: '#/import' },
+  }];
+}
+
 const EVERY = { weekly: 'a week', biweekly: 'every 2 weeks', semimonthly: 'twice a month', monthly: 'a month', quarterly: 'every 3 months', yearly: 'a year' };
 
 function priceRises(recurring, today) {
@@ -263,14 +275,14 @@ function largeCharges(db, environment, items, today) {
 export function needsAttention(db, environment, { today = localDate() } = {}) {
   assertDate(today, 'today');
   const saved = readSaved(db);
-  const accounts = accountsDetailed(db, environment);
+  const accounts = accountsDetailed(db, environment, { today });
   const { items, recurring } = upcomingPayments(db, environment, {
     from: addDays(today, -(LARGE_COMPARE_DAYS + LARGE_NEW_DAYS)), to: addDays(today, COVER_DAYS), today,
   });
   const found = {
     bill_due: () => billsDue(items, today),
     low_balance: () => lowBalances(db, accounts, items, saved.low_balance_cents, today),
-    bank: () => banksBehind(listConnectionsWithLiabilities(db, environment), today),
+    bank: () => [...banksBehind(listConnectionsWithLiabilities(db, environment), today), ...oldBalances(accounts)],
     price_rise: () => priceRises(recurring, today),
     card_limit: () => cardsNearLimit(db, accounts, today),
     large_charge: () => largeCharges(db, environment, items, today),

@@ -7,6 +7,7 @@ import { syncConnection } from '../src/services/sync.js';
 import { addPlaidConnection } from '../src/services/connections.js';
 import { createApp } from '../src/app.js';
 import { createMcpServer } from '../src/mcp/server.js';
+import { stripLabels } from '../src/mcp/untrusted.js';
 import { displayName, resolveAccountIds, saveGroup, setNickname } from '../src/services/accountSettings.js';
 import { INTEREST_CATEGORY, interestReport, overview, report, reportCsv } from '../src/services/reports.js';
 import { createFakePlaid, plaidError, txn } from './fake-plaid.js';
@@ -205,7 +206,7 @@ test('AI connector: card details, interest and reports by nickname or group', as
   const client = new Client({ name: 'test', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
-  const call = async (name, args = {}) => (await client.callTool({ name, arguments: args })).structuredContent;
+  const call = async (name, args = {}) => stripLabels((await client.callTool({ name, arguments: args })).structuredContent);
 
   const cards = await call('card_details', { account: 'travel card' });
   assert.equal(cards.cards.length, 1);
