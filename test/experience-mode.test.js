@@ -133,7 +133,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     assert.equal(initialDesktop.simplePressed, 'true');
     assert.equal(initialDesktop.advPressed, 'false');
     assert.equal(initialDesktop.interestVisible, false);
-    assert.equal(initialDesktop.loansVisible, false);
+    assert.equal(initialDesktop.loansVisible, true);
     assert.equal(initialDesktop.importVisible, true, 'Import is part of getting started, so Simple view shows it');
     assert.equal(initialDesktop.overviewVisible, true);
     assert.equal(initialDesktop.reportsVisible, true);

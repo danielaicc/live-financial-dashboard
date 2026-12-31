@@ -116,7 +116,20 @@ bank shares it, and every single charge.
 like "Business cards" or "Household"; each group then appears in every
 account picker.
 
-**Loans & gifts.** Money that never went through your accounts, entered by
+**Loans & gifts.** For each mortgage, car loan and student loan: the month it is
+paid off, the interest still to pay, where your next payment goes, and what
+paying more each month saves (move the slider). Loans at linked banks show up
+on their own. Many banks also share the rate and payment of mortgages and
+student loans; when yours doesn't, press **Edit** and type them from your
+statement. What you type is used instead of the bank's number. **Add a loan**
+is for a lender you have not linked; the app then counts down what you owe
+each month, but your net worth keeps the balance you typed until you update it.
+
+A mortgage payment often includes property tax and insurance. That part does
+not pay down the loan, so the app works it out from the loan's original terms
+or asks you for it.
+
+The lower half is for money that never went through your accounts, entered by
 hand: a loan is to be paid back (what is still owed counts as debt), a gift
 is not.
 
