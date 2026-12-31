@@ -420,6 +420,29 @@ button.cal-day[aria-pressed="true"] { border-color: var(--accent); box-shadow: i
   .upcoming.cal-recurring li { grid-template-columns: minmax(0, 1fr) auto; }
   .upcoming.cal-recurring .pay-actions { grid-column: 1 / -1; margin-left: -10px; }
 }
+
+/* ---------- Until payday ---------- */
+.pd-answer { margin: 0 0 4px; font-size: 1.2rem; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+.pd-answer.big { font-size: clamp(1.4rem, 4vw, 1.9rem); line-height: 1.2; }
+.pd-answer + p { margin: 0; }
+.pd-answer.neg, .pd-afford-result .neg { color: var(--neg); }
+.pd-answer.warn, .pd-afford-result .warn { color: var(--warn); }
+.pd-warning { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; color: var(--warn); font-size: 14px; font-weight: 550; }
+.pd-warning .icon { flex: none; margin-top: 2px; }
+.pd-afford-form { display: flex; gap: 10px; align-items: flex-end; }
+.pd-afford-form .field { flex: 0 1 180px; }
+.pd-afford-result { display: grid; gap: 2px; margin: 12px 0 0; }
+.pd-afford-result:empty { margin: 0; }
+.upcoming.pd-working li { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.pd-working .pay-main { max-width: 62ch; }
+#pd-keep { margin-left: -10px; }
+.upcoming.pd-working .pd-total { border-top: 2px solid var(--line-strong); }
+.pd-notes { margin: 12px 0 0; padding-left: 18px; font-size: 13.5px; display: grid; gap: 4px; }
+.pd-entry-end { display: flex; align-items: center; gap: 6px; }
+#pd-low p { margin: 0 0 8px; }
+#pd-entries { margin-top: 12px; }
+.sw.pd-band { background: color-mix(in oklch, var(--accent) 25%, transparent); }
+@media (max-width: 720px) { .pd-entry-end { flex-direction: column; align-items: flex-end; gap: 0; } }
 .date-chip { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 44px; border-radius: 10px; background: var(--surface-2); font-size: 11px; color: var(--muted); line-height: 1.1; text-transform: uppercase; letter-spacing: 0.04em; }
 .date-chip strong { font-size: 17px; color: var(--text); letter-spacing: -0.02em; text-transform: none; }
 .date-chip.soon { background: var(--warn-soft); }

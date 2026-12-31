@@ -417,11 +417,12 @@
   /**
    * Multi-series SVG line chart with optional area fill and vertical event
    * markers (e.g. when a new account first appears in balance history).
-   * `points`: [{ date, ... }]
+   * `points`: [{ date, notes }], `notes` being extra lines for the tooltip
+   * `band`: { low, high, className }, a shaded range behind the lines
    * `series`: [{ name, values, className, dashed, area }]
    * `events`: [{ date, label, detail }]
    */
-  function lines(container, { points = [], series = [], events = [], height = 240, format = compact, ariaLabel = 'Line chart', onSelectDate } = {}) {
+  function lines(container, { points = [], series = [], events = [], band = null, height = 240, format = compact, ariaLabel = 'Line chart', onSelectDate } = {}) {
     if (!document.activeElement?.closest?.('svg') || container.contains(document.activeElement)) hideTip();
     if (!points.length || !series.length) {
       container.replaceChildren(Object.assign(document.createElement('p'), { className: 'chart-empty', textContent: 'No balance history recorded yet.' }));
@@ -430,7 +431,7 @@
     const W = Math.max(300, container.clientWidth || 640);
     const H = height;
     const pad = { l: 56, r: 16, t: 16, b: 28 };
-    const allVals = series.flatMap((s) => s.values.filter((v) => v != null && Number.isFinite(v)));
+    const allVals = [...series.map((s) => s.values), ...(band ? [band.low, band.high] : [])].flatMap((values) => values.filter((v) => v != null && Number.isFinite(v)));
     if (!allVals.length) {
       container.replaceChildren(Object.assign(document.createElement('p'), { className: 'chart-empty', textContent: 'No balance history recorded yet.' }));
       return;
@@ -484,6 +485,11 @@
       svg.append(dot);
     }
 
+    if (band) {
+      const edge = (values) => values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+      svg.append(el('path', { d: `M${[...edge(band.high), ...edge(band.low).reverse()].join(' L')} Z`, class: `line-area ${band.className || ''}` }));
+    }
+
     // Draw series (area first, then strokes)
     for (const s of series) {
       const pts = [];
@@ -516,7 +522,8 @@
     for (let k = 1; k < labelCount - 1; k++) {
       labelIndices.add(Math.round((k / (labelCount - 1)) * (points.length - 1)));
     }
-    const spansYears = points.length > 1 && points[0].date.slice(0, 4) !== points[points.length - 1].date.slice(0, 4);
+    const spansYears = points.length > 1 && points[0].date.slice(0, 4) !== points[points.length - 1].date.slice(0, 4)
+      && Date.parse(points[points.length - 1].date) - Date.parse(points[0].date) > 60 * 86400000; // a few weeks need the day, not the year
     const fmtDate = (iso) => {
       const [yy, mm, dd] = iso.split('-').map(Number);
       const dt = new Date(Date.UTC(yy, mm - 1, dd));
@@ -563,6 +570,7 @@
             return `<div><span><i class="sw ${s.className || ''}"></i>${esc(s.name)}</span><span>${full(v)}</span></div>`;
           })
           .join('') +
+        (p.notes ?? []).map((n) => `<div>${esc(n)}</div>`).join('') +
         evs.map((e) => `<div class="tip-event">${esc(e.label)}${e.detail ? `: ${esc(e.detail)}` : ''}</div>`).join('');
       if (clientX != null && clientY != null) {
         showTipAt(clientX, clientY, html);

@@ -21,7 +21,8 @@ import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from
 import { cardPayoffPlan } from '../src/services/payoff.js';
 import { getCreditProfile } from '../src/services/creditProfile.js';
 import { upcomingPayments } from '../src/services/upcoming.js';
-import { dashboardMarkdown, dollarsToCents, money, toDollars, upcomingSummary } from '../src/mcp/format.js';
+import { okUntilPayday } from '../src/services/payday.js';
+import { dashboardMarkdown, dollarsToCents, money, paydaySummary, toDollars, upcomingSummary } from '../src/mcp/format.js';
 import { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE, dashboardHtml } from './stubs/mcp-ui.js';
 import { APP_VERSION } from './stubs/package-info.js';
 
@@ -49,6 +50,7 @@ const INSTRUCTIONS = `The owner's personal finance data, from their own self-hos
 - When asked to "show my dashboard" or for the big picture, call show_dashboard.
 - For questions, prefer the specific tools: spending_by_category, search_transactions, cash_flow, list_accounts, balance_history, net_worth_breakdown, list_properties, credit_profile, list_manual_entries, data_status.
 - For what is due and when (bills, subscriptions, card and loan payments, expected paychecks), call upcoming_payments. Repeating payments are worked out from past transactions, so call their dates and amounts expected, not certain.
+- For "how much can I spend", "am I OK until payday" or "can I afford this", call ok_until_payday. Give its answer as a range and an estimate, and say what it leaves out.
 - Amounts are US dollars. For transactions, positive = money in, negative = money out. Debt balances are positive amounts owed.
 - Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
 - Mortgages are counted in loans and property values in real_estate so home equity is never double-counted.`;
@@ -319,6 +321,14 @@ const TOOL_DEFINITIONS = [
     annotations: { title: 'Upcoming payments', ...READ_ONLY },
   },
   {
+    name: 'ok_until_payday',
+    title: 'OK until payday',
+    description:
+      'How much is free to spend before the next payday, as a range: money in the everyday accounts minus bills due and usual everyday spending. Also the expected balance for each of the next 30 days, and whether a purchase of a given amount fits.',
+    inputSchema: { type: 'object', properties: { amount: { type: 'number' } } },
+    annotations: { title: 'OK until payday', ...READ_ONLY },
+  },
+  {
     name: 'interest_report',
     title: 'Interest and fees',
     description: 'Card interest and bank fees over time.',
@@ -570,6 +580,10 @@ function executeTool(name, args = {}, { db, environment, today }) {
       const { from, to } = args;
       const u = upcomingPayments(db, environment, { from: from ?? (to && to < today ? to : today), to, today });
       return toolResult(u, upcomingSummary(u));
+    }
+    case 'ok_until_payday': {
+      const p = okUntilPayday(db, environment, { today, amountCents: dollarsToCents(args.amount) });
+      return toolResult(p, paydaySummary(p));
     }
     case 'interest_report': {
       const r = interestReport(db, environment, {

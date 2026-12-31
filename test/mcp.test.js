@@ -138,6 +138,7 @@ test('lists tools, all read-only, and the dashboard links its visual UI', async 
     'list_manual_entries',
     'list_properties',
     'net_worth_breakdown',
+    'ok_until_payday',
     'report',
     'search_transactions',
     'show_dashboard',

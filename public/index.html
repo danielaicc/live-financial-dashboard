@@ -79,6 +79,7 @@
         <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg>Overview</a>
         <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
         <a href="#/calendar" data-view="calendar"><svg class="icon"><use href="#i-calendar"/></svg>Calendar</a>
+        <a href="#/payday" data-view="payday"><svg class="icon"><use href="#i-check"/></svg>Until payday</a>
         <a href="#/interest" data-view="interest" class="advanced-only"><svg class="icon"><use href="#i-interest"/></svg>Interest &amp; fees</a>
         <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Accounts &amp; groups</a>
         <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
@@ -255,6 +256,10 @@
             <div class="section-head"><h2>Credit</h2><a href="#/credit" class="link-arrow">Details<svg class="icon"><use href="#i-arrow"/></svg></a></div>
             <div id="ov-credit" class="ov-credit-body"><div class="skel"></div></div>
           </section>
+          <section class="widget" data-widget="payday" data-title="OK until payday">
+            <div class="section-head"><h2>OK until payday</h2><a href="#/payday" class="link-arrow">See the working<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+            <div id="ov-payday"><div class="skel"></div></div>
+          </section>
           <section class="widget" data-widget="upcoming" data-title="Upcoming payments">
             <div class="section-head"><h2>Upcoming payments</h2><a href="#/calendar" class="link-arrow">Calendar<svg class="icon"><use href="#i-arrow"/></svg></a></div>
             <ul id="ov-upcoming" class="upcoming"></ul>
@@ -302,6 +307,38 @@
             <summary><svg class="icon"><use href="#i-plus"/></svg>Payments you removed</summary>
             <ul id="cal-hidden" class="upcoming cal-recurring"></ul>
           </details>
+        </section>
+      </div>
+
+      <!-- UNTIL PAYDAY -->
+      <div class="view" data-view="payday" hidden>
+        <div class="page-head"><h1>Until payday</h1></div>
+        <section class="panel" id="pd-answer" aria-live="polite"></section>
+        <section class="panel" id="pd-afford">
+          <h2>Can I afford this?</h2>
+          <form id="pd-afford-form" class="pd-afford-form">
+            <label class="field">Price ($)<input id="pd-afford-amount" inputmode="decimal" autocomplete="off" placeholder="120" maxlength="14"></label>
+            <button type="submit" class="primary">Check</button>
+          </form>
+          <p id="pd-afford-result" class="pd-afford-result" role="status"></p>
+        </section>
+        <section class="panel" id="pd-working-panel">
+          <h2>How this was worked out</h2>
+          <ul id="pd-working" class="upcoming pd-working"></ul>
+          <ul id="pd-notes" class="pd-notes muted"></ul>
+        </section>
+        <section class="panel" id="pd-next">
+          <div class="section-head"><h2>The next 30 days</h2><button type="button" id="pd-add" class="small"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add something</button></div>
+          <div id="pd-low"></div>
+          <div id="pd-chart" class="chart"></div>
+          <div id="pd-legend" class="legend"></div>
+          <p class="muted hint">This is an estimate: today's balance, plus expected pay, minus the bills listed here and your usual everyday spending. Real days and amounts can differ.</p>
+          <ul id="pd-entries" class="upcoming"></ul>
+        </section>
+        <section class="panel" id="pd-accounts-wrap" hidden>
+          <h2>Accounts to count</h2>
+          <p class="muted lead">Choose the accounts your bills and shopping are paid from.</p>
+          <div id="pd-accounts" class="check-list"></div>
         </section>
       </div>
 
@@ -966,6 +1003,7 @@
     <div class="sheet-grip" aria-hidden="true"></div>
     <nav class="sheet-nav" aria-label="More">
       <a href="#/calendar" data-view="calendar" class="advanced-only"><svg class="icon"><use href="#i-calendar"/></svg>Calendar</a>
+      <a href="#/payday" data-view="payday"><svg class="icon"><use href="#i-check"/></svg>Until payday</a>
       <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
       <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
       <a href="#/loans" data-view="loans" class="advanced-only"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
@@ -1084,6 +1122,7 @@
 
   <script src="/charts.js"></script>
   <script src="/calendar.js"></script>
+  <script src="/payday.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -74,6 +74,22 @@ in your bank accounts. Under **Your regular bills and income**, press **Change**
 Bills charged to a card are counted apart, because you pay them later
 through the card.
 
+**Until payday.** About how much is free to spend before your next payday,
+as a range, with the working shown. It is the money in your checking accounts,
+minus the bills due through payday, minus what you usually spend. It also has:
+
+- **Can I afford this?** Type a price to see if it fits, is tight, or when it
+  would fit. It looks 30 days ahead, so it also spots a bill after payday.
+- **The next 30 days** of your bank balance as a chart, with the lowest day
+  and a list of every bill and paycheck behind it. Add or remove items there.
+- **Amount to always keep**, a cushion that is held back. You get a warning if
+  your money could drop below it.
+
+It is an estimate. Everyday spending comes from your last three months and can
+be switched off. Card payments use the whole statement if you usually pay in
+full, otherwise about what you paid last time. If a balance is more than a week
+old, there is no answer until you sync or import a newer file.
+
 **Interest & fees.** Interest charged and fees, per card and per month, with
 the yearly pace if the last 3 full months continue, each card's APR when the
 bank shares it, and every single charge.

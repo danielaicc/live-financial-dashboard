@@ -23,6 +23,7 @@ export const MCP_TOOL_CATALOG = [
   { name: 'data_status', label: 'Sync & bank status', summary: 'When data was last synced and which bank connections need attention.' },
   { name: 'card_details', label: 'Credit card details', summary: 'Balance, credit limit usage, APR, statement balance, minimum payment, due date, and interest per card.' },
   { name: 'upcoming_payments', label: 'Upcoming payments', summary: 'What is due and when: card due dates, repeating bills and subscriptions, expected paychecks, and payments you added.' },
+  { name: 'ok_until_payday', label: 'OK until payday', summary: 'How much is free to spend before payday, the next 30 days of your bank balance, and whether a purchase fits.' },
   { name: 'interest_report', label: 'Interest & fees', summary: 'Interest and bank fees over time, per card and per month, with yearly pace.' },
   { name: 'report', label: 'Custom reports', summary: 'Filtered totals, category/account/month breakdowns, top merchants, and matching transactions.' },
   { name: 'list_groups', label: 'Account groups', summary: 'Your custom account groups and which accounts belong to each.' },
