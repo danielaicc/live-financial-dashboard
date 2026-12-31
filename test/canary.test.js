@@ -171,6 +171,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         SYNC_INTERVAL_HOURS: '0',
         UPDATE_CHECK: 'false',
       },
+      inDocker: false,
       loadDotenv: false,
       dataDir: dir,
       plaidFactory: (cfg) => createPlaidClient({ ...cfg, adapter }),

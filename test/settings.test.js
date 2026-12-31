@@ -1150,6 +1150,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
         SYNC_INTERVAL_HOURS: '0',
         UPDATE_CHECK: 'false',
       },
+      inDocker: false,
       loadDotenv: false,
       dataDir: dir,
       plaidFactory: (cfg) => createPlaidClient({ ...cfg, adapter: failingAdapter }),

@@ -8,6 +8,7 @@ import { createRuntime } from '../src/runtime.js';
 import { BACKUPS_KEPT, BACKUP_FOLDER } from '../src/services/autoBackup.js';
 import { decryptBackupBuffer } from '../src/services/backups.js';
 import { checkFolder, isInside } from '../src/services/folders.js';
+import { detectInDocker } from '../src/diagnostics/index.js';
 import { needsAttention } from '../src/services/attention.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -24,6 +25,7 @@ async function setup(t, { env = {}, ...opts } = {}) {
     loadDotenv: false,
     dataDir: path.join(dir, 'data'),
     updates: null,
+    inDocker: false, // these tests may run in a container themselves
     now: () => clock.ms,
     log: () => {},
     warn: () => {},
@@ -232,6 +234,7 @@ test('folders: from another device, choosing one needs a fresh sign-in', async (
 
 test('folders: in a container, a folder that is not shared with it is refused', async (t) => {
   if (process.platform === 'win32') return t.skip('containers run Linux');
+  assert.equal(detectInDocker({ env: { PFD_DOCKER: '1' }, existsSync: () => false }), true, 'our image, on any host');
   await assert.rejects(checkFolder('/', { inDocker: true }), { code: 'FOLDER_NOT_SHARED' });
 });
 

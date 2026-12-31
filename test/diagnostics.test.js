@@ -775,6 +775,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
         SYNC_INTERVAL_HOURS: '0',
         UPDATE_CHECK: 'false',
       },
+      inDocker: false,
       loadDotenv: false,
       dataDir: dir,
       createPlaid: (cfg) => createPlaidClient({ ...cfg, adapter: createSucceedingPlaidAdapter() }),
