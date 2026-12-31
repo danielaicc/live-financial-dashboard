@@ -11,7 +11,6 @@ const LOAN_KIND_OPTIONS = [
 
 const loanMoney = (cents, currency = 'USD') =>
   (cents == null ? '—' : (cents / 100).toLocaleString('en-US', { style: 'currency', currency, maximumFractionDigits: 0 }));
-const listNames = (names) => new Intl.ListFormat('en-US').format(names);
 
 /** 57 -> "4 years 9 months" */
 function monthsText(n) {
