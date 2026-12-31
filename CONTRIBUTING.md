@@ -49,6 +49,17 @@ maintainer's approval.
 - Database changes go in a new numbered file in `src/db/migrations/`; never
   edit a migration that has already been released.
 
+## Keep the tour up to date
+
+The website, its tour video and the README pictures are made from the app
+itself every time `main` changes, so a new look shows up by itself. A new
+feature does not: add or change a scene in
+[demo/tour-scenes.mjs](demo/tour-scenes.mjs) in the same pull request. `npm
+test` fails if a page in the menu is missing from the tour.
+
+To see the result, run `npm run tour` (it needs Playwright and ffmpeg) and open
+`demo/dist/tour/tour.mp4`. `npm run tour -- calendar` makes just one scene.
+
 ## License
 
 By contributing, you agree that your contribution is licensed under the

@@ -15,6 +15,7 @@ import * as manual from '../src/services/manualEntries.js';
 import { seedDemo } from '../demo/seed.js';
 import { adaptDatabase } from '../demo/browser/sqlite-adapter.js';
 import { sha256Hex } from '../demo/browser/crypto-shim.js';
+import { SCENES, LEFT_OUT } from '../demo/tour-scenes.mjs';
 import express from '../demo/browser/express-shim.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -119,5 +120,29 @@ test('demo build produces a page that loads the demo before the app', () => {
   assert.doesNotMatch(html, /<meta name="robots" content="noindex, nofollow">/);
   assert.equal(fs.existsSync(path.join(out, 'robots.txt')), false);
   assert.ok(fs.existsSync(path.join(out, 'share.png')));
+  // The tour page lists every screen the video shows.
+  const tour = fs.readFileSync(path.join(out, 'tour/index.html'), 'utf8');
+  for (const scene of SCENES.filter((s) => s.view)) assert.ok(tour.includes(`src="${scene.id}.png"`), scene.id);
+  assert.doesNotMatch(tour, /\{\{/);
   fs.rmSync(out, { recursive: true, force: true });
+});
+
+test('every page in the menu is in the tour, or left out for a stated reason', () => {
+  const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
+  const nav = html.slice(html.indexOf('id="nav"'), html.indexOf('</nav>', html.indexOf('id="nav"')));
+  const pages = [...nav.matchAll(/data-view="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(pages.length > 5);
+  const toured = SCENES.filter((s) => s.view).map((s) => s.view);
+  const missing = pages.filter((p) => !toured.includes(p) && !LEFT_OUT[p]);
+  assert.deepEqual(missing, [], `Add a scene for ${missing.join(', ')} in demo/tour-scenes.mjs`);
+  const gone = [...toured, ...Object.keys(LEFT_OUT)].filter((p) => !pages.includes(p));
+  assert.deepEqual(gone, [], `${gone.join(', ')} is in demo/tour-scenes.mjs but no longer in the menu`);
+});
+
+test('README pictures all come from the tour', () => {
+  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+  const made = new Set([...SCENES.filter((s) => s.id).map((s) => `${s.id}.png`), 'phone.png', 'tour.gif']);
+  const used = [...readme.matchAll(/\/tour\/([\w-]+\.\w+)/g)].map((m) => m[1]);
+  assert.ok(used.length > 5);
+  for (const file of used) assert.ok(made.has(file), `${file} is in the README but the tour does not make it`);
 });

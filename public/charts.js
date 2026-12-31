@@ -348,12 +348,18 @@
     const uniqueX = [...new Map(allPts.map((p) => [p.x, p.shortLabel ?? p.label])).entries()].sort((a, b) => a[0] - b[0]);
     const maxLabels = Math.max(2, Math.floor(plotW / 72));
     const step = Math.max(1, Math.ceil(uniqueX.length / maxLabels));
+    const last = uniqueX.length - 1;
+    let shown = { x: -Infinity, lbl: null };
     uniqueX.forEach(([xv, lbl], idx) => {
-      if (idx === 0 || idx === uniqueX.length - 1 || idx % step === 0) {
-        if (idx > 0 && idx < uniqueX.length - 1 && uniqueX.length - 1 - idx < step / 2) return;
-        const anchor = idx === 0 && uniqueX.length > 1 ? 'start' : idx === uniqueX.length - 1 && uniqueX.length > 1 ? 'end' : 'middle';
-        svg.append(el('text', { x: xPos(xv), y: H - 7, 'text-anchor': anchor, class: 'axis' }, lbl));
-      }
+      if (idx !== 0 && idx !== last && idx % step !== 0) return;
+      const x = xPos(xv);
+      // Readings are not evenly spaced, so leave out any label that would
+      // repeat the one before it or run into it or into the last one.
+      if (idx !== 0 && idx !== last && (lbl === shown.lbl || lbl === uniqueX[last][1] || x - shown.x < 72 || xPos(uniqueX[last][0]) - x < 80)) return;
+      if (idx === last && idx !== 0 && x - shown.x < 80) return;
+      shown = { x, lbl };
+      const anchor = last === 0 ? 'middle' : idx === 0 ? 'start' : idx === last ? 'end' : 'middle';
+      svg.append(el('text', { x, y: H - 7, 'text-anchor': anchor, class: 'axis' }, lbl));
     });
 
     // Series polylines and interactive dots.

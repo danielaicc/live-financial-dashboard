@@ -1,7 +1,9 @@
 name: Live demo
 
-# Publishes the click-around demo (made-up data, runs fully in the browser)
-# to GitHub Pages whenever main changes.
+# Publishes the website to GitHub Pages whenever main changes: the click-around
+# demo (made-up data, runs fully in the browser), and the tour video and README
+# pictures, which are made from that same demo. If making them fails, the
+# website stays as it was.
 on:
   push:
     branches: [main]
@@ -19,7 +21,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -30,7 +32,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run demo:build
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - run: npm run tour
       - uses: actions/upload-pages-artifact@v5
         with:
           path: demo/dist
