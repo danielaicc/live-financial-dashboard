@@ -1,5 +1,6 @@
 import { currentMonth, shiftMonth } from './dashboard.js';
 import { accountsDetailed } from './reports.js';
+import { inCurrency, mainCurrency } from './currency.js';
 
 const MAX_MONTHS = 600;
 const DEFAULT_EXTRA_DELTA_CENTS = 5000;
@@ -199,9 +200,11 @@ export function cardPayoffPlan(
     throw new RangeError('Extra monthly amount must be $0 or more.');
   }
 
-  const allCards = accountsDetailed(db, environment)
-    .filter((a) => a.is_card && a.balance_cents != null && a.balance_cents > 0)
+  // One budget can only pay cards in one currency.
+  const accounts = accountsDetailed(db, environment)
     .filter((a) => !accountIds || accountIds.includes(a.id));
+  const allCards = inCurrency(accounts, mainCurrency(accounts))
+    .filter((a) => a.is_card && a.balance_cents != null && a.balance_cents > 0);
 
   if (allCards.length === 0) {
     return {

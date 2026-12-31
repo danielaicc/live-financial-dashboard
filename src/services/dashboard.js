@@ -13,6 +13,7 @@ import { listConnections } from './connections.js';
 import { explainPlaidError } from '../plaid/errors.js';
 import { localDate } from './sync.js';
 import { displayName } from './accountSettings.js';
+import { formatMoney, inCurrency, leftOutAccounts, mainCurrency } from './currency.js';
 import {
   VISIBLE_SQL,
   currentMonth,
@@ -149,6 +150,7 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
     };
   }
   const byId = new Map(accounts.map((a) => [a.id, a]));
+  const currency = mainCurrency(accounts);
   const placeholders = ids.map(() => '?').join(',');
 
   const rawSnaps = db
@@ -317,7 +319,7 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
     }
     if (!latest.size) continue;
     const rows = [...latest].map(([id, current_cents]) => ({ ...byId.get(id), current_cents }));
-    const s = balanceSheet(rows, owedToPeopleCents);
+    const s = balanceSheet(rows, owedToPeopleCents, currency);
     points.push({
       date,
       cash_cents: s.cash_cents,
@@ -340,6 +342,7 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
       // Flag accounts whose timeline starts after overall history began so step changes are explained.
       if (info.date > globalStartsOn && info.date >= windowStart && info.date <= today) {
         const acct = byId.get(acctId);
+        if (!inCurrency([acct], currency).length) continue;
         const signedDelta = acct.kind === 'liability' ? -info.cents : info.cents;
         events.push({
           date: info.date,
@@ -364,6 +367,7 @@ export function balanceHistoryDetailed(db, environment, { days = 90, accountId, 
       : null;
 
   return {
+    currency,
     points,
     starts_on: globalStartsOn,
     first_snapshot_on: firstSnapshotOn,
@@ -438,6 +442,7 @@ export function dataStatus(db, environment) {
 export function buildDashboard(db, environment, { manual = null, month, today = localDate() } = {}) {
   const thisMonth = month ? assertMonth(month) : currentMonth(today);
   const accounts = accountsWithGroups(db, environment);
+  const currency = mainCurrency(accounts);
   const manualSummary = manual ? manual.manualEntriesSummary(db) : null;
   const sheet = balanceSheet(accounts, manualSummary?.loansOutstandingCents ?? 0);
 
@@ -463,12 +468,18 @@ export function buildDashboard(db, environment, { manual = null, month, today = 
   }
   if (!accounts.length) notices.push({ level: 'info', message: 'No accounts linked yet.' });
   if (environment === 'sandbox') notices.push({ level: 'info', message: 'Sandbox mode: this is Plaid test data, not real accounts.' });
+  const leftOut = leftOutAccounts(accounts, currency);
+  if (leftOut.length) {
+    const list = leftOut.map((a) => `${a.name} (${a.balance_cents == null ? a.currency : formatMoney(a.balance_cents, a.currency)})`).join(', ');
+    notices.push({ level: 'warning', message: `Totals are in ${currency} and leave out accounts in other currencies: ${list}.` });
+  }
   if (!manual) notices.push({ level: 'info', message: 'Manual entries (loans and gifts) are not installed yet.' });
 
   return {
     as_of: today,
     month: thisMonth,
     environment,
+    currency,
     balance_sheet: sheet,
     this_month: {
       income_cents: current.income_cents,
@@ -491,6 +502,7 @@ export function buildDashboard(db, environment, { manual = null, month, today = 
       institution: a.institution_name ?? 'Your own account',
       mask: a.mask,
       group: a.group,
+      currency: a.currency,
       balance_cents: a.current_cents,
       available_cents: a.available_cents,
       credit_limit_cents: a.credit_limit_cents,

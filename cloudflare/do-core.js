@@ -28,6 +28,7 @@ import {
   revokeClient,
   secretsEqual,
 } from './mcp-handler.js';
+import { createSampleDataClient } from './sample.js';
 import { createUpdateChecker, normalizeGithubRepo } from '../src/updatesCore.js';
 import { createUpdateActionRoutes, createUpdateActionService } from '../src/updates/service.js';
 import { APP_DEPLOY_REPO, APP_REPO, APP_VERSION } from './stubs/package-info.js';
@@ -292,6 +293,7 @@ export function createDashboardController(
   ensureMcpAuthTables(db);
   const store = createDoSettingsStore(db);
   const rateLimiter = createLoginRateLimiter({ now });
+  const sampleData = createSampleDataClient(env.DASHBOARD_DO);
   const addressSuggester = createAddressSuggester({ fetchImpl, now });
   const updateCheckEnabled = parseBoolEnv(env.UPDATE_CHECK) !== false;
   const effectiveDeployRepo =
@@ -940,6 +942,7 @@ export function createDashboardController(
       refreshProperty: (id, opts) => rentcastService.refreshProperty(db, cfg.plaidEnv, id, opts),
       addressSuggest: (q, opts) => addressSuggester.suggest(q, opts),
       updates,
+      sampleData,
       version: APP_VERSION,
       preAuthRoutes: [(targetApp) => targetApp.use(mcpMiddleware)],
       routes: [

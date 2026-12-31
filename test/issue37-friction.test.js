@@ -256,13 +256,7 @@ test('Issue #37 browser: Import without dropping twice and linked-account "Impor
       input.files = dt.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
-    await cdp.waitFor(`document.querySelector('#im-previews .import-card button.primary')?.textContent?.includes('Choose an account first')`);
-
-    // Click inline "+ Add account" button inside the preview card and submit
-    await cdp.evalJs(`(() => {
-      const btn = [...document.querySelectorAll('#im-previews .import-card button')].find((b) => b.textContent.includes('Add account'));
-      btn.click();
-    })()`);
+    // With no accounts yet, the form to add one is already open in the preview card. Fill it in and submit.
     await cdp.waitFor(`document.querySelector('#im-previews .import-inline-add input[name="name"]') != null`);
     await cdp.evalJs(`(() => {
       const form = document.querySelector('#im-previews .import-inline-add');

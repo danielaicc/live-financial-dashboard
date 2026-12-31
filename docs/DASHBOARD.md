@@ -71,6 +71,20 @@ account picker.
 hand: a loan is to be paid back (what is still owed counts as debt), a gift
 is not.
 
+**Welcome.** An empty dashboard opens with three choices: add a bank file,
+connect a bank, or look around with sample data. After the first account, a
+short list shows what is left to set up. Skip or hide it and it stays away.
+
+**Sample data.** A made-up household, for one browser tab at a time. It lives in
+a separate throwaway database, so nothing you click changes your own data, and
+other tabs, syncing and AI apps keep using your real data. Click **Exit sample
+data** to leave.
+
+**More than one currency.** Totals use one currency: US dollars if any of the
+chosen accounts is in dollars, otherwise the most common one. Accounts in other
+currencies are named above the totals and left out of them. Nothing is
+converted. Choose one of those accounts by itself to see its own totals.
+
 **Import.** Add transactions from files you download from your bank, and
 add accounts for banks you have not linked ([IMPORT.md](IMPORT.md)).
 
@@ -117,6 +131,11 @@ recognized, and how duplicates are avoided.
   `interestReport`, `accountsDetailed`). The classification rules
   (`IS_INTEREST`, `IS_FEE`, `IS_TRANSFER`, ...) are SQL snippets at the top.
 - Nicknames and groups: `src/services/accountSettings.js`.
+- First run: `public/welcome.js`. Sample data: `public/sample-data.js` marks the
+  tab's requests with `X-Sample-Data: 1`; `src/app.js` sends marked requests to
+  the app made by `src/sample/app.js` (in memory with Node, a second Durable
+  Object on Cloudflare).
+- Which accounts count toward totals: `src/services/currency.js`.
 - Card details from Plaid Liabilities: `src/services/liabilities.js`, called
   from `syncConnection`. It never fails the regular sync. Status per
   connection is in `connections.liabilities_status`.
