@@ -138,6 +138,11 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
     if (have(24)) tx(cashback, d(24), -(38 + (13 - back) * 2.3 + rnd() * 6), 'PURCHASE INTEREST CHARGE', null, 'BANK_FEES', 'BANK_FEES_INTEREST_CHARGE');
     if (back === 6 && have(3)) tx(travel, d(3), -95, 'ANNUAL MEMBERSHIP FEE', null, 'BANK_FEES', 'BANK_FEES_OTHER_BANK_FEES');
   }
+  // A few the bank could not sort, so the "To check" list has something in it.
+  const ago = (days) => iso(new Date(+TODAY - days * 864e5));
+  tx(travel, ago(3), -64.2, 'TST* HOLLOW OAK 2210', null, null, null);
+  tx(travel, ago(31), -48.75, 'TST* HOLLOW OAK 1987', null, null, null);
+  tx(checking, ago(9), -120, 'PINE STREET STUDIO 0093', null, null, null);
   const loan = addManualEntry(db, { type: 'loan', date: iso(new Date(TODAY - 150 * 864e5)), amount: '2400', counterparty: 'Jordan', description: 'Car repair', category: 'TRANSPORTATION' });
   addRepayment(db, loan.id, { amount: '900', date: iso(new Date(TODAY - 40 * 864e5)) });
   addManualEntry(db, { type: 'gift', date: iso(new Date(TODAY - 60 * 864e5)), amount: '500', counterparty: 'Aunt Riley', description: 'Birthday gift', category: 'TRANSFER_IN' });

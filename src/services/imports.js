@@ -27,6 +27,7 @@
  * transactions with the same description were categorized as, then by the
  * bank's own category column and simple rules.
  */
+import { applyRules } from './corrections.js';
 import crypto from 'node:crypto';
 
 export class ImportError extends Error {}
@@ -690,6 +691,7 @@ export function commitImport(db, { filename, content, parsed, plan }) {
       ).changes;
     }
     db.prepare('UPDATE import_batches SET added = ? WHERE id = ?').run(added, batchId);
+    applyRules(db, { importBatchId: batchId });
     return { batch_id: Number(batchId), added };
   })();
 }

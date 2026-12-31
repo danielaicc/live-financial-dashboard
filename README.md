@@ -16,6 +16,8 @@ all your accounts and transactions in one place.
 - **See the big picture:** net worth, cash, card balances, spending by
   category and merchant, income, interest and fees, month by month.
 - **Reports** over any dates with filters and a CSV download.
+- **Categories you can fix.** Tap a wrong category, change it, and choose
+  "always do this" for that shop. Syncs never undo it, and you can.
 - **Cards:** how much of each limit is used, APR, minimum payment and due
   date (when your bank shares them), and what interest is costing you.
 - **Short names and groups** for your accounts, and a place to note **loans

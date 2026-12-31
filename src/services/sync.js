@@ -1,15 +1,15 @@
 import { PlaidApiError, REAUTH_ERROR_CODES } from '../plaid/client.js';
 import { fillInstitutionInfo } from './connections.js';
 import { syncLiabilities } from './liabilities.js';
+import { localDate } from './localDate.js';
+import { applyRules, carryCorrections } from './corrections.js';
+
+export { localDate };
 
 const LIABILITY_TYPES = new Set(['credit', 'loan']);
 const MAX_PAGINATION_RESTARTS = 3;
 
 export const toCents = (value) => (value === null || value === undefined ? null : Math.round(value * 100));
-
-/** Today's date (YYYY-MM-DD) in the server's local time zone. */
-export const localDate = (d = new Date()) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /**
  * Pulls the latest accounts, balances and transactions for one connection
@@ -215,6 +215,14 @@ function applyTransactionPages(db, connectionId, pages, { preserveRemoved = fals
   );
 
   const counts = { added: 0, modified: 0, removed: 0, skipped: 0 };
+  const saved = new Set();
+  // A pending transaction comes back under a new id once it posts, and the old
+  // one is removed. Read its corrections first so they move across.
+  const moveCorrections = carryCorrections(
+    db,
+    connectionId,
+    pages.flatMap((p) => [...p.added, ...p.modified])
+  );
   const save = (t) => {
     const account = accountIdFor.get(connectionId, t.account_id);
     if (!account) {
@@ -238,6 +246,7 @@ function applyTransactionPages(db, connectionId, pages, { preserveRemoved = fals
       pendingTransactionId: t.pending_transaction_id ?? null,
       rawJson: JSON.stringify(t),
     });
+    saved.add(t.transaction_id);
     return true;
   };
 
@@ -248,5 +257,7 @@ function applyTransactionPages(db, connectionId, pages, { preserveRemoved = fals
       for (const r of page.removed) counts.removed += remove.run(r.transaction_id, connectionId).changes;
     }
   }
+  moveCorrections();
+  if (saved.size) applyRules(db, { providerIds: [...saved] });
   return counts;
 }

@@ -41,6 +41,27 @@ import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
 import { cardPayoffPlan } from './services/payoff.js';
+import {
+  CorrectionError,
+  accountsForTyping,
+  addTransaction,
+  confirmCategories,
+  correctTransaction,
+  deleteRule,
+  deleteTransaction,
+  listChanges,
+  listRules,
+  orderRules,
+  previewRule,
+  previewRules,
+  resetCategory,
+  saveRule,
+  toCheck,
+  transactionForFixing,
+  undoChange,
+  updateTransaction,
+} from './services/corrections.js';
+import { CATEGORY_OPTIONS } from './services/classification.js';
 import { balanceHistoryDetailed } from './services/dashboard.js';
 import {
   ESTIMATE_STRATEGIES,
@@ -405,6 +426,70 @@ export function createApp({
     res.json({ transactions: listTransactions(db, env, { accountId, from, to, limit, offset }) });
   });
 
+  // --- Fixing categories, names and notes ------------------------------------
+  // Rules, the "to check" list and recent changes, for the Categories page.
+  app.get('/api/corrections', (req, res) => {
+    res.json({
+      to_check: toCheck(db, env),
+      rules: listRules(db),
+      changes: listChanges(db),
+      typing_accounts: accountsForTyping(db),
+    });
+  });
+
+  app.post('/api/corrections/confirm', (req, res) => {
+    res.json(confirmCategories(db, env, req.body?.transaction_ids));
+  });
+
+  app.post('/api/corrections/:id/undo', (req, res) => {
+    res.json(undoChange(db, req.params.id));
+  });
+
+  app.post('/api/category-rules', (req, res) => {
+    res.status(201).json(saveRule(db, req.body ?? {}));
+  });
+
+  // What a rule would change among transactions already here; saves nothing.
+  app.post('/api/category-rules/preview', (req, res) => {
+    res.json(previewRule(db, env, req.body ?? {}, { id: req.body?.id }));
+  });
+
+  app.post('/api/category-rules/order', (req, res) => {
+    res.json({ ...orderRules(db, req.body?.ids), rules: listRules(db) });
+  });
+
+  app.post('/api/category-rules/:id/update', (req, res) => {
+    res.json(saveRule(db, req.body ?? {}, { id: req.params.id }));
+  });
+
+  app.post('/api/category-rules/:id/delete', (req, res) => {
+    res.json(deleteRule(db, req.params.id));
+  });
+
+  app.post('/api/transactions', (req, res) => {
+    res.status(201).json({ transaction: addTransaction(db, env, req.body ?? {}) });
+  });
+
+  app.get('/api/transactions/:id', (req, res) => {
+    res.json(transactionForFixing(db, env, req.params.id));
+  });
+
+  app.post('/api/transactions/:id/correct', (req, res) => {
+    res.json(correctTransaction(db, env, req.params.id, req.body ?? {}));
+  });
+
+  app.post('/api/transactions/:id/reset-category', (req, res) => {
+    res.json(resetCategory(db, env, req.params.id));
+  });
+
+  app.post('/api/transactions/:id/update', (req, res) => {
+    res.json({ transaction: updateTransaction(db, env, req.params.id, req.body ?? {}) });
+  });
+
+  app.post('/api/transactions/:id/delete', (req, res) => {
+    res.json(deleteTransaction(db, env, req.params.id));
+  });
+
   // Manual entries (loans and gifts that never pass through a linked account).
   // Changes are JSON POSTs, like everything else that changes data.
   app.get('/api/manual-entries', (req, res) => {
@@ -509,6 +594,7 @@ export function createApp({
       hidden_accounts: all.filter((a) => a.is_hidden),
       groups: listGroups(db),
       categories: categoriesInUse(db, env),
+      category_options: CATEGORY_OPTIONS,
       report_types: REPORT_TYPES,
       account_kinds: Object.entries(ACCOUNT_KINDS).map(([value, k]) => ({ value, label: k.label })),
     });
@@ -636,7 +722,7 @@ export function createApp({
     already_imported: plan?.already_imported ?? null,
     already_synced: plan?.already_synced ?? null,
     synced_range_unmatched: plan?.synced_range_unmatched ?? null,
-    sample: (plan?.new ?? []).slice(0, 15).map(({ key, fitid, ...r }) => r),
+    sample: previewRules(db, plan?.account.id, (plan?.new ?? []).slice(0, 15).map(({ key, fitid, ...r }) => r)),
   });
 
   app.post('/api/import/preview', (req, res) => {
@@ -815,6 +901,9 @@ export function createApp({
     if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400 && 'body' in err)) {
       console.error(err.name || 'SyntaxError');
       return res.status(400).json({ error: 'Invalid JSON request body.' });
+    }
+    if (err instanceof CorrectionError) {
+      return res.status(err.status).json({ error: err.message });
     }
     if (err instanceof PropertyError) {
       return res.status(err.status || 400).json({ error: err.message, code: err.code });

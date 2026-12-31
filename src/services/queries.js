@@ -1,3 +1,5 @@
+import { CORRECTED_TRANSACTIONS } from './classification.js';
+
 /** Accounts with their most recent balance. */
 export function listAccounts(db, environment, { includeHidden = false } = {}) {
   const hiddenClause = includeHidden ? '' : 'a.is_hidden = 0 AND ';
@@ -38,8 +40,8 @@ export function listTransactions(db, environment, { accountId, from, to, limit =
     .prepare(
       `SELECT t.id, t.account_id, a.name AS account_name, COALESCE(NULLIF(c.nickname, ''), c.institution_name, a.manual_institution) AS institution_name, t.date, t.amount_cents,
               t.currency, t.description, t.merchant_name, t.category_primary, t.category_detailed,
-              t.pending, t.source
-         FROM transactions t
+              t.pending, t.source, t.category_source, t.note
+         FROM ${CORRECTED_TRANSACTIONS} t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN connections c ON c.id = a.connection_id
         WHERE ${where.join(' AND ')}

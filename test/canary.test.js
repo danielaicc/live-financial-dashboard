@@ -21,6 +21,7 @@ import {
   createSucceedingPlaidAdapter,
   runFullCanarySweep,
 } from './canary.js';
+import { correctionRouteCases } from './corrections-canary.js';
 
 function mkTmpDir(prefix = 'pfd-canary-ok-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -324,6 +325,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         markers,
         requireExpectedStatus: true,
         routeCases: {
+          ...correctionRouteCases(db),
           'GET /healthz': { expectedStatus: 200 },
           'GET /api/session': { expectedStatus: 200 },
           'POST /login': {
@@ -699,7 +701,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 92, `expected all 92 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 106, `expected all 106 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

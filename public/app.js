@@ -264,7 +264,8 @@ async function apiWithStepUp(path, body, { actionPhrase } = {}) {
 // ---------------------------------------------------------------------------
 // Toasts and dialogs (instead of the browser's alert/confirm/prompt)
 
-function showMessage(text, isError = false) {
+/** `action` ({ label, run }) adds a button to the message, such as Undo. */
+function showMessage(text, isError = false, action = null) {
   if (!text) return;
   const box = $('toasts');
   const isPhone = window.matchMedia('(max-width: 720px)').matches;
@@ -274,11 +275,12 @@ function showMessage(text, isError = false) {
   };
   const toast = h('div', { class: `toast${isError ? ' error' : ''}`, role: isError ? 'alert' : null },
     icon(isError ? 'alert' : 'check'), h('p', { text }),
+    action ? h('button', { type: 'button', class: 'toast-action', text: action.label, onclick: () => { close(); action.run(); } }) : null,
     h('button', { type: 'button', 'aria-label': 'Dismiss', onclick: close }, icon('x')));
   box.append(toast);
   const maxToasts = isPhone ? 1 : 3;
   while (box.children.length > maxToasts) box.firstChild.remove();
-  const duration = isError ? (isPhone ? 5500 : 9000) : 4500;
+  const duration = isError ? (isPhone ? 5500 : 9000) : action ? 9000 : 4500;
   setTimeout(close, duration);
 }
 
@@ -617,7 +619,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 // Routing
 
 const VIEW_TITLES = {
-  overview: 'Overview', reports: 'Reports', interest: 'Interest & fees', cards: 'Accounts & groups',
+  overview: 'Overview', reports: 'Reports', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
   assets: 'Assets & home', credit: 'Credit profile', loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
@@ -646,6 +648,7 @@ function go(view, params = {}, { replace = false } = {}) {
 const VIEWS = {
   overview: renderOverview,
   reports: renderReports,
+  categories: renderCategories,
   interest: renderInterest,
   cards: renderCards,
   assets: renderAssets,
@@ -663,7 +666,7 @@ async function route() {
   const { view, params } = parseHash();
   const canDiagnostics = Boolean(status?.capabilities?.diagnostics);
   const name = VIEWS[view] && (view !== 'diagnostics' || canDiagnostics) ? view : 'overview';
-  const navActive = name === 'diagnostics' ? 'settings' : name;
+  const navActive = name === 'diagnostics' ? 'settings' : name === 'categories' ? 'reports' : name;
   const token = ++routeToken;
   const switching = currentView !== name;
   const show = () => {
@@ -1447,11 +1450,10 @@ function openTransactionSheet(t, triggerEl = null) {
   const fullDate = t.date
     ? new Date(`${t.date}T12:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
     : '—';
-  const kindLabels = { spending: 'Spending', income: 'Income', interest: 'Interest charge', fee: 'Bank fee', transfer: 'Transfer / payment' };
-  const primaryCat = t.kind === 'interest' ? 'Interest'
-    : t.kind === 'fee' ? `Fee · ${category((t.category_detailed || '').replace('BANK_FEES_', ''))}`
-      : category(t.category_primary);
-  const detailedCat = t.category_detailed ? category(t.category_detailed) : '';
+  const kindLabels = { spending: 'Spending', income: 'Income', interest: 'Interest charge', fee: 'Bank fee', transfer: 'Transfer / payment', excluded: 'Left out of totals' };
+  const primaryCat = transactionCategoryText(t);
+  const byBank = !t.category_source || t.category_source === 'bank';
+  const detailedCat = byBank && t.category_detailed ? category(t.category_detailed) : '';
   const catDisplay = detailedCat && detailedCat.toLowerCase() !== primaryCat.toLowerCase()
     ? `${primaryCat} · ${detailedCat}` : primaryCat;
   const acctText = t.institution_name && t.account_name && !t.account_name.toLowerCase().includes(t.institution_name.toLowerCase())
@@ -1469,13 +1471,18 @@ function openTransactionSheet(t, triggerEl = null) {
     ['Description', t.description || '—'],
     ['Date', t.date ? `${fullDate} (${t.date})` : '—'],
     ['Account', acctText || '—'],
-    ['Category', catDisplay || 'Uncategorized'],
+    ['Category', h('span', {}, catDisplay || 'Uncategorized', t.id ? h('button', {
+      type: 'button', class: 'link-btn tx-fix', text: 'Change', 'aria-label': 'Change category',
+      onclick: () => { const id = t.id; txDlg.close(); openFixTransaction(id); },
+    }) : null)],
+    byBank || t.source === 'manual' ? null : ['Bank’s category', categoryName(t.bank_category_detailed || t.bank_category_primary)],
+    t.note ? ['Note', t.note] : null,
     ['Type', kindLabels[t.kind] || 'Transaction'],
     ['Status', t.pending ? 'Pending (may still change)' : 'Posted'],
-    ['Source', t.source === 'import' ? 'Imported from bank file' : 'Synced from bank'],
-  ];
+    ['Source', t.source === 'import' ? 'Imported from bank file' : t.source === 'manual' ? 'Added by hand' : 'Synced from bank'],
+  ].filter(Boolean);
   const dl = $('tx-dlg-fields');
-  dl.replaceChildren(...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]));
+  dl.replaceChildren(...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', {}, v)]));
 
   const searchTerm = (t.merchant_name || t.description || '').trim();
   const actions = [];
@@ -1504,9 +1511,7 @@ function openTransactionSheet(t, triggerEl = null) {
 function renderTxRows(tbody, transactions, cols, emptyText, { append = false } = {}) {
   if (!transactions.length && !append) return emptyRow(tbody, cols, emptyText);
   const rows = transactions.map((t) => {
-    const kind = t.kind === 'interest' ? 'Interest'
-      : t.kind === 'fee' ? `Fee · ${category((t.category_detailed || '').replace('BANK_FEES_', ''))}`
-        : category(t.category_primary);
+    const kind = transactionCategoryText(t);
     const isIn = t.amount_cents > 0;
     const btn = h('button', {
       type: 'button',
@@ -1519,8 +1524,9 @@ function renderTxRows(tbody, transactions, cols, emptyText, { append = false } =
       onclick: (e) => { if (!e.target.closest('button, a')) openTransactionSheet(t, btn); },
     },
       cell(shortDate(t.date)),
-      cell(h('span', {}, btn, t.pending ? h('span', { class: 'pending-tag', text: 'Pending' }) : null), 'desc'),
-      cell(h('span', { class: 'cat', style: `--cat-color:${t.kind === 'interest' || t.kind === 'fee' ? 'var(--c-interest)' : catColor(t.category_primary)}`, text: kind })),
+      cell(h('span', {}, btn, t.pending ? h('span', { class: 'pending-tag', text: 'Pending' }) : null,
+        t.note ? h('small', { class: 'tx-note', text: t.note }) : null), 'desc'),
+      cell(h('button', { type: 'button', class: 'row-link cat', 'aria-label': `Change category: ${kind}`, onclick: () => openFixTransaction(t.id), style: `--cat-color:${t.kind === 'interest' || t.kind === 'fee' ? 'var(--c-interest)' : catColor(t.category_primary)}`, text: kind })),
       cell(t.account_name),
       cell(`${isIn ? '+' : ''}${money(t.amount_cents, t.currency)}`, isIn ? 'num pos' : 'num'));
     tr.title = t.description;
@@ -7303,6 +7309,7 @@ let paletteTxResults = { query: '', transactions: [], total: 0 };
 const VIEW_KEYWORDS = {
   overview: 'home dashboard summary balance net worth',
   reports: 'transactions search history filter spending budget export csv download',
+  categories: 'fix correct wrong category rules rename merchant notes check',
   interest: 'apr fees charges finance credit card',
   cards: 'accounts groups nickname limits credit cards',
   assets: 'home real estate house property equity valuation',
@@ -7328,7 +7335,7 @@ function paletteSource() {
   const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
     if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
-    add('Go to', title, { overview: 'overview', reports: 'reports', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
+    add('Go to', title, { overview: 'overview', reports: 'reports', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
       () => go(view), { keywords: VIEW_KEYWORDS[view] || '', warm: view === 'overview' ? overviewUrl('all') : view === 'credit' ? '/api/credit-profile' : null });
   }
   for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`) });
@@ -7360,6 +7367,7 @@ function paletteSource() {
     add('Actions', 'Pull full bank history', 'sync', () => pullFullHistory(), { keywords: 'backfill timeline transactions plaid history' });
   }
   add('Actions', 'Export transactions (CSV)', 'download', () => triggerCsvDownload(), { keywords: 'export csv download spreadsheet transactions report' });
+  add('Actions', 'Add a transaction by hand', 'plus', () => openTypedTransaction(), { keywords: 'cash manual spent expense' });
   add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid connect' });
   if (versionInfo?.checking) add('Actions', 'Check for updates', 'info', () => checkForUpdatesNow(), { keywords: 'version release upgrade' });
   add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });
