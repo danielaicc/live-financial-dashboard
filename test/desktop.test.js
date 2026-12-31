@@ -318,6 +318,14 @@ test('README download links match the files a release must contain', () => {
   }
 });
 
+test('publishing the Docker image asks for permission to write packages where it runs', () => {
+  const docker = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'docker.yml'), 'utf8');
+  const [before, publish] = docker.split(/^  publish:$/m);
+  assert.equal(/packages:\s*write|docker login|--push/.test(before), false, 'trial builds must not be able to publish');
+  assert.match(publish, /if: inputs\.version != ''/);
+  assert.match(publish, /packages:\s*write/);
+});
+
 test('the Cloudflare deploy page asks only for the password', () => {
   const example = fs.readFileSync(path.join(ROOT_DIR, '.env.example'), 'utf8');
   assert.deepEqual(example.match(/^[A-Z_]+(?==)/gm), ['APP_PASSWORD']);
