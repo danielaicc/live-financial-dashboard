@@ -199,8 +199,8 @@ set `MCP_ENABLED=false` and restart.
 
 To add a ready-made prompt, add an entry to `PROMPTS` in `src/mcp/prompts.js`.
 
-Placeholders already exist for what's next: `budgets` and `alerts` in the
-dashboard data say `installed: false`, and the `investments` group already
+`alerts` in the dashboard data lists what the Overview shows under Needs
+attention. A placeholder exists for what's next: `budgets` says `installed: false`, and the `investments` group already
 counts brokerage accounts toward net worth once linked.
 
 Code map: `src/mcp/tools.js` (tools), `src/mcp/prompts.js` (prompts),

@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 jobs:
-  image:
+  trial:
     name: Docker image
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -41,9 +41,21 @@ jobs:
           echo "The dashboard did not answer within 30 seconds." >&2
           exit 1
 
-      - name: Publish for Intel/AMD and ARM computers
-        if: inputs.version != ''
-        env:
+  # A separate job, so that only a real release can write packages. The
+  # permission has to be asked for here as well as in release.yml: the
+  # read-only default above would otherwise take it away again.
+  publish:
+    name: Publish for Intel/AMD and ARM computers
+    needs: trial
+    if: inputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |

@@ -382,6 +382,23 @@ main { min-width: 0; padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-ins
 .upcoming.cal-recurring li { grid-template-columns: minmax(0, 1fr) auto auto; }
 .pay-actions { display: flex; gap: 4px; }
 
+/* ---------- Needs attention ---------- */
+.attention { margin-bottom: 16px; }
+.at-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-bottom: 10px; font-size: 13.5px; }
+.at-head h2 { margin: 0; }
+.at-head h2:focus { outline: none; }
+.at-head #at-choose { margin-left: auto; }
+.at-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+.at-list[hidden] { display: none; }
+.at-card { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; align-content: space-between; padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.at-card > .icon { margin-top: 1px; color: var(--accent-text); }
+.at-card.warning > .icon { color: var(--warn); }
+.at-card.urgent > .icon { color: var(--neg); }
+.at-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.at-text span { font-size: 13px; color: var(--muted); }
+.at-actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: 4px; }
+.ask-check { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 14px; cursor: pointer; }
+
 /* ---------- Calendar ---------- */
 .cal-head { display: flex; align-items: center; gap: 4px; margin-bottom: 12px; }
 .cal-head h2 { margin: 0; flex: 0 1 10.5em; text-align: center; font-size: 1.05rem; }

@@ -10,7 +10,13 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: [package.json]
+    # The workflow files are listed so that merging a fix for a release that
+    # failed tries it again. A version that is already out is skipped.
+    paths:
+      - package.json
+      - .github/workflows/release.yml
+      - .github/workflows/desktop.yml
+      - .github/workflows/docker.yml
   workflow_dispatch:
 
 permissions:
