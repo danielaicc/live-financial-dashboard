@@ -3,6 +3,7 @@
 import { addManualEntry, addRepayment } from '../src/services/manualEntries.js';
 import { saveGroup, setNickname } from '../src/services/accountSettings.js';
 import { addCreditFactors, addCreditScore } from '../src/services/creditProfile.js';
+import { addScheduledPayment } from '../src/services/upcoming.js';
 import { addPropertyValuation, createProperty } from '../src/services/properties.js';
 
 /** Fills an empty, migrated database with about 14 months of invented activity ending today. */
@@ -122,6 +123,7 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
     if (have(10)) tx(checking, d(10), -400, 'Online Transfer to Savings', null, 'TRANSFER_OUT', 'TRANSFER_OUT_ACCOUNT_TRANSFER'), tx(savings, d(10), 400, 'Online Transfer from Checking', null, 'TRANSFER_IN', 'TRANSFER_IN_ACCOUNT_TRANSFER');
     if (have(28)) tx(savings, d(28), 58 + rnd() * 8, 'INTEREST PAYMENT', null, 'INCOME', 'INCOME_INTEREST_EARNED');
     if (have(12)) tx(checking, d(12), -112.4, 'SAFEHARBOR AUTO INSURANCE', 'SafeHarbor Insurance', 'GENERAL_SERVICES', 'GENERAL_SERVICES_INSURANCE');
+    if (have(19)) tx(travel, d(19), -11.99, 'TUNEBOX MUSIC SUBSCRIPTION', 'Tunebox Music', 'ENTERTAINMENT', 'ENTERTAINMENT_MUSIC_AND_AUDIO');
     for (const [key, list] of Object.entries(M)) {
       const count = Math.round(FREQ[key] * season * (days / 30) * (0.8 + rnd() * 0.4));
       for (let i = 0; i < count; i++) {
@@ -141,6 +143,8 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
   const loan = addManualEntry(db, { type: 'loan', date: iso(new Date(TODAY - 150 * 864e5)), amount: '2400', counterparty: 'Jordan', description: 'Car repair', category: 'TRANSPORTATION' });
   addRepayment(db, loan.id, { amount: '900', date: iso(new Date(TODAY - 40 * 864e5)) });
   addManualEntry(db, { type: 'gift', date: iso(new Date(TODAY - 60 * 864e5)), amount: '500', counterparty: 'Aunt Riley', description: 'Birthday gift', category: 'TRANSFER_IN' });
+
+  addScheduledPayment(db, { name: 'Car registration', amount: '145', frequency: 'yearly', first_date: iso(new Date(+TODAY + 9 * 864e5)) });
 
   // Invented credit score history (9 months) and 2 report-factor snapshots.
   const expSeries = [712, 718, 716, 725, 731, 736, 740, 744, 748];

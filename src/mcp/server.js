@@ -26,8 +26,9 @@ import { displayName, listGroups, resolveAccountIds } from '../services/accountS
 import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../services/reports.js';
 import { cardPayoffPlan } from '../services/payoff.js';
 import { getCreditProfile } from '../services/creditProfile.js';
+import { upcomingPayments } from '../services/upcoming.js';
 import { readPackageInfo } from '../updates.js';
-import { dashboardMarkdown, dollarsToCents, money, toDollars } from './format.js';
+import { dashboardMarkdown, dollarsToCents, money, toDollars, upcomingSummary } from './format.js';
 import { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE, dashboardHtml } from './ui.js';
 
 export const SERVER_NAME = 'personal-finance-dashboard';
@@ -39,6 +40,7 @@ const INSTRUCTIONS = `The owner's personal finance data, from their own self-hos
 - Cards have short names (nicknames) and the owner can group accounts (e.g. "Business cards"). Tools that take \`account\` accept a nickname, the last 4 digits, the bank name or an id; \`group\` takes a group name.
 - For credit cards (balance, limit, how much of the limit is used, APR, minimum payment, due date, interest paid), call card_details. For credit scores, score trend, live utilization, and credit-report factors, call credit_profile. For interest and fees over time, call interest_report. For any filtered report over dates, accounts, groups, categories or types (spending, income, interest, fees, transfers), call report.
 - APRs, minimum payments and due dates come from the bank through Plaid and may be missing until the owner turns on "interest rates" in the app's Settings; interest actually charged is always available from transactions.
+- For what is due and when (bills, subscriptions, card and loan payments, expected paychecks), call upcoming_payments. Repeating payments are worked out from past transactions, so call their dates and amounts expected, not certain.
 - Amounts are US dollars. For transactions, positive = money in, negative = money out. Debt balances are positive amounts owed.
 - Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
 - Mortgages are counted in loans and property values in real_estate so home equity is never double-counted.
@@ -426,6 +428,25 @@ export async function createMcpServer({ db, environment, manual, today } = {}) {
           `smallest balance first (snowball) pays off in ${sb.months} months (${sb.debt_free_month}, ${money(sb.total_interest_cents)} interest). ${plan.disclaimer}`;
       }
       return result(plan, summary);
+    }
+  );
+
+  server.registerTool(
+    'upcoming_payments',
+    {
+      title: 'Upcoming payments',
+      description:
+        'What is due and when: card due dates, bills, subscriptions, loan payments and paychecks expected between two dates (default: the next 30 days), what was already paid, and the list of regular bills with their monthly cost.',
+      inputSchema: {
+        from: date.optional().describe('First day, YYYY-MM-DD (default: today)'),
+        to: date.optional().describe('Last day, YYYY-MM-DD (default: 30 days in all)'),
+      },
+      annotations: { title: 'Upcoming payments', ...READ_ONLY },
+    },
+    async ({ from, to }) => {
+      const today = todayFn();
+      const u = upcomingPayments(db, environment, { from: from ?? (to && to < today ? to : today), to, today });
+      return result(u, upcomingSummary(u));
     }
   );
 

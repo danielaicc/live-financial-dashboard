@@ -62,3 +62,15 @@ export function dashboardMarkdown(d) {
   lines.push('', `Data last synced: ${d.data_status.last_synced_at ?? 'never'}.`);
   return lines.join('\n');
 }
+
+/** One-paragraph summary of upcoming payments, for agents that only read text. */
+export function upcomingSummary(u) {
+  const parts = [
+    `${u.from} to ${u.to}, still to come: ${money(u.totals.due_cents)} from bank accounts, ` +
+      `${money(u.totals.charged_to_cards_cents)} charged to cards, ${money(u.totals.income_cents)} expected in.`,
+  ];
+  if (u.totals.unknown_amount_count) parts.push(`${u.totals.unknown_amount_count} card payment(s) have no amount yet.`);
+  const overdue = u.items.filter((i) => i.status === 'overdue');
+  if (overdue.length) parts.push(`Overdue: ${overdue.map((i) => i.name).join(', ')}.`);
+  return parts.join(' ');
+}
