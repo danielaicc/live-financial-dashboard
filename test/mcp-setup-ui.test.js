@@ -6,6 +6,7 @@ import path from 'node:path';
 import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { createRuntime } from '../src/runtime.js';
+import { TOOLS } from '../src/mcp/core.js';
 import { createFakePlaid } from './fake-plaid.js';
 import { createCdpClient, requireChrome } from './cdp-helper.js';
 
@@ -115,6 +116,29 @@ test('Issue #76 browser UI: toggle, tabs/copy cards, one-time token cleared on r
   await cdp.evalJs(`document.getElementById('mcp-toggle').click()`);
   await cdp.waitFor(`document.getElementById('mcp-state-badge')?.textContent === 'On'`);
 
+  // 3b. The Connect Claude button carries the documented link with this dashboard's address.
+  const connect = await cdp.evalJs(`(() => {
+    const a = document.getElementById('ai-connect-claude');
+    return {
+      href: a.href, target: a.target, rel: a.rel,
+      prompts: [...document.querySelectorAll('#ai-prompts [data-prompt]')].map((li) => li.dataset.prompt),
+      tools: [...document.querySelectorAll('.mcp-tools-list code')].map((c) => c.textContent),
+      moreOpen: document.getElementById('mcp-more').open,
+    };
+  })()`);
+  const link = new URL(connect.href);
+  assert.equal(link.origin + link.pathname, 'https://claude.ai/customize/connectors');
+  assert.deepEqual(Object.fromEntries(link.searchParams), {
+    modal: 'add-custom-connector',
+    connectorName: 'Finances',
+    connectorUrl: 'https://ui-mcp.onrender.com/mcp',
+  });
+  assert.equal(connect.target, '_blank');
+  assert.match(connect.rel, /noopener/);
+  assert.deepEqual(connect.prompts, ['monthly_review', 'find_waste', 'prepare_for_taxes']);
+  assert.deepEqual(connect.tools, TOOLS.map((x) => x.name), 'the page lists exactly the tools the server has');
+  assert.equal(connect.moreOpen, false, 'manual setup stays out of the way');
+
   // 4. Verify CLI and stdio tabs contain exact URL and stdio.js path.
   await cdp.evalJs(`document.getElementById('mcp-tab-cli').click()`);
   await cdp.waitFor(`Boolean(document.getElementById('mcp-cli-code'))`);
@@ -167,9 +191,64 @@ test('Issue #76 browser UI: toggle, tabs/copy cards, one-time token cleared on r
   })()`);
   await cdp.waitFor(`document.getElementById('mcp-state-badge')?.textContent === 'Off'`);
 
+  // 7b. From Off, the one button turns access on and opens Claude.
+  await cdp.evalJs(`window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; document.getElementById('ai-connect-claude').click()`);
+  await cdp.waitFor(`document.getElementById('mcp-state-badge')?.textContent === 'On' && window.__opened.length === 1`);
+  assert.equal(await cdp.evalJs(`window.__opened[0] === document.getElementById('ai-connect-claude').href`), true);
+
   // 8. Without capabilities.mcpSetup (Live Demo), #mcp-section stays hidden.
   await cdp.send('Page.navigate', { url: `${demoBase}/#/settings` });
   await cdp.waitFor(`(() => { const v = document.querySelector('.view[data-view="settings"]'); return Boolean(v && !v.hidden); })()`);
   const demoHidden = await cdp.evalJs(`document.getElementById('mcp-section')?.hidden === true`);
   assert.equal(demoHidden, true, 'MCP setup section must stay hidden when capabilities.mcpSetup is false');
+});
+
+test('Connect Claude on a new computer: password first, then a web address, then the button', { timeout: 60_000 }, async (t) => {
+  const chromePath = requireChrome(t);
+  if (!chromePath) return;
+  const dir = mkTmpDir();
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', MCP_STANDALONE: 'false', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    createPlaid: (cfg) => createFakePlaid({ env: cfg.env, enabled: cfg.enabled }),
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  let cdp = null;
+  t.after(async () => {
+    await cdp?.close();
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  await runtime.start();
+  const base = `http://127.0.0.1:${runtime.addresses().main.port}`;
+  const state = (want) => cdp.waitFor(`document.getElementById('ai-connect')?.dataset.state === '${want}'`);
+
+  cdp = await createCdpClient(chromePath, { prefix: 'pfd-ai-connect-cdp-', signal: t.signal });
+  await cdp.send('Page.navigate', { url: `${base}/#/settings` });
+
+  await state('needs-password');
+  assert.equal(await cdp.evalJs(`document.documentElement.dataset.experienceMode`), 'simple');
+  await cdp.evalJs(`document.getElementById('ai-go-password').click()`);
+  assert.equal(await cdp.evalJs(`document.activeElement.id`), 'pw-new');
+  await cdp.evalJs(`(() => {
+    for (const id of ['pw-new', 'pw-confirm']) document.getElementById(id).value = ${JSON.stringify(PASSWORD)};
+    document.getElementById('pw-form').requestSubmit();
+  })()`);
+
+  await state('needs-address');
+  await cdp.evalJs(`document.getElementById('ai-go-address').click()`);
+  assert.equal(await cdp.evalJs(`document.activeElement.id`), 'mcp-public-url-input');
+  await cdp.evalJs(`(() => {
+    const input = document.getElementById('mcp-public-url-input');
+    input.value = 'https://finance.example.com';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.form.requestSubmit();
+  })()`);
+
+  await state('off');
+  assert.equal(await cdp.evalJs(`document.getElementById('ai-connect-claude').textContent`), 'Connect Claude');
+  assert.equal(await cdp.evalJs(`document.getElementById('mcp-more').open`), true, 'the open section stays open');
 });

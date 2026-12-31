@@ -149,6 +149,11 @@ export const PORTABLE_TABLES = Object.freeze([
     ]),
   },
   {
+    // After `import_batches`, which `import_batch_id` references.
+    name: 'balance_entries',
+    columns: Object.freeze(['id', 'account_id', 'as_of_date', 'current_cents', 'source', 'import_batch_id', 'created_at']),
+  },
+  {
     name: 'transactions',
     columns: Object.freeze([
       'id',

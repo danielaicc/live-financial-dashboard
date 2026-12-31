@@ -10,6 +10,7 @@ import { openDatabase } from '../src/db/index.js';
 import { createApp } from '../src/app.js';
 import { createMcpServer } from '../src/mcp/server.js';
 import { toDollars } from '../src/mcp/format.js';
+import { stripLabels } from '../src/mcp/untrusted.js';
 import { overview } from '../src/services/reports.js';
 import { seedDemo } from '../demo/seed.js';
 import { adaptDatabase } from '../demo/browser/sqlite-adapter.js';
@@ -287,7 +288,12 @@ test('API routes and MCP credit_profile tool match exactly', async () => {
 
     const res = await client.callTool({ name: 'credit_profile', arguments: {} });
     assert.ok(!res.isError);
-    assert.deepEqual(res.structuredContent, toDollars(apiProfile));
+    const { based_on: basedOn, about_quoted_text: note, annual_report: annual, ...answer } = stripLabels(res.structuredContent);
+    const { annual_report: apiAnnual, ...expected } = toDollars(apiProfile);
+    assert.deepEqual(answer, expected);
+    assert.equal(basedOn.dates.as_of, apiProfile.as_of);
+    assert.ok(note);
+    assert.equal(annual.url, apiAnnual.url.replace('https://', ''), 'links in AI answers are not clickable');
 
     assert.equal((await post(`/api/credit-profile/scores/${created.id}/delete`, {})).status, 200);
     assert.equal((await post(`/api/credit-profile/factors/${factors.id}/delete`, {})).status, 200);

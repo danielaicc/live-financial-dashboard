@@ -87,7 +87,7 @@ test('an existing database is backed up before an update changes it', () => {
   db.prepare(`INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name) VALUES ('plaid','sandbox','i','t','Kept Bank')`).run();
   assert.deepEqual(backups(), []);
   // Pretend the newest migration has not run yet, as after installing an update.
-  // (Undoes 012 by hand: when you add a migration, undo that one here instead.)
+  // (Undoes 013 by hand: when you add a migration, undo that one here instead.)
   const last = db.prepare('SELECT name FROM schema_migrations ORDER BY name DESC').pluck().get();
   db.prepare('DELETE FROM schema_migrations WHERE name = ?').run(last);
   db.exec('DROP TABLE loan_details;');
@@ -96,7 +96,7 @@ test('an existing database is backed up before an update changes it', () => {
   openDatabase(file).close();
   const made = backups();
   assert.equal(made.length, 1);
-  assert.match(made[0], /^finance-\d{8}T\d{6}-before-012_loan_details\.db$/);
+  assert.match(made[0], /^finance-\d{8}T\d{6}-before-013_loan_details\.db$/);
   const copy = new Database(path.join(dir, 'backups', made[0]), { readonly: true });
   assert.equal(copy.prepare('SELECT institution_name FROM connections').pluck().get(), 'Kept Bank');
   copy.close();
@@ -231,7 +231,7 @@ test('browser UI: update banner pops up with platform-specific actions, dismisse
     await cdp.send('Page.navigate', { url: `${base}/#/overview` });
     await cdp.waitFor(`document.querySelector('#update-banner')?.hidden === false`);
 
-    // 1. Cloudflare banner pops up on Overview and modal shows Sync on GitHub, Actions, Cloudflare, Release notes.
+    // 1. Cloudflare banner pops up on Overview and modal shows Actions, GitHub repo, Cloudflare, Release notes.
     await cdp.evalJs(`document.querySelector('#update-banner-open').click()`);
     await cdp.waitFor(`Boolean(document.querySelector('#update-dlg')?.open)`);
     const cfModal = await cdp.evalJs(`({
@@ -241,10 +241,10 @@ test('browser UI: update banner pops up with platform-specific actions, dismisse
     assert.equal(cfModal.title, 'Update to version 1.2.0');
     assert.deepEqual(
       cfModal.links.map((l) => l.text),
-      ['Sync on GitHub', 'Open GitHub Actions', 'Open Cloudflare', "See what's new"]
+      ['Open GitHub Actions', 'Open GitHub repo', 'Open Cloudflare', "See what's new"]
     );
-    assert.equal(cfModal.links[0].href, 'https://github.com/alice/personal-finance-dashboard');
-    assert.equal(cfModal.links[1].href, 'https://github.com/alice/personal-finance-dashboard/actions');
+    assert.equal(cfModal.links[0].href, 'https://github.com/alice/personal-finance-dashboard/actions');
+    assert.equal(cfModal.links[1].href, 'https://github.com/alice/personal-finance-dashboard');
 
     // Close modal restores focus to opener.
     await cdp.evalJs(`document.querySelector('#update-dlg-actions button').click()`);

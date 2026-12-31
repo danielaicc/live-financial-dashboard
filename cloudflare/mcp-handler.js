@@ -1,32 +1,27 @@
 // Workers-native MCP (/mcp) JSON-RPC 2.0 + OAuth 2.1 handler.
-// Reuses the real read-only services in `src/services/*` and `src/mcp/format.js`
+// Serves the same tools and prompts as the Node server, from `src/mcp/core.js`,
 // without pulling Node HTTP / Express transport code from `@modelcontextprotocol/sdk`.
 import crypto from 'node:crypto';
-import {
-  accountsWithGroups,
-  balanceHistoryDetailed,
-  buildDashboard,
-  cashFlowByMonth,
-  currentMonth,
-  dataStatus,
-  monthRange,
-  searchTransactions,
-  shiftMonth,
-  spendingByCategory,
-} from '../src/services/dashboard.js';
-import { listProperties, netWorthBreakdown } from '../src/services/properties.js';
 import * as manualEntries from '../src/services/manualEntries.js';
-import { displayName, listGroups, resolveAccountIds } from '../src/services/accountSettings.js';
-import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../src/services/reports.js';
-import { cardPayoffPlan } from '../src/services/payoff.js';
-import { loansOverview } from '../src/services/loans.js';
-import { getCreditProfile } from '../src/services/creditProfile.js';
-import { upcomingPayments } from '../src/services/upcoming.js';
-import { dashboardMarkdown, dollarsToCents, loansSummary, money, toDollars, upcomingSummary } from '../src/mcp/format.js';
-import { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE, dashboardHtml } from './stubs/mcp-ui.js';
+import {
+  DASHBOARD_UI,
+  DASHBOARD_UI_URI,
+  INSTRUCTIONS,
+  PROMPTS,
+  RESOURCE_MIME_TYPE,
+  SERVER_NAME,
+  SERVER_TITLE,
+  TOOLS,
+  errorResult,
+  parseInput,
+  promptListJson,
+  runPrompt,
+  runTool,
+  toolListJson,
+} from '../src/mcp/core.js';
+import { dashboardHtml } from './stubs/mcp-ui.js';
 import { APP_VERSION } from './stubs/package-info.js';
 
-export const SERVER_NAME = 'personal-finance-dashboard';
 export const SERVER_VERSION = APP_VERSION;
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60;
 export const REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 90;
@@ -45,17 +40,6 @@ const MCP_EXACT_PATHS = new Set([
   '/.well-known/oauth-protected-resource',
   '/.well-known/oauth-protected-resource/mcp',
 ]);
-
-const INSTRUCTIONS = `The owner's personal finance data, from their own self-hosted app (bank and card accounts linked through Plaid or imported from bank files, real estate properties with multi-source valuations, plus loans and gifts entered by hand).
-- When asked to "show my dashboard" or for the big picture, call show_dashboard.
-- For questions, prefer the specific tools: spending_by_category, search_transactions, cash_flow, list_accounts, balance_history, net_worth_breakdown, list_properties, credit_profile, list_manual_entries, data_status.
-- For mortgages, car loans and student loans (payoff date, interest left, what an extra payment saves), call loan_payoff.
-- For what is due and when (bills, subscriptions, card and loan payments, expected paychecks), call upcoming_payments. Repeating payments are worked out from past transactions, so call their dates and amounts expected, not certain.
-- Amounts are US dollars. For transactions, positive = money in, negative = money out. Debt balances are positive amounts owed.
-- Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
-- Mortgages are counted in loans and property values in real_estate so home equity is never double-counted.`;
-
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest();
 const hashHex = (s) => sha256(s).toString('hex');
@@ -167,481 +151,6 @@ export function deleteStaticTokenUsage(db, tokenId) {
 export function clearStaticTokenUsage(db) {
   ensureMcpAuthTables(db);
   return db.prepare('DELETE FROM mcp_api_token_usage').run().changes;
-}
-
-const TOOL_DEFINITIONS = [
-  {
-    name: 'show_dashboard',
-    title: 'Show finance dashboard',
-    description:
-      'The big picture: net worth, cash, debt, this month\'s income and spending vs last month, top spending categories, 6-month cash flow, accounts, recent transactions and connection status.',
-    inputSchema: {
-      type: 'object',
-      properties: { month: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$', description: 'Month like 2026-10.' } },
-    },
-    annotations: { title: 'Show finance dashboard', ...READ_ONLY },
-    _meta: { ui: { resourceUri: DASHBOARD_UI_URI }, 'ui/resourceUri': DASHBOARD_UI_URI },
-  },
-  {
-    name: 'list_accounts',
-    title: 'List accounts',
-    description: 'Every account with its latest balance and group.',
-    inputSchema: { type: 'object', properties: {} },
-    annotations: { title: 'List accounts', ...READ_ONLY },
-  },
-  {
-    name: 'spending_by_category',
-    title: 'Spending by category',
-    description: 'Total spending per category for a month or date range.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        month: { type: 'string' },
-        from: { type: 'string' },
-        to: { type: 'string' },
-        detailed: { type: 'boolean' },
-        compare_previous: { type: 'boolean' },
-      },
-    },
-    annotations: { title: 'Spending by category', ...READ_ONLY },
-  },
-  {
-    name: 'search_transactions',
-    title: 'Search transactions',
-    description: 'Find transactions by date range, account, category, text, amount, or direction.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        from: { type: 'string' },
-        to: { type: 'string' },
-        account_id: { type: 'integer' },
-        category: { type: 'string' },
-        text: { type: 'string' },
-        min_amount: { type: 'number' },
-        max_amount: { type: 'number' },
-        direction: { type: 'string', enum: ['in', 'out'] },
-        include_pending: { type: 'boolean' },
-        limit: { type: 'integer', minimum: 1, maximum: 500 },
-      },
-    },
-    annotations: { title: 'Search transactions', ...READ_ONLY },
-  },
-  {
-    name: 'cash_flow',
-    title: 'Monthly cash flow',
-    description: 'Income, spending and net for each recent month, oldest first.',
-    inputSchema: {
-      type: 'object',
-      properties: { months: { type: 'integer', minimum: 1, maximum: 36 }, end_month: { type: 'string' } },
-    },
-    annotations: { title: 'Monthly cash flow', ...READ_ONLY },
-  },
-  {
-    name: 'balance_history',
-    title: 'Balance history',
-    description: 'Daily cash, investments, real estate, assets, debt and net worth over time.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        days: { oneOf: [{ type: 'integer', minimum: 2, maximum: 3650 }, { type: 'string', enum: ['all'] }] },
-        account_id: { type: 'integer' },
-      },
-    },
-    annotations: { title: 'Balance history', ...READ_ONLY },
-  },
-  {
-    name: 'list_properties',
-    title: 'Real estate properties',
-    description: 'Every linked home or property with estimated value, valuations, mortgage balance, and equity.',
-    inputSchema: { type: 'object', properties: {} },
-    annotations: { title: 'Real estate properties', ...READ_ONLY },
-  },
-  {
-    name: 'net_worth_breakdown',
-    title: 'Net worth breakdown',
-    description: 'Exact balance-sheet breakdown matching the dashboard.',
-    inputSchema: { type: 'object', properties: {} },
-    annotations: { title: 'Net worth breakdown', ...READ_ONLY },
-  },
-  {
-    name: 'list_manual_entries',
-    title: 'Loans and gifts',
-    description: 'Loans and gifts entered by hand.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        type: { type: 'string', enum: ['loan', 'gift'] },
-        counterparty: { type: 'string' },
-        open_only: { type: 'boolean' },
-      },
-    },
-    annotations: { title: 'Loans and gifts', ...READ_ONLY },
-  },
-  {
-    name: 'data_status',
-    title: 'Data status',
-    description: 'When data was last synced and connection status.',
-    inputSchema: { type: 'object', properties: {} },
-    annotations: { title: 'Data status', ...READ_ONLY },
-  },
-  {
-    name: 'card_details',
-    title: 'Credit card details',
-    description: 'Credit card balances, limits, APRs, minimum payments, due dates, and interest.',
-    inputSchema: {
-      type: 'object',
-      properties: { account: { type: 'string' }, group: { type: 'string' } },
-    },
-    annotations: { title: 'Credit card details', ...READ_ONLY },
-  },
-  {
-    name: 'card_payoff_plan',
-    title: 'Credit card payoff plan',
-    description:
-      'Credit card payoff schedules for a monthly payment: highest-interest-first (avalanche) vs. smallest-balance-first (snowball) vs. minimums only, plus +$50 comparison. Arithmetic only, not financial advice.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        monthly_budget: { type: 'number', minimum: 0 },
-        extra_delta: { type: 'number', minimum: 0 },
-        apr_overrides: { type: 'object', additionalProperties: { type: 'number', minimum: 0, maximum: 100 } },
-        account: { type: 'string' },
-        group: { type: 'string' },
-        start_month: { type: 'string' },
-      },
-    },
-    annotations: { title: 'Credit card payoff plan', ...READ_ONLY },
-  },
-  {
-    name: 'loan_payoff',
-    title: 'Loan payoff',
-    description:
-      'When each mortgage, car loan, student loan or other loan account is paid off, the interest still to pay, how the next payment splits into interest, principal and taxes and insurance, and what paying extra each month saves. Not for credit cards (card_payoff_plan) or money owed to people (list_manual_entries). Estimate only, not financial advice.',
-    inputSchema: {
-      type: 'object',
-      properties: { extra_monthly: { type: 'number', minimum: 0 }, account: { type: 'string' }, group: { type: 'string' } },
-    },
-    annotations: { title: 'Loan payoff', ...READ_ONLY },
-  },
-  {
-    name: 'upcoming_payments',
-    title: 'Upcoming payments',
-    description:
-      'What is due and when: card due dates, bills, subscriptions, loan payments and paychecks expected between two dates (default: the next 30 days), what was already paid, and the list of regular bills with their monthly cost.',
-    inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } },
-    annotations: { title: 'Upcoming payments', ...READ_ONLY },
-  },
-  {
-    name: 'interest_report',
-    title: 'Interest and fees',
-    description: 'Card interest and bank fees over time.',
-    inputSchema: {
-      type: 'object',
-      properties: { from: { type: 'string' }, to: { type: 'string' }, account: { type: 'string' }, group: { type: 'string' } },
-    },
-    annotations: { title: 'Interest and fees', ...READ_ONLY },
-  },
-  {
-    name: 'report',
-    title: 'Custom report',
-    description: 'Filtered report for any date range, account, group, category, or transaction type.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        from: { type: 'string' },
-        to: { type: 'string' },
-        account: { type: 'string' },
-        group: { type: 'string' },
-        type: { type: 'string', enum: Object.keys(REPORT_TYPES) },
-        category: { type: 'string' },
-        text: { type: 'string' },
-        min_amount: { type: 'number' },
-        max_amount: { type: 'number' },
-        detailed: { type: 'boolean' },
-        limit: { type: 'integer', minimum: 0, maximum: 500 },
-      },
-    },
-    annotations: { title: 'Custom report', ...READ_ONLY },
-  },
-  {
-    name: 'list_groups',
-    title: 'Account groups',
-    description: 'Custom account groups and their accounts.',
-    inputSchema: { type: 'object', properties: {} },
-    annotations: { title: 'Account groups', ...READ_ONLY },
-  },
-  {
-    name: 'credit_profile',
-    title: 'Credit profile',
-    description: 'Latest credit scores per bureau, trend history, live card utilization, and credit-report factors.',
-    inputSchema: { type: 'object', properties: {} },
-    annotations: { title: 'Credit profile', ...READ_ONLY },
-  },
-];
-
-function toolResult(data, summary) {
-  const dollars = toDollars(data);
-  const text = summary ? `${summary}\n\n${JSON.stringify(dollars)}` : JSON.stringify(dollars);
-  return { content: [{ type: 'text', text }], structuredContent: dollars };
-}
-
-function executeTool(name, args = {}, { db, environment, today }) {
-  const pickAccounts = ({ account, group, cards_only: cardsOnly } = {}) => {
-    let ids = resolveAccountIds(db, { group, scope: cardsOnly && !account && !group ? 'cards' : undefined });
-    if (account != null && account !== '') {
-      const all = accountsDetailed(db, environment);
-      const q = String(account).trim().toLowerCase();
-      const hits = all.filter(
-        (a) =>
-          String(a.id) === q ||
-          a.mask === q ||
-          (a.nickname ?? '').toLowerCase() === q ||
-          a.display_name.toLowerCase().includes(q) ||
-          (a.institution ?? '').toLowerCase().includes(q)
-      );
-      if (!hits.length) throw new Error(`No account matches "${account}". Call list_accounts or card_details to see names.`);
-      const hitIds = hits.map((a) => a.id);
-      ids = ids ? ids.filter((id) => hitIds.includes(id)) : hitIds;
-    }
-    return ids;
-  };
-
-  switch (name) {
-    case 'show_dashboard': {
-      const d = buildDashboard(db, environment, { manual: manualEntries, month: args.month, today });
-      return { content: [{ type: 'text', text: dashboardMarkdown(d) }], structuredContent: toDollars(d) };
-    }
-    case 'list_accounts': {
-      const accounts = accountsWithGroups(db, environment).map((a) => ({
-        id: a.id,
-        name: displayName(a),
-        nickname: a.nickname ?? null,
-        bank_name: a.name,
-        official_name: a.official_name,
-        institution: a.institution_name ?? 'Your own account',
-        mask: a.mask,
-        type: a.type,
-        subtype: a.subtype,
-        group: a.group,
-        balance_cents: a.current_cents,
-        available_cents: a.available_cents,
-        credit_limit_cents: a.credit_limit_cents,
-        balance_date: a.balance_date,
-      }));
-      return toolResult({ accounts });
-    }
-    case 'spending_by_category': {
-      let range;
-      let usedMonth = null;
-      if (args.from || args.to) range = { from: args.from, to: args.to };
-      else {
-        usedMonth = args.month ?? currentMonth(today);
-        range = monthRange(usedMonth);
-      }
-      const detailed = Boolean(args.detailed);
-      const categories = spendingByCategory(db, environment, { ...range, detailed });
-      const out = {
-        period: usedMonth ?? `${range.from ?? 'start'} to ${range.to ?? 'today'}`,
-        ...range,
-        total_spending_cents: categories.reduce((s, c) => s + c.spending_cents, 0),
-        categories,
-      };
-      if (args.compare_previous && usedMonth) {
-        const prev = shiftMonth(usedMonth, -1);
-        const prevCats = spendingByCategory(db, environment, { ...monthRange(prev), detailed });
-        out.previous = {
-          period: prev,
-          total_spending_cents: prevCats.reduce((s, c) => s + c.spending_cents, 0),
-          categories: prevCats,
-        };
-      }
-      return toolResult(out);
-    }
-    case 'search_transactions': {
-      const r = searchTransactions(db, environment, {
-        from: args.from,
-        to: args.to,
-        accountId: args.account_id,
-        category: args.category,
-        text: args.text,
-        minAmountCents: dollarsToCents(args.min_amount),
-        maxAmountCents: dollarsToCents(args.max_amount),
-        direction: args.direction,
-        includePending: args.include_pending ?? true,
-        limit: args.limit,
-      });
-      const summary = `${r.match_count} matching transactions: ${money(r.money_out_cents)} out, ${money(r.money_in_cents)} in. Showing ${r.returned}.`;
-      return toolResult(r, summary);
-    }
-    case 'cash_flow':
-      return toolResult({
-        months: cashFlowByMonth(db, environment, {
-          months: args.months ?? 6,
-          endMonth: args.end_month ?? currentMonth(today),
-        }),
-      });
-    case 'balance_history': {
-      const hist = balanceHistoryDetailed(db, environment, {
-        days: args.days ?? 90,
-        accountId: args.account_id,
-        manual: manualEntries,
-        today,
-      });
-      return toolResult({
-        starts_on: hist.starts_on,
-        current_net_worth_cents: hist.current_net_worth_cents,
-        events: hist.events,
-        points: hist.points,
-      });
-    }
-    case 'list_properties': {
-      const properties = listProperties(db, environment, { today }).map((p) => ({
-        id: p.id,
-        name: p.display_name,
-        address: p.formatted_address,
-        property_type: p.property_type,
-        beds: p.beds,
-        baths: p.baths,
-        sqft: p.sqft,
-        year_built: p.year_built,
-        estimate_strategy: p.estimate_strategy,
-        best_estimate: p.best_estimate,
-        linked_mortgage: p.linked_mortgage,
-        home_equity_cents: p.home_equity_cents,
-        valuation_count: p.valuations.length,
-        latest_valuations: p.valuations.slice(0, 6).map((v) => ({
-          source: v.source,
-          value_cents: v.value_cents,
-          low_cents: v.low_cents,
-          high_cents: v.high_cents,
-          as_of_date: v.as_of_date,
-          comps_count: v.comps.length,
-        })),
-      }));
-      return toolResult({ properties });
-    }
-    case 'net_worth_breakdown':
-      return toolResult(netWorthBreakdown(db, environment, { manual: manualEntries, today }));
-    case 'list_manual_entries': {
-      const entries = manualEntries.listManualEntries(db, {
-        type: args.type,
-        counterparty: args.counterparty,
-        openOnly: args.open_only,
-        limit: 5000,
-      });
-      return toolResult({ installed: true, summary: manualEntries.manualEntriesSummary(db), entries });
-    }
-    case 'data_status':
-      return toolResult(dataStatus(db, environment));
-    case 'card_details': {
-      const ids = pickAccounts({ ...args, cards_only: true });
-      const o = overview(db, environment, { accountIds: ids, today });
-      const cards = o.cards.map((c) => ({
-        id: c.id,
-        name: c.display_name,
-        nickname: c.nickname,
-        bank: c.institution,
-        last4: c.mask,
-        groups: c.groups.map((g) => g.name),
-        balance_cents: c.balance_cents,
-        credit_limit_cents: c.credit_limit_cents,
-        limit_used: c.utilization,
-        purchase_apr_percent: c.card_details?.purchase_apr ?? null,
-        aprs: c.card_details?.aprs ?? [],
-        last_statement_balance_cents: c.card_details?.last_statement_balance_cents ?? null,
-        minimum_payment_cents: c.card_details?.minimum_payment_cents ?? null,
-        next_payment_due_date: c.card_details?.next_payment_due_date ?? null,
-        is_overdue: c.card_details?.is_overdue ?? null,
-        apr_data_status: c.card_details?.status_text,
-        spending_this_month_cents: c.spending_this_month_cents,
-        interest_this_month_cents: c.interest_this_month_cents,
-        interest_last_12_months_cents: c.interest_12m_cents,
-      }));
-      return toolResult({ totals: o.selection, cards, upcoming_payments: o.upcoming_payments, insights: o.insights });
-    }
-    case 'card_payoff_plan': {
-      const ids = args.account || args.group ? pickAccounts({ account: args.account, group: args.group, cards_only: true }) : null;
-      const plan = cardPayoffPlan(db, environment, {
-        monthlyBudget: args.monthly_budget,
-        extraDelta: args.extra_delta,
-        aprOverrides: args.apr_overrides,
-        accountIds: ids,
-        today,
-        startMonth: args.start_month,
-      });
-      let summary = plan.message || '';
-      if (plan.status === 'ready') {
-        const av = plan.plans.avalanche;
-        const sb = plan.plans.snowball;
-        summary =
-          `At ${money(plan.monthly_budget_cents)}/month: highest interest first (avalanche) pays off in ${av.months} months (${av.debt_free_month}, ${money(av.total_interest_cents)} interest); ` +
-          `smallest balance first (snowball) pays off in ${sb.months} months (${sb.debt_free_month}, ${money(sb.total_interest_cents)} interest). ${plan.disclaimer}`;
-      }
-      return toolResult(plan, summary);
-    }
-    case 'loan_payoff': {
-      const { extra_monthly: extra, account, group } = args;
-      const loans = loansOverview(db, environment, { extra, accountIds: account || group ? pickAccounts({ account, group }) : null, today });
-      return toolResult(loans, loansSummary(loans));
-    }
-    case 'upcoming_payments': {
-      const { from, to } = args;
-      const u = upcomingPayments(db, environment, { from: from ?? (to && to < today ? to : today), to, today });
-      return toolResult(u, upcomingSummary(u));
-    }
-    case 'interest_report': {
-      const r = interestReport(db, environment, {
-        from: args.from,
-        to: args.to,
-        accountIds: pickAccounts({ ...args, cards_only: false }),
-        today,
-      });
-      return toolResult({
-        ...r,
-        by_card: r.by_card.map(({ series, ...c }) => ({ ...c, by_month: series })),
-        charges: r.charges.slice(0, 200),
-      });
-    }
-    case 'report': {
-      const limit = args.limit ?? 50;
-      const r = report(db, environment, {
-        from: args.from,
-        to: args.to,
-        type: args.type,
-        category: args.category,
-        text: args.text,
-        detailed: args.detailed,
-        accountIds: pickAccounts({ account: args.account, group: args.group }),
-        minAmountCents: dollarsToCents(args.min_amount),
-        maxAmountCents: dollarsToCents(args.max_amount),
-        limit: Math.max(limit, 1),
-      });
-      return toolResult({ ...r, transactions: limit ? r.transactions : [] });
-    }
-    case 'list_groups': {
-      const names = new Map(accountsDetailed(db, environment).map((a) => [a.id, a.display_name]));
-      return toolResult({
-        groups: listGroups(db).map((g) => ({ ...g, accounts: g.account_ids.map((id) => names.get(id) ?? id) })),
-      });
-    }
-    case 'credit_profile': {
-      const profile = getCreditProfile(db, environment, { today });
-      const latest = profile.latest_score;
-      const util = profile.live.overall_utilization;
-      const parts = [];
-      if (latest) {
-        parts.push(`Latest score: ${latest.score} (${latest.band}, ${latest.bureau_label} ${latest.model_label}, ${latest.as_of_date}).`);
-      } else {
-        parts.push('No credit scores recorded yet.');
-      }
-      parts.push(
-        `Live card utilization: ${util == null ? 'n/a' : `${Math.round(util * 1000) / 10}%`} (${money(profile.live.total_revolving_debt_cents)} of ${money(profile.live.total_credit_limit_cents)} across ${profile.live.card_count} card${profile.live.card_count === 1 ? '' : 's'}).`
-      );
-      return toolResult(profile, parts.join(' '));
-    }
-    default:
-      return null;
-  }
 }
 
 function noFraming(res) {
@@ -799,6 +308,8 @@ export function createCfMcpMiddleware({
     return readJsonBody(req);
   }
 
+  const invalidParams = (id, message) => ({ jsonrpc: '2.0', id, error: { code: -32602, message } });
+
   function handleJsonRpc(msg) {
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
       return { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: 'Invalid Request' } };
@@ -820,10 +331,11 @@ export function createCfMcpMiddleware({
               capabilities: {
                 tools: { listChanged: false },
                 resources: { listChanged: false },
+                prompts: { listChanged: false },
               },
               serverInfo: {
                 name: SERVER_NAME,
-                title: 'Personal Finance Dashboard',
+                title: SERVER_TITLE,
                 version: SERVER_VERSION,
               },
               instructions: INSTRUCTIONS,
@@ -832,15 +344,24 @@ export function createCfMcpMiddleware({
         case 'ping':
           return { jsonrpc: '2.0', id, result: {} };
         case 'tools/list':
-          return { jsonrpc: '2.0', id, result: { tools: TOOL_DEFINITIONS } };
+          return { jsonrpc: '2.0', id, result: { tools: toolListJson() } };
         case 'tools/call': {
-          const toolName = params.name;
-          const toolArgs = params.arguments ?? {};
-          const res = executeTool(toolName, toolArgs, { db, environment: environment(), today });
-          if (!res) {
-            return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${toolName}` } };
-          }
-          return { jsonrpc: '2.0', id, result: res };
+          const tool = TOOLS.find((t) => t.name === params.name);
+          if (!tool) return invalidParams(id, `Unknown tool: ${params.name}`);
+          const input = parseInput(tool.input, params.arguments);
+          const result = input.error
+            ? errorResult(input.error)
+            : runTool(tool, input.args, { db, environment: environment(), manual: manualEntries, today });
+          return { jsonrpc: '2.0', id, result };
+        }
+        case 'prompts/list':
+          return { jsonrpc: '2.0', id, result: { prompts: promptListJson() } };
+        case 'prompts/get': {
+          const prompt = PROMPTS.find((p) => p.name === params.name);
+          if (!prompt) return invalidParams(id, `Unknown prompt: ${params.name}`);
+          const input = parseInput(prompt.args, params.arguments);
+          if (input.error) return invalidParams(id, input.error);
+          return { jsonrpc: '2.0', id, result: runPrompt(prompt, input.args, today) };
         }
         case 'resources/list':
           return {
@@ -848,13 +369,7 @@ export function createCfMcpMiddleware({
             id,
             result: {
               resources: [
-                {
-                  uri: DASHBOARD_UI_URI,
-                  name: 'dashboard-ui',
-                  title: 'Finance dashboard',
-                  description: 'Visual dashboard shown by show_dashboard',
-                  mimeType: RESOURCE_MIME_TYPE,
-                },
+                { uri: DASHBOARD_UI_URI, ...DASHBOARD_UI },
               ],
             },
           };

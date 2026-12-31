@@ -75,9 +75,9 @@ The easiest always-on setup: deploy your own private dashboard with a steady
 HTTPS URL, zero Docker, and **$0/month** on Cloudflare's Workers Free plan.
 
 - **Where the data lives:** inside a private SQLite database in your own
-  Cloudflare account (`FinanceDashboardDO`). Every page, script, and API route
-  is gated by your `APP_PASSWORD` (at least 12 characters; fails closed until
-  set), with optional Cloudflare Access in front.
+  Cloudflare account (`FinanceDashboardDO`). The setup page asks you to choose
+  a password (`APP_PASSWORD`, at least 12 characters). Every page, script, and
+  API route needs it, with optional Cloudflare Access in front.
 - **What it costs:** **$0/month** on Cloudflare Workers Free (5 GB total SQLite
   storage, 1 GB per Durable Object, 100k requests/day).
 - **Computer must stay on?** No — automatic bank sync runs every 6 hours via
@@ -108,16 +108,29 @@ Node.js, zero Git, and zero terminal**.
   computer. To move data between the desktop app and Cloudflare later, use
   encrypted backups (**Banks & sync → Backups**).
 
-Download the installer for your computer from
-[**GitHub Releases**](https://github.com/danielaicc/live-financial-dashboard/releases)
-(no GitHub account required):
+Download the file for your computer (no GitHub account needed) and open it:
 
-- **macOS (Apple Silicon & Intel):** `.dmg` (or `.zip`)
-- **Windows (10/11, 64-bit):** `.exe` (per-user install, no Administrator prompt)
-- **Linux (64-bit):** `.AppImage` or `.deb`
+| Your computer | Download |
+| --- | --- |
+| **Mac with an Apple chip** (M1 or newer) | [Mac installer, Apple chip (.dmg)](https://github.com/danielaicc/live-financial-dashboard/releases/latest/download/Personal-Finance-Dashboard-mac-arm64.dmg) |
+| **Mac with an Intel chip** | [Mac installer, Intel (.dmg)](https://github.com/danielaicc/live-financial-dashboard/releases/latest/download/Personal-Finance-Dashboard-mac-x64.dmg) |
+| **Windows 10 or 11** (64-bit) | [Windows installer (.exe)](https://github.com/danielaicc/live-financial-dashboard/releases/latest/download/Personal-Finance-Dashboard-win-x64.exe) |
+| **Ubuntu or Debian** (64-bit) | [Linux package (.deb)](https://github.com/danielaicc/live-financial-dashboard/releases/latest/download/Personal-Finance-Dashboard-linux-amd64.deb) |
+| **Other Linux** (64-bit) | [Portable app (.AppImage)](https://github.com/danielaicc/live-financial-dashboard/releases/latest/download/Personal-Finance-Dashboard-linux-x86_64.AppImage) |
 
-See **[docs/DESKTOP.md](docs/DESKTOP.md)** for first-launch instructions
-(including unsigned macOS/Windows prompts), tray controls, data folder paths,
+Not sure which Mac you have? Open the Apple menu and choose **About This Mac**:
+it says either "Chip: Apple" or "Processor: Intel".
+
+**The first time you open it,** your computer warns that it does not know who
+made the app, because these installers are not signed with a paid certificate:
+
+- **Mac:** drag the app into **Applications** and open it. When the warning
+  appears, click **Done**, then go to **System Settings → Privacy & Security**
+  and click **Open Anyway**.
+- **Windows:** click **More info**, then **Run anyway**.
+
+See **[docs/DESKTOP.md](docs/DESKTOP.md)** for step-by-step
+first-launch instructions, tray controls, data folder paths,
 and troubleshooting.
 
 ## Other cloud hosts
@@ -376,6 +389,16 @@ like:
 
 ```sh
 docker compose up -d --build
+```
+
+Or, without downloading the code, start the ready-made image (replace the
+password with your own, 12 or more characters):
+
+```sh
+docker run -d --name finance-dashboard --restart unless-stopped \
+  -p 127.0.0.1:3000:3000 -v finance-data:/app/data \
+  -e APP_PASSWORD='choose-a-long-password' \
+  ghcr.io/danielaicc/live-financial-dashboard:latest
 ```
 
 **With Node.js**

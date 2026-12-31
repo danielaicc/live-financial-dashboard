@@ -17,7 +17,7 @@ import {
   resolveDesktopDataDir,
   startDesktopRuntime,
 } from '../desktop/lib/launcher.js';
-import { stageAppBundle } from '../desktop/scripts/stage.mjs';
+import { pruneSqliteBuilds, stageAppBundle } from '../desktop/scripts/stage.mjs';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DESKTOP_DIR = path.join(ROOT_DIR, 'desktop');
@@ -289,6 +289,40 @@ test('stageAppBundle copies runtime files without data or .env', () => {
   }
 });
 
+test('pruneSqliteBuilds keeps every chip for this OS, drops the rest, and fails when none fits', () => {
+  const tmpDir = makeTempDir('pfd-prune-test-');
+  const sqliteDir = path.join(tmpDir, 'node_modules', 'better-sqlite3');
+  try {
+    for (const dir of ['prebuilds', 'deps', 'src', 'lib']) fs.mkdirSync(path.join(sqliteDir, dir), { recursive: true });
+    for (const name of ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linuxmusl-x64', 'win32-x64']) {
+      fs.writeFileSync(path.join(sqliteDir, 'prebuilds', `${name}.node`), '');
+    }
+    assert.deepEqual(pruneSqliteBuilds(tmpDir, 'darwin'), ['darwin-arm64.node', 'darwin-x64.node']);
+    assert.deepEqual(fs.readdirSync(path.join(sqliteDir, 'prebuilds')).sort(), ['darwin-arm64.node', 'darwin-x64.node']);
+    assert.deepEqual(fs.readdirSync(sqliteDir).sort(), ['lib', 'prebuilds']);
+    assert.throws(() => pruneSqliteBuilds(tmpDir, 'win32'), /no ready-made build for win32/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('README download links match the files a release must contain', () => {
+  const release = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'release.yml'), 'utf8');
+  const required = new Set(release.match(/Personal-Finance-Dashboard-[\w-]+\.\w+/g));
+  assert.equal(required.size, 7);
+  for (const doc of ['README.md', 'docs/DESKTOP.md']) {
+    const text = fs.readFileSync(path.join(ROOT_DIR, doc), 'utf8');
+    const linked = [...text.matchAll(/releases\/latest\/download\/([^)\s]+)/g)].map((m) => m[1]);
+    assert.equal(linked.length, 5, `${doc} should link each installer`);
+    for (const name of linked) assert.ok(required.has(name), `${doc} links ${name}, which releases do not contain`);
+  }
+});
+
+test('the Cloudflare deploy page asks only for the password', () => {
+  const example = fs.readFileSync(path.join(ROOT_DIR, '.env.example'), 'utf8');
+  assert.deepEqual(example.match(/^[A-Z_]+(?==)/gm), ['APP_PASSWORD']);
+});
+
 test('root package.json stays free of Electron while desktop config and workflow are valid', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const allRootDeps = { ...rootPkg.dependencies, ...rootPkg.devDependencies };
@@ -302,12 +336,12 @@ test('root package.json stays free of Electron while desktop config and workflow
   assert.equal(desktopPkg.version, rootPkg.version);
   assert.match(desktopPkg.devDependencies.electron, /^\d+\.\d+\.\d+$/);
   assert.match(desktopPkg.devDependencies['electron-builder'], /^\d+\.\d+\.\d+$/);
-  assert.match(desktopPkg.devDependencies['@electron/rebuild'], /^\d+\.\d+\.\d+$/);
+  assert.match(desktopPkg.homepage, /^https:/, 'the .deb cannot be built without a homepage');
 
   const builderYml = fs.readFileSync(path.join(DESKTOP_DIR, 'electron-builder.yml'), 'utf8');
   assert.match(builderYml, /appId:\s*com\.danielaicc\.personal-finance-dashboard/);
   assert.match(builderYml, /productName:\s*Personal Finance Dashboard/);
-  assert.match(builderYml, /beforePack:\s*\.\/scripts\/before-pack\.mjs/);
+  assert.match(builderYml, /artifactName:\s*"Personal-Finance-Dashboard-\$\{os\}-\$\{arch\}\.\$\{ext\}"/);
   assert.match(builderYml, /perMachine:\s*false/);
   assert.match(builderYml, /oneClick:\s*true/);
   assert.match(builderYml, /target:\s*AppImage/);
@@ -323,7 +357,7 @@ test('root package.json stays free of Electron while desktop config and workflow
   assert.match(workflow, /windows-latest/);
   assert.match(workflow, /ubuntu-latest/);
   assert.match(workflow, /timeout-minutes:\s*30/);
-  assert.match(workflow, /gh release upload/);
+  assert.equal(/contents:\s*write|gh release/.test(workflow), false, 'only release.yml may publish');
 
   const preload = fs.readFileSync(path.join(DESKTOP_DIR, 'preload.js'), 'utf8');
   assert.match(preload, /contextBridge\.exposeInMainWorld/);

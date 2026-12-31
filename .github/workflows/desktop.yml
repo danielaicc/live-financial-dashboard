@@ -1,21 +1,25 @@
 name: Desktop Installers
 
+# Builds the Mac, Windows and Linux installers, then installs and opens each
+# one to prove it works. Never publishes anything by itself: release.yml calls
+# this workflow and attaches the files to the release. Pull requests that touch
+# packaging, and the "Run workflow" button, give a trial build whose files are
+# kept on the run's page.
 on:
-  release:
-    types: [published]
+  workflow_call:
   workflow_dispatch:
-    inputs:
-      upload_to_release:
-        description: "Upload built installers to an existing GitHub Release"
-        type: boolean
-        default: false
-      release_tag:
-        description: "Target release tag (required when upload_to_release is true)"
-        type: string
-        default: ""
+  pull_request:
+    paths:
+      - desktop/**
+      - package-lock.json
+      - .github/workflows/desktop.yml
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -26,21 +30,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS (.dmg + .zip)
-            os: macos-latest
-            script: dist:mac
-            artifact: desktop-macos
-            files: "desktop/dist/*.dmg desktop/dist/*.zip"
-          - name: Windows (.exe)
-            os: windows-latest
-            script: dist:win
-            artifact: desktop-windows
-            files: "desktop/dist/*.exe"
-          - name: Linux (.AppImage + .deb)
-            os: ubuntu-latest
-            script: dist:linux
-            artifact: desktop-linux
-            files: "desktop/dist/*.AppImage desktop/dist/*.deb"
+          - { name: "macOS (.dmg + .zip)", os: macos-latest, target: mac }
+          - { name: "Windows (.exe)", os: windows-latest, target: win }
+          - { name: "Linux (.AppImage + .deb)", os: ubuntu-latest, target: linux }
 
     steps:
       - uses: actions/checkout@v7
@@ -51,28 +43,35 @@ jobs:
 
       - name: Install desktop packaging dependencies
         working-directory: desktop
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
-      - name: Stage app bundle and build installer
+      - name: Build installer
         working-directory: desktop
         shell: bash
         env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Signing keys are never given to pull request builds.
+          CSC_LINK: ${{ github.event_name != 'pull_request' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ github.event_name != 'pull_request' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ github.event_name != 'pull_request' && secrets.APPLE_TEAM_ID || '' }}
         run: |
-          if [ -z "${CSC_LINK:-}" ]; then
+          script="dist:${{ matrix.target }}"
+          if [ -z "$CSC_LINK" ]; then
+            echo "No signing certificate configured; building without one."
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
             export CSC_IDENTITY_AUTO_DISCOVERY=false
-            echo "No signing certificate configured; building unsigned installer."
+            # electron-builder skips signing on pull requests, even the free ad-hoc
+            # kind. No certificate is present here, so it is safe to turn back on.
+            export CSC_FOR_PULL_REQUEST=true
+            if [ "${{ matrix.target }}" = mac ]; then script="dist:mac:unsigned"; fi
           fi
-          npm run ${{ matrix.script }}
+          npm run "$script"
 
-      - name: Upload installer artifact
+      - name: Upload installers
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
+          name: desktop-${{ matrix.target }}
           path: |
             desktop/dist/*.dmg
             desktop/dist/*.zip
@@ -81,19 +80,50 @@ jobs:
             desktop/dist/*.deb
           if-no-files-found: error
 
-      - name: Attach installers to GitHub Release
-        if: >-
-          github.event_name == 'release' ||
-          (github.event_name == 'workflow_dispatch' && inputs.upload_to_release == true && inputs.release_tag != '')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+      - name: Open the Mac app from its .dmg
+        if: matrix.target == 'mac'
+        run: bash desktop/scripts/open-mac-dmg.sh desktop/dist/Personal-Finance-Dashboard-mac-arm64.dmg
+
+      - name: Install and open the Windows app
+        if: matrix.target == 'win'
+        shell: pwsh
         run: |
-          shopt -s nullglob
-          assets=(${{ matrix.files }})
-          if [ ${#assets[@]} -eq 0 ]; then
-            echo "No matching release assets found for ${{ matrix.files }}" >&2
-            exit 1
-          fi
-          gh release upload "$TARGET_TAG" "${assets[@]}" --clobber
+          $setup = Get-Item desktop/dist/Personal-Finance-Dashboard-win-x64.exe
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          $app = Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Filter 'Personal Finance Dashboard.exe' | Select-Object -First 1
+          if (-not $app) { throw 'The installer did not install the app.' }
+          node desktop/scripts/smoke-test.mjs $app.FullName
+          exit $LASTEXITCODE
+
+      - name: Install and open the .deb
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb ./desktop/dist/Personal-Finance-Dashboard-linux-amd64.deb
+          xvfb-run -a node desktop/scripts/smoke-test.mjs "/opt/Personal Finance Dashboard/personal-finance-dashboard-desktop"
+
+      - name: Open the .AppImage
+        if: matrix.target == 'linux'
+        env:
+          # The build machine has no FUSE, so the file unpacks itself instead.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: xvfb-run -a node desktop/scripts/smoke-test.mjs desktop/dist/Personal-Finance-Dashboard-linux-x86_64.AppImage --no-sandbox
+
+  intel-mac:
+    name: Open on an Intel Mac
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name desktop-mac --dir installers
+          bash desktop/scripts/open-mac-dmg.sh installers/Personal-Finance-Dashboard-mac-x64.dmg

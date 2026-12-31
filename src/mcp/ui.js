@@ -10,8 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const DASHBOARD_UI_URI = 'ui://personal-finance/dashboard.html';
-export const RESOURCE_MIME_TYPE = 'text/html;profile=mcp-app';
+export { DASHBOARD_UI_URI, RESOURCE_MIME_TYPE } from './core.js';
 
 const TEMPLATE_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui', 'dashboard.html');
 

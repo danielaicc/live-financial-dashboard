@@ -4,6 +4,7 @@
  * in, since no bank is reporting one.
  */
 import { SettingsError } from './accountSettings.js';
+import { balanceToCents, recordBalance } from './fileBalances.js';
 import { localDate } from './sync.js';
 
 /** The kinds of account the form offers, and how each is stored. */
@@ -23,20 +24,8 @@ export const ACCOUNT_KINDS = {
   other: { type: 'other', subtype: null, kind: 'asset', label: 'Other' },
 };
 
-const MONEY_RE = /^-?\d+(\.\d{1,2})?$/;
-function balanceToCents(value) {
-  if (value == null || String(value).trim() === '') return null;
-  const v = String(value).replace(/[$,\s]/g, '');
-  if (!MONEY_RE.test(v)) throw new SettingsError('The balance must be an amount like 1250 or 1250.75.');
-  return Math.round(Number(v) * 100);
-}
-
-function setBalance(db, accountId, cents, today = localDate()) {
-  db.prepare(
-    `INSERT INTO balance_snapshots (account_id, as_of_date, current_cents) VALUES (?, ?, ?)
-     ON CONFLICT (account_id, as_of_date) DO UPDATE SET current_cents = excluded.current_cents, recorded_at = datetime('now')`
-  ).run(accountId, today, cents);
-}
+const setBalance = (db, accountId, cents, date = localDate()) =>
+  recordBalance(db, { accountId, date, cents, source: 'typed' });
 
 /**
  * Adds an account of your own. `kind` is one of ACCOUNT_KINDS. `balance` is
