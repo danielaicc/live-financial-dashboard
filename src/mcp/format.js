@@ -1,3 +1,5 @@
+import { quoteUntrusted } from './untrusted.js';
+
 /**
  * Turns internal data (integer cents) into what AI agents read best:
  * dollar amounts as plain numbers. A key like `spending_cents: 12345`
@@ -71,7 +73,7 @@ export function upcomingSummary(u) {
   ];
   if (u.totals.unknown_amount_count) parts.push(`${u.totals.unknown_amount_count} card payment(s) have no amount yet.`);
   const overdue = u.items.filter((i) => i.status === 'overdue');
-  if (overdue.length) parts.push(`Overdue: ${overdue.map((i) => i.name).join(', ')}.`);
+  if (overdue.length) parts.push(`Overdue: ${overdue.map((i) => quoteUntrusted(i.name)).join(', ')}.`);
   return parts.join(' ');
 }
 

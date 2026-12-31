@@ -4,33 +4,14 @@
  *
  * Security boundary (D6):
  * - Never imports `src/settings/*`, `src/mcp/*`, or `@modelcontextprotocol/sdk`;
- *   `src/runtime.js` supplies narrow callbacks.
+ *   `src/runtime.js` supplies narrow callbacks (`getCatalog` returns the names
+ *   and summaries of the AI tools and prompts, which are defined in src/mcp/).
  * - Never logs or persists raw Bearer tokens; only SHA-256 hex hashes are saved.
  * - Raw tokens are returned exactly once when minted via `POST /api/mcp/tokens`.
  * - Registers flat `app.get` / `app.post` handlers only (D12), all with
  *   `Cache-Control: no-store`.
  */
 import crypto from 'node:crypto';
-
-export const MCP_TOOL_CATALOG = [
-  { name: 'show_dashboard', label: 'Dashboard overview', summary: 'Net worth, cash, debt, monthly spending vs last month, categories, 6-month cash flow, and recent transactions.' },
-  { name: 'list_accounts', label: 'Accounts & balances', summary: 'Every linked or file-imported account and its latest balance and credit limit.' },
-  { name: 'spending_by_category', label: 'Spending by category', summary: 'Category totals for a month or date range, with optional sub-categories and prior-month comparison.' },
-  { name: 'search_transactions', label: 'Search transactions', summary: 'Find transactions by date, account, category, merchant/description, amount, or direction.' },
-  { name: 'cash_flow', label: 'Monthly cash flow', summary: 'Income, spending, and net cash flow across recent months.' },
-  { name: 'balance_history', label: 'Balance history', summary: 'Daily cash, assets, debt, and net worth over time from saved snapshots.' },
-  { name: 'list_manual_entries', label: 'Loans & gifts', summary: 'Loans and gifts you entered by hand, including balances still owed.' },
-  { name: 'data_status', label: 'Sync & bank status', summary: 'When data was last synced and which bank connections need attention.' },
-  { name: 'card_details', label: 'Credit card details', summary: 'Balance, credit limit usage, APR, statement balance, minimum payment, due date, and interest per card.' },
-  { name: 'upcoming_payments', label: 'Upcoming payments', summary: 'What is due and when: card due dates, repeating bills and subscriptions, expected paychecks, and payments you added.' },
-  { name: 'ok_until_payday', label: 'OK until payday', summary: 'How much is free to spend before payday, the next 30 days of your bank balance, and whether a purchase fits.' },
-  { name: 'interest_report', label: 'Interest & fees', summary: 'Interest and bank fees over time, per card and per month, with yearly pace.' },
-  { name: 'report', label: 'Custom reports', summary: 'Filtered totals, category/account/month breakdowns, top merchants, and matching transactions.' },
-  { name: 'list_groups', label: 'Account groups', summary: 'Your custom account groups and which accounts belong to each.' },
-  { name: 'list_properties', label: 'Real estate & homes', summary: 'Properties you track, estimated values, multi-source valuations, linked mortgage balance, and home equity.' },
-  { name: 'net_worth_breakdown', label: 'Net worth breakdown', summary: 'Exact asset and debt totals by bucket (cash, investments, real estate, cards, loans, owed to people) without double-counting.' },
-  { name: 'credit_profile', label: 'Credit score & profile', summary: 'Latest credit scores per bureau, score trend, live card utilization and due dates, and recorded credit-report factors.' },
-];
 
 const sha256Hex = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 
@@ -73,6 +54,7 @@ function checkStepUp(req, isRemoteRequest, isRecentSignIn) {
 
 export function createMcpSetupService({
   getSnapshot,
+  getCatalog,
   saveSettingsAndReload,
   addToken,
   revokeToken,
@@ -121,7 +103,8 @@ export function createMcpSetupService({
         createdAt: t.createdAt,
         lastUsedAt: t.lastUsedAt ?? null,
       })),
-      tools: MCP_TOOL_CATALOG,
+      tools: getCatalog?.().tools ?? [],
+      prompts: getCatalog?.().prompts ?? [],
     };
   }
 

@@ -178,8 +178,6 @@ async function loadBundledControllerFactory() {
         if (a.path === 'cf:mcp-ui') {
           return {
             contents:
-              'export const DASHBOARD_UI_URI = "ui://personal-finance/dashboard.html";\n' +
-              'export const RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";\n' +
               'export function dashboardHtml() { return "<!doctype html><html><body>MCP UI</body></html>"; }\n',
           };
         }
@@ -235,7 +233,7 @@ function extractCookie(response, name = 'pfd_session') {
   return null;
 }
 
-test('sqlite-do-adapter: named params ignore quoted literals/comments, transactions, pluck, and all 11 migrations', () => {
+test('sqlite-do-adapter: named params ignore quoted literals/comments, transactions, pluck, and all 12 migrations', () => {
   const rewritten = rewriteNamedParams(
     "SELECT 'foo@bar', 'it''s :nope', \"col@name\", [tbl$1] -- @comment\n/* :block */\nFROM t WHERE a = @a AND b = :b AND c = $c"
   );
@@ -250,12 +248,12 @@ test('sqlite-do-adapter: named params ignore quoted literals/comments, transacti
   const storage = createFakeDoStorage();
   const db = createDoDatabase(storage);
   const migrations = loadMigrations();
-  assert.equal(migrations.length, 11);
+  assert.equal(migrations.length, 12);
 
   applyDoMigrations(db, migrations);
   applyDoMigrations(db, migrations); // idempotent second run
   const applied = db.prepare('SELECT name FROM schema_migrations ORDER BY name').pluck().all();
-  assert.equal(applied.length, 11);
+  assert.equal(applied.length, 12);
 
   // Positional + named + lastInsertRowid + pluck + iterate + transaction commit/rollback
   const ins = db
@@ -775,6 +773,18 @@ test('cloudflare worker controller: auth gating, APP_PASSWORD enforcement, APIs,
       )
     ).json();
     assert.equal(listReply.result.tools.length, 18);
+    for (const { name } of listReply.result.tools) {
+      const { result } = await (
+        await ctrl.fetch(
+          makeReq('/mcp', {
+            method: 'POST',
+            headers: bearerHeaders,
+            body: { jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: {} } },
+          })
+        )
+      ).json();
+      assert.ok(!result.isError, `${name} runs on the Durable Object database: ${JSON.stringify(result.content)}`);
+    }
 
     const callReply = await (
       await ctrl.fetch(

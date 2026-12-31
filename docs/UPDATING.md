@@ -63,6 +63,18 @@ Other options:
 ./update.sh --latest    # the very latest code, even if not released yet
 ```
 
+## Docker, using the ready-made image
+
+If you started the image with `docker run` instead of downloading the code:
+
+```sh
+docker pull ghcr.io/danielaicc/live-financial-dashboard:latest
+docker rm -f finance-dashboard
+```
+
+Then run the same `docker run` command you started with. Your data is in the
+`finance-data` volume, which this does not touch.
+
 ## Desktop app
 
 If you installed the standalone Desktop app (`.dmg`, `.exe`, or `.AppImage`),
@@ -75,10 +87,13 @@ install it over your current copy. Your private data folder stays untouched.
 If you prefer not to save a GitHub token inside the app, the update popup still
 gives you direct links to update in a couple of clicks:
 
-- **Cloudflare Workers & Railway forks:** click **Sync on GitHub** (to use
-  GitHub's **Sync fork → Update branch** button), or **Run Sync workflow** under
-  **GitHub → Actions** (which also checks weekly and opens a 1-click merge PR).
-  Your host rebuilds automatically while keeping your database intact.
+- **Cloudflare Workers:** open your copy on GitHub, go to **Actions**, and run
+  **Sync upstream updates (PR)** (it also checks weekly), then merge the pull
+  request it opens. The Deploy to Cloudflare button makes a copy, not a fork,
+  so there is no **Sync fork** button.
+- **Railway forks:** click **Sync on GitHub** and use GitHub's **Sync fork →
+  Update branch** button, or run the same workflow.
+- Either way, your host rebuilds automatically and keeps your database.
 - **Render:** click **Open Render**, then **Manual Deploy → Deploy latest
   commit**.
 - **Fly.io:** run `git pull && fly deploy` from your copy's folder.
@@ -134,11 +149,15 @@ and your `data` folder into it. Then start it as usual.
 
 ## For maintainers: publishing a release
 
-1. Open a pull request that raises `"version"` in `package.json` (and
-   `package-lock.json`: run `npm install --package-lock-only`). Use
+1. Open a pull request that raises `"version"` in `package.json` and
+   `desktop/package.json` (and both `package-lock.json` files: run
+   `npm install --package-lock-only` in each folder). Use
    1.**x**.0 for new features and 1.x.**y** for fixes.
-2. Merge it. The "Release" workflow tags that commit `v<version>` and
-   publishes a release with notes made from the merged pull requests.
+2. Merge it. The "Release" workflow builds the installers, opens each one to
+   check it, and publishes the Docker image. Only then does it tag that commit
+   `v<version>` and publish the release with its files and notes made from the
+   merged pull requests. If a step fails, no release appears: fix the cause,
+   or choose **Re-run failed jobs**.
 
 Running copies see the new release within a day. Changes merged without a
 version bump stay unreleased: `./update.sh` skips them, `./update.sh --latest`

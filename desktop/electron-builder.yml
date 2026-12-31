@@ -6,10 +6,9 @@ directories:
   output: dist
   buildResources: assets
 
-# Rebuild native modules inside app-bundle per target arch via beforePack
-# so better-sqlite3 matches Electron's ABI cleanly without root deps.
+# better-sqlite3 ships ready-made Node-API builds for every OS and chip we
+# target. Node-API builds load in Electron as they are, so nothing is compiled.
 npmRebuild: false
-beforePack: ./scripts/before-pack.mjs
 asar: true
 
 files:
@@ -35,6 +34,14 @@ extraResources:
       - "!**/test/**"
       - "!**/tests/**"
       - "!**/docs/**"
+  # electron-builder leaves a node_modules folder out of the copy above, and
+  # without it the app cannot start, so it is copied by name.
+  - from: app-bundle/node_modules
+    to: app-bundle/node_modules
+    filter:
+      - "**/*"
+      - "!**/*.map"
+      - "!**/*.ts"
 
 mac:
   category: public.app-category.finance
@@ -91,7 +98,9 @@ linux:
       arch:
         - x64
 
-artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
+# No version in the name, so the README can link straight to
+# releases/latest/download/<name>. No spaces, because GitHub replaces them.
+artifactName: "Personal-Finance-Dashboard-${os}-${arch}.${ext}"
 publish:
   provider: github
   owner: danielaicc
