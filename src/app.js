@@ -87,6 +87,16 @@ import {
   updateCreditScore,
 } from './services/creditProfile.js';
 
+import {
+  UpcomingError,
+  addScheduledPayment,
+  deleteScheduledPayment,
+  hideRecurring,
+  unhideRecurring,
+  upcomingPayments,
+  updateScheduledPayment,
+} from './services/upcoming.js';
+
 const MONEY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
 const toCentsParam = (v, name) => {
   if (v == null || v === '') return undefined;
@@ -537,6 +547,38 @@ export function createApp({
     res.json(overview(db, env, { month: req.query.month || undefined, accountIds, manual: manualEntries }));
   });
 
+  // --- Upcoming payments (Calendar) --------------------------------------------
+  app.get('/api/upcoming', (req, res) => {
+    const { month, from, to, accounts, group, scope } = req.query;
+    const accountIds = resolveAccountIds(db, { accounts, group, scope });
+    res.json(upcomingPayments(db, env, { month: month || undefined, from: from || undefined, to: to || undefined, accountIds }));
+  });
+
+  app.post('/api/upcoming/scheduled', (req, res) => {
+    res.status(201).json({ payment: addScheduledPayment(db, req.body ?? {}) });
+  });
+
+  app.post('/api/upcoming/scheduled/:id/update', (req, res) => {
+    const payment = updateScheduledPayment(db, req.params.id, req.body ?? {});
+    if (!payment) return res.status(404).json({ error: 'Payment not found.' });
+    res.json({ payment });
+  });
+
+  app.post('/api/upcoming/scheduled/:id/delete', (req, res) => {
+    if (!deleteScheduledPayment(db, req.params.id)) return res.status(404).json({ error: 'Payment not found.' });
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/upcoming/hide', (req, res) => {
+    hideRecurring(db, req.body ?? {});
+    res.json({ hidden: true });
+  });
+
+  app.post('/api/upcoming/unhide', (req, res) => {
+    unhideRecurring(db, req.body?.key);
+    res.json({ hidden: false });
+  });
+
   app.get('/api/report', (req, res) => {
     res.json(report(db, env, filterFromQuery(db, req.query)));
   });
@@ -909,7 +951,7 @@ export function createApp({
       return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError || err instanceof CreditProfileError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {

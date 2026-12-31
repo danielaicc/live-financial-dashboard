@@ -29,6 +29,8 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 | `account_groups`, `account_group_members` | Your groups of accounts | Short names are `accounts.nickname`. |
 | `credit_card_details` | Card | APR, statement, minimum payment and due date from Plaid Liabilities. |
 | `import_batches`    | Imported bank file                            | Lets an import be undone. |
+| `scheduled_payments` | Payment added by hand to the Calendar   | `frequency` repeats it from `first_date`. `replaces_key` marks one that corrects a payment the app found. |
+| `hidden_recurring`  | Found payment you removed                     | Keeps it out of the Calendar until you put it back. |
 | `schema_migrations` | Applied migration file                        | Managed automatically. |
 
 ## Extending it
@@ -48,6 +50,10 @@ kept.
   `transactions` so they never mix with bank data; outstanding loans are
   reported as money owed. Always read and write them through
   `src/services/manualEntries.js`.
+- **Upcoming payments.** Repeating bills and paychecks are not stored: they
+  are worked out from `transactions` each time (`src/services/upcoming.js`),
+  so they follow new data by themselves. Only what a person adds or removes
+  is saved.
 - **Your own accounts and imports.** Accounts added by hand have
   `connection_id` NULL and their bank's name in `manual_institution`
   (`src/services/accounts.js`). Imported rows are ordinary `transactions`

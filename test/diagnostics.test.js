@@ -913,6 +913,12 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       const seededBackupFilename = path.basename(
         backupDatabase(db, runtime.current.config.databasePath, 'canary', { manual: true })
       );
+      const seededPaymentId = Number(
+        db.prepare(`INSERT INTO scheduled_payments (name, amount_cents, frequency, first_date) VALUES ('Seed', 1000, 'monthly', '2026-12-05')`).run().lastInsertRowid
+      );
+      const paymentToDeleteId = Number(
+        db.prepare(`INSERT INTO scheduled_payments (name, amount_cents, frequency, first_date) VALUES ('Delete', 1000, 'monthly', '2026-12-05')`).run().lastInsertRowid
+      );
       const seededScoreId = Number(
         db.prepare(`INSERT INTO credit_scores (as_of_date, score, bureau, model, source) VALUES ('2026-12-01', 735, 'experian', 'fico_8', 'Seed')`).run().lastInsertRowid
       );
@@ -1213,6 +1219,28 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             body: { localFilename: seededBackupFilename, confirm: true },
             failBody: { localFilename: seededBackupFilename, confirm: false },
           },
+          // Upcoming payments routes (6)
+          'GET /api/upcoming': { expectedStatus: 200, query: '?month=2026-12' },
+          'POST /api/upcoming/scheduled': {
+            expectedStatus: 201,
+            body: { name: 'Canary bill', amount: '10', frequency: 'monthly', first_date: '2026-12-05' },
+            failBody: { name: '', amount: '10', frequency: 'monthly', first_date: '2026-12-05' },
+          },
+          'POST /api/upcoming/scheduled/:id/update': {
+            expectedStatus: 200,
+            params: { id: seededPaymentId },
+            body: { name: 'Canary bill', amount: '12', frequency: 'monthly', first_date: '2026-12-05' },
+            failParams: { id: 999999 },
+            failBody: { name: '' },
+          },
+          'POST /api/upcoming/scheduled/:id/delete': {
+            expectedStatus: 200,
+            params: { id: paymentToDeleteId },
+            body: {},
+            failParams: { id: 999999 },
+          },
+          'POST /api/upcoming/hide': { expectedStatus: 200, body: { key: 'out|CANARY', name: 'Canary' }, failBody: {} },
+          'POST /api/upcoming/unhide': { expectedStatus: 200, body: { key: 'out|CANARY' } },
           // Issue #74 Credit profile routes (7)
           'GET /api/credit-profile': { expectedStatus: 200 },
           'POST /api/credit-profile/scores': {
@@ -1356,7 +1384,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 106, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 112, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

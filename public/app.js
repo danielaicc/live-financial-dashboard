@@ -619,7 +619,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 // Routing
 
 const VIEW_TITLES = {
-  overview: 'Overview', reports: 'Reports', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
+  overview: 'Overview', reports: 'Reports', calendar: 'Calendar', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
   assets: 'Assets & home', credit: 'Credit profile', loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
@@ -648,6 +648,7 @@ function go(view, params = {}, { replace = false } = {}) {
 const VIEWS = {
   overview: renderOverview,
   reports: renderReports,
+  calendar: renderCalendar,
   categories: renderCategories,
   interest: renderInterest,
   cards: renderCards,
@@ -677,7 +678,8 @@ async function route() {
       if (a.dataset.view === navActive) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
-    document.querySelector('[data-more]').classList.toggle('active', ['assets', 'credit', 'loans', 'import', 'settings', 'diagnostics'].includes(name));
+    document.querySelector('[data-more]').classList.toggle('active', ['assets', 'credit', 'loans', 'import', 'settings', 'diagnostics'].includes(name)
+      || (name === 'calendar' && experienceMode === 'advanced'));
     $('topbar-title').textContent = VIEW_TITLES[name];
     document.title = `${VIEW_TITLES[name]} · Finances`;
     $('env-note').hidden = name !== 'settings';
@@ -1072,7 +1074,7 @@ async function renderOverview(params) {
     return b;
   }));
 
-  const o = await api(overviewUrl(scope));
+  const [o, soon] = await Promise.all([api(overviewUrl(scope)), api(upcomingUrl(scope)).catch(() => null)]);
   const syncBtn = $('ov-sync');
   if (syncBtn) {
     const hasPlaid = Boolean(status?.plaidEnabled || (o.connections?.length > 0));
@@ -1356,17 +1358,12 @@ async function renderOverview(params) {
   if (!editing) cardsWidget.hidden = layout.find((w) => w.id === 'cards')?.hidden || !o.cards.length;
 
   // Upcoming payments
-  const upcoming = o.upcoming_payments ?? [];
+  const upcoming = (soon?.items ?? []).filter((i) => i.direction === 'out' && ['expected', 'overdue'].includes(i.status));
   const upcomingWidget = widgetEl('upcoming');
   if (upcomingWidget) upcomingWidget.dataset.empty = String(!upcoming.length);
-  $('ov-upcoming').replaceChildren(...(upcoming.length ? upcoming.map((p) => {
-    const d = new Date(`${p.due_date}T12:00:00`);
-    const soon = daysUntil(p.due_date) <= 7;
-    return h('li', {},
-      h('span', { class: `date-chip${soon ? ' soon' : ''}` }, d.toLocaleString('en-US', { month: 'short' }), h('strong', { text: String(d.getDate()) })),
-      h('span', {}, h('strong', { text: p.display_name }), h('div', { class: 'muted', style: 'font-size:12.5px', text: `Due ${dueText(p.due_date)}${p.statement_balance_cents ? ` · statement ${money0(p.statement_balance_cents)}` : ''}` })),
-      h('strong', { class: 'num', text: `${money(p.minimum_payment_cents)} min` }));
-  }) : [h('li', { class: 'muted', text: 'No card payments due. Nice.' })]));
+  $('ov-upcoming').replaceChildren(...(upcoming.length
+    ? upcoming.slice(0, 6).map((p) => paymentRow(p))
+    : [h('li', { class: 'muted', text: 'Nothing due in the next 30 days.' })]));
   if (!editing && upcomingWidget) {
     upcomingWidget.hidden = layout.find((w) => w.id === 'upcoming')?.hidden || !upcoming.length;
   }
@@ -7309,6 +7306,7 @@ let paletteTxResults = { query: '', transactions: [], total: 0 };
 const VIEW_KEYWORDS = {
   overview: 'home dashboard summary balance net worth',
   reports: 'transactions search history filter spending budget export csv download',
+  calendar: 'upcoming payments bills due dates subscriptions recurring payday schedule',
   categories: 'fix correct wrong category rules rename merchant notes check',
   interest: 'apr fees charges finance credit card',
   cards: 'accounts groups nickname limits credit cards',
@@ -7335,7 +7333,7 @@ function paletteSource() {
   const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
     if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
-    add('Go to', title, { overview: 'overview', reports: 'reports', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
+    add('Go to', title, { overview: 'overview', reports: 'reports', calendar: 'calendar', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
       () => go(view), { keywords: VIEW_KEYWORDS[view] || '', warm: view === 'overview' ? overviewUrl('all') : view === 'credit' ? '/api/credit-profile' : null });
   }
   for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`) });
@@ -7371,6 +7369,7 @@ function paletteSource() {
   add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid connect' });
   if (versionInfo?.checking) add('Actions', 'Check for updates', 'info', () => checkForUpdatesNow(), { keywords: 'version release upgrade' });
   add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });
+  add('Actions', 'Add a bill or payment', 'calendar', () => { go('calendar'); setTimeout(() => editScheduled(), 50); }, { keywords: 'upcoming due recurring subscription' });
   add('Actions', 'Add a loan or gift', 'loans', () => { go('loans'); setTimeout(() => { $('me-form-wrap').open = true; }, 50); });
   add('Actions', 'Customize the overview', 'edit', () => { go('overview'); setTimeout(() => setEditing(true), 50); });
   add('Actions', 'Switch to Simple view', 'overview', () => setExperienceMode('simple', { announce: true }),
@@ -7533,6 +7532,7 @@ for (const a of document.querySelectorAll('a[data-view]')) {
     if (a.dataset.view === 'overview') prefetch(overviewUrl('all'));
     if (a.dataset.view === 'reports') prefetch(reportUrl(new URLSearchParams()));
     if (a.dataset.view === 'credit') prefetch('/api/credit-profile');
+    if (a.dataset.view === 'calendar') prefetch(`/api/upcoming?month=${today().slice(0, 7)}`);
   });
 }
 for (const a of $('more-sheet').querySelectorAll('a')) a.addEventListener('click', () => $('more-sheet').hidePopover());
