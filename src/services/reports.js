@@ -14,14 +14,17 @@ import { localDate } from './sync.js';
 import { LIABILITIES_STATUS_TEXT } from './liabilities.js';
 import { explainPlaidError } from '../plaid/errors.js';
 import { displayName, listGroups } from './accountSettings.js';
+import { toCheck } from './corrections.js';
 import { formatMoney, inCurrency, leftOutAccounts, mainCurrency } from './currency.js';
 import {
+  CORRECTED_TRANSACTIONS,
   VISIBLE_SQL,
   IS_INTEREST,
   IS_TRANSFER,
   IS_INCOME,
   IS_FEE,
   IS_SPENDING,
+  IS_EXCLUDED,
   INTEREST_CATEGORY,
   spendingCategorySql,
   categoryFilterSql,
@@ -40,7 +43,7 @@ export { IS_INTEREST, IS_TRANSFER, IS_INCOME, IS_FEE, INTEREST_CATEGORY };
 
 // --- How transactions are classified (all SQL on aliases t, a, c) ----------
 const IN_SELECTION = `(@accountIds IS NULL OR t.account_id IN (SELECT value FROM json_each(@accountIds)))`;
-const FROM = `FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN connections c ON c.id = a.connection_id`;
+const FROM = `FROM ${CORRECTED_TRANSACTIONS} t JOIN accounts a ON a.id = t.account_id LEFT JOIN connections c ON c.id = a.connection_id`;
 
 // Sums used by every breakdown.
 const SUMS = `
@@ -191,6 +194,8 @@ function buildFilter(environment, f = {}) {
     const clauses = [
       `t.description LIKE @text ESCAPE '\\'`,
       `t.merchant_name LIKE @text ESCAPE '\\'`,
+      `t.bank_merchant_name LIKE @text ESCAPE '\\'`,
+      `t.note LIKE @text ESCAPE '\\'`,
       `a.name LIKE @text ESCAPE '\\'`,
       `a.nickname LIKE @text ESCAPE '\\'`,
       `COALESCE(NULLIF(c.nickname, ''), c.institution_name, a.manual_institution, '') LIKE @text ESCAPE '\\'`,
@@ -324,9 +329,10 @@ function listReportTransactions(db, params, where, { sort, limit, offset }) {
     .prepare(
       `SELECT t.id, t.date, t.amount_cents, t.currency, t.description, t.merchant_name,
               t.category_primary, t.category_detailed, t.pending, t.source, t.account_id,
+              t.note, t.category_source, t.category_rule_id, t.bank_category_primary, t.bank_category_detailed, t.bank_merchant_name,
               a.name AS account_name, a.mask AS account_mask, COALESCE(NULLIF(c.nickname, ''), c.institution_name, a.manual_institution) AS institution_name,
               CASE WHEN ${IS_INTEREST} THEN 'interest' WHEN ${IS_FEE} THEN 'fee'
-                   WHEN ${IS_TRANSFER} THEN 'transfer' WHEN ${IS_INCOME} THEN 'income' ELSE 'spending' END AS kind
+                   WHEN ${IS_TRANSFER} THEN 'transfer' WHEN ${IS_INCOME} THEN 'income' WHEN ${IS_EXCLUDED} THEN 'excluded' ELSE 'spending' END AS kind
          ${FROM} WHERE ${where}
         ORDER BY ${SORTS[sort] ?? SORTS.date_desc}
         LIMIT @limit OFFSET @offset`
@@ -345,11 +351,11 @@ export function reportCsvWithMeta(db, environment, f = {}) {
     const safe = /^[=+\-@]/.test(s) && !/^-?\d/.test(s) ? `'${s}` : s;
     return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
-  const lines = [['Date', 'Account', 'Description', 'Merchant', 'Category', 'Detailed category', 'Kind', 'Amount', 'Pending']];
+  const lines = [['Date', 'Account', 'Description', 'Merchant', 'Category', 'Detailed category', 'Kind', 'Amount', 'Pending', 'Note']];
   for (const t of transactions) {
     lines.push([
       t.date, t.account_name, t.description, t.merchant_name, categoryLabel(t.category_primary),
-      t.category_detailed, t.kind, (t.amount_cents / 100).toFixed(2), t.pending ? 'yes' : '',
+      t.category_detailed, t.kind, (t.amount_cents / 100).toFixed(2), t.pending ? 'yes' : '', t.note,
     ]);
   }
   const csv = lines.map((l) => l.map(esc).join(',')).join('\n') + '\n';
@@ -673,10 +679,16 @@ export function overview(db, environment, { month, accountIds = null, manual = n
     rolling_merchants: roll.top_merchants.slice(0, 8),
     connections,
     sync_status: syncStatus,
+    to_check: toCheckCounts(db, environment, today),
   };
   result.insights = insights(result);
   result.live_insights = liveInsights(result);
   return result;
+}
+
+function toCheckCounts(db, environment, today) {
+  const { total_groups: shops, total_transactions: transactions } = toCheck(db, environment, { today, limit: 0 });
+  return { shops, transactions };
 }
 
 const pick = (s) => ({
@@ -884,6 +896,15 @@ export function liveInsights(o) {
       level: 'info',
       text: 'Turn on interest rates in Banks & sync to see each card\'s APR, minimum payment and due date.',
       action: { kind: 'link', label: 'Banks & sync', hash: '#/settings' },
+    });
+  }
+
+  const { shops = 0, transactions = 0 } = o.to_check ?? {};
+  if (shops > 0) {
+    out.push({
+      level: 'info',
+      text: `${transactions} transaction${transactions === 1 ? '' : 's'} may be in the wrong category. Fixing ${shops === 1 ? 'one shop' : `${shops} shops`} sorts ${transactions === 1 ? 'it' : 'them'} out.`,
+      action: { kind: 'link', label: 'Check now', hash: '#/categories' },
     });
   }
 

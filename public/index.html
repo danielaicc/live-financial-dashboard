@@ -366,7 +366,7 @@
             <h1>Reports</h1>
             <p id="rp-period-sub" class="muted hint"></p>
           </div>
-          <div class="head-actions"><span id="rp-csv-note" class="rp-csv-note advanced-only" hidden></span><a id="rp-csv" class="button advanced-only" href="#"><svg class="icon"><use href="#i-download"/></svg>CSV</a></div>
+          <div class="head-actions"><a href="#/categories" class="button ghost"><svg class="icon"><use href="#i-edit"/></svg>Fix categories</a><span id="rp-csv-note" class="rp-csv-note advanced-only" hidden></span><a id="rp-csv" class="button advanced-only" href="#"><svg class="icon"><use href="#i-download"/></svg>CSV</a></div>
         </div>
         <div class="mode-hint simple-only">
           <span>Showing a simple summary.</span>
@@ -461,6 +461,28 @@
             <tbody id="rp-transactions"></tbody>
           </table></div>
           <button type="button" id="rp-more" class="ghost block" hidden>Show more</button>
+        </section>
+      </div>
+
+      <!-- CATEGORIES (opened from Reports and the home screen; see categories.js) -->
+      <div class="view" data-view="categories" hidden>
+        <div class="page-head">
+          <div><h1>Categories</h1><p class="muted hint">Fix a category once and it stays fixed, everywhere.</p></div>
+          <div class="head-actions"><button type="button" id="ct-add"><svg class="icon"><use href="#i-plus"/></svg>Add a transaction</button></div>
+        </div>
+        <section class="panel">
+          <h2 id="ct-check-title">To check</h2>
+          <ul id="ct-check" class="fix-list"></ul>
+          <p id="ct-check-more" class="muted footnote" hidden></p>
+        </section>
+        <section class="panel">
+          <div class="section-head"><h2>Your rules</h2><button type="button" id="ct-add-rule" class="small ghost"><svg class="icon"><use href="#i-plus"/></svg>Add a rule</button></div>
+          <p class="muted lead">Rules sort new transactions for you. If two match, the higher one wins, and anything you set by hand always stays.</p>
+          <ul id="ct-rules" class="fix-list"></ul>
+        </section>
+        <section class="panel" id="ct-changes-section" hidden>
+          <h2>Recent changes</h2>
+          <ul id="ct-changes" class="fix-list"></ul>
         </section>
       </div>
 
@@ -1160,6 +1182,7 @@
   <script src="/loans.js"></script>
   <script src="/payday.js"></script>
   <script src="/attention.js"></script>
+  <script src="/categories.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

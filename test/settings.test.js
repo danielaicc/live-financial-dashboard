@@ -22,6 +22,7 @@ import {
 import { resolveConfig } from '../src/settings/resolve.js';
 import { createFakePlaid } from './fake-plaid.js';
 import { CANARIES, assertNoCanaries, captureLogs, listRegisteredRoutes, runFullCanarySweep } from './canary.js';
+import { correctionRouteCases } from './corrections-canary.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_DIR = path.join(ROOT_DIR, 'src');
@@ -1190,6 +1191,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           CANARIES.githubUpdateToken,
         ],
         routeCases: {
+          ...correctionRouteCases(runtime.current.db),
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
           'GET /api/ui-settings/:key': { params: { key: 'overview-layout' } },
           'POST /api/ui-settings/:key': { params: { key: 'overview-layout' }, body: { value: { a: 1 } } },
@@ -1330,7 +1332,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 107, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 121, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

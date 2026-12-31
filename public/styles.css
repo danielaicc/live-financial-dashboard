@@ -1455,3 +1455,34 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .setup-list .done { color: var(--muted); }
 .setup-list .done .icon { color: var(--pos); }
 .todo-dot { flex: none; width: 18px; height: 18px; border: 1.75px solid var(--line-strong); border-radius: 50%; }
+
+/* ---------- Fixing categories (categories.js) ---------- */
+button.row-link.cat, table.tx button.row-link.cat { display: inline-flex; font-weight: inherit; color: var(--muted); }
+button.row-link.cat:hover { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.tx-note { display: block; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
+.tx-fix { margin-left: 10px; }
+.toast .toast-action { width: auto; min-width: 0; padding: 0 6px; font-weight: 650; opacity: 1; text-decoration: underline; text-underline-offset: 3px; }
+.fix-dlg { width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); overflow-y: auto; }
+.fix-body, .fix-fields, .fix-rule { display: grid; gap: 12px; min-width: 0; }
+.fix-body label:not(.fix-always) { display: grid; gap: 4px; font-size: 13px; font-weight: 550; color: var(--muted); min-width: 0; }
+.fix-body select, .fix-body input:not([type="checkbox"]) { width: 100%; min-width: 0; }
+.fix-body .fix-desc { word-break: break-word; }
+.fix-body .fix-bank { margin-top: -6px; font-size: 13px; }
+.fix-always { display: flex; gap: 10px; align-items: flex-start; font-size: 14.5px; font-weight: 550; cursor: pointer; }
+.fix-always input { margin-top: 3px; }
+.fix-always small { display: block; font-weight: 400; }
+.fix-rule[hidden] { display: none; }
+.fix-rule { padding: 12px; border-radius: var(--radius-sm); background: var(--surface-2); }
+.fix-effect { display: grid; gap: 6px; font-size: 14px; }
+.fix-effect p { margin: 0; }
+.fix-body summary { cursor: pointer; font-size: 13.5px; color: var(--accent-text); }
+.fix-body details > :not(summary) { margin-top: 10px; }
+.fix-changes { list-style: none; margin: 0; padding: 0; max-height: 190px; overflow-y: auto; display: grid; gap: 6px; font-size: 13px; }
+.fix-changes small { display: block; }
+.fix-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.fix-extra { margin-right: auto; }
+.fix-list { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.fix-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.fix-list li:first-child { border-top: 0; }
+.fix-row-text { display: grid; gap: 2px; min-width: 0; flex: 1 1 240px; overflow-wrap: anywhere; }
+.fix-row-actions { display: flex; gap: 4px; flex-wrap: wrap; }

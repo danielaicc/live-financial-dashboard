@@ -5,6 +5,7 @@ import { createApp } from '../src/app.js';
 import { createFakePlaid } from './fake-plaid.js';
 import { AttentionError, needsAttention, putAway, restoreAll, saveAttentionSettings } from '../src/services/attention.js';
 import { addScheduledPayment } from '../src/services/upcoming.js';
+import { correctTransaction } from '../src/services/corrections.js';
 import { addDays } from '../src/services/classification.js';
 import { localDate } from '../src/services/sync.js';
 import { seedDemo } from '../src/sample/seed.js';
@@ -166,6 +167,16 @@ test('a price rise shows for a steady bill, not for one that varies', () => {
   assert.equal(get().items[0].detail, '$15.99 to $17.99 a month');
   assert.match(get().items[0].action.hash, /text=Streamly/);
   assert.deepEqual(titles('2026-12-28'), [], 'old news after a while');
+});
+
+test('a large charge uses the corrected name, and goes away when marked as not spending', () => {
+  const { db, tx, get, titles } = setup();
+  tx('2026-08-20', -40, 'Corner Grocer', { primary: 'FOOD_AND_DRINK' });
+  const id = Number(tx('2026-11-18', -900, 'SQ 4471 OAKLINE', { primary: 'GENERAL_MERCHANDISE' }).lastInsertRowid);
+  correctTransaction(db, 'production', id, { merchant_name: 'Oakline Furniture' });
+  assert.equal(get().items[0].detail, 'Oakline Furniture on Nov 18');
+  correctTransaction(db, 'production', id, { category: 'NOT_SPENDING' });
+  assert.deepEqual(titles(), []);
 });
 
 test('a card near its limit, and a large one-off charge', () => {

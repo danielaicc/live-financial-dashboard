@@ -35,6 +35,7 @@ import {
   createSucceedingPlaidAdapter,
   runFullCanarySweep,
 } from './canary.js';
+import { correctionRouteCases } from './corrections-canary.js';
 import { createCdpClient, requireChrome } from './cdp-helper.js';
 
 function mkTmpDir(prefix = 'pfd-diag-') {
@@ -969,6 +970,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
         markers: secretMarkers,
         requireExpectedStatus: true,
         routeCases: {
+          ...correctionRouteCases(db),
           'GET /healthz': { expectedStatus: 200 },
           'GET /api/session': { expectedStatus: 200 },
           'POST /login': {
@@ -1406,7 +1408,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 107, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 121, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }
