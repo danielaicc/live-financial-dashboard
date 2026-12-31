@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createRuntime } from '../src/runtime.js';
 import { BACKUPS_KEPT, BACKUP_FOLDER } from '../src/services/autoBackup.js';
 import { decryptBackupBuffer } from '../src/services/backups.js';
@@ -242,4 +243,12 @@ test('attention: without folders (Cloudflare, sample data) the two alerts are no
   const { live } = await setup(t);
   const kinds = needsAttention(live.runtime.current.db, 'production', { today: '2026-12-31' }).kinds.map((k) => k.kind);
   assert.ok(!kinds.includes('backup') && !kinds.includes('bank_files'));
+});
+
+test('coming back to the window before the page has finished loading is harmless', () => {
+  const heard = {};
+  const page = { window: { addEventListener: (name, fn) => { heard[name] = fn; } } };
+  vm.runInNewContext(fs.readFileSync(new URL('../public/look-after.js', import.meta.url), 'utf8'), page);
+  assert.equal(typeof heard.focus, 'function');
+  heard.focus(); // app.js, which declares currentView, has not run yet
 });

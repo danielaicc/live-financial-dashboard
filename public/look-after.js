@@ -259,8 +259,9 @@ const LookAfter = (() => {
   }
 
   // Back from the bank's website with a new file: show it without a reload.
+  // The window can gain focus before app.js, which declares currentView, has loaded.
   window.addEventListener('focus', () => {
-    if (currentView === 'import' && canUseFolders() && !document.querySelector('dialog[open]')) renderWatchedFolder();
+    if (typeof currentView !== 'undefined' && currentView === 'import' && canUseFolders() && !document.querySelector('dialog[open]')) renderWatchedFolder();
   });
 
   return { renderAutoBackup, renderWatchedFolder };
