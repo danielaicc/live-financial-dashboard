@@ -386,6 +386,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             body: { value: { compact: true } },
           },
           'GET /api/meta': { expectedStatus: 200 },
+          'POST /api/sample-data/start': { expectedStatus: 200, body: {} },
           'POST /api/accounts': {
             expectedStatus: 201,
             body: { name: 'Canary Sweep Account', kind: 'checking', institution: 'Test Bank' },

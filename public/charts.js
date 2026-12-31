@@ -12,6 +12,9 @@
     return e;
   };
   const trimZeros = (s) => s.replace(/\.0+$|(\.\d*[1-9])0+$/, '$1');
+  let currency = 'USD';
+  const symbol = () => (currency === 'USD' ? '$'
+    : new Intl.NumberFormat('en-US', { style: 'currency', currency }).formatToParts(0).find((p) => p.type === 'currency').value);
   const compact = (cents) => {
     const d = Math.abs(cents) / 100;
     let s;
@@ -19,9 +22,9 @@
     else if (d >= 1e3) s = `${trimZeros((d / 1e3).toFixed(d >= 1e4 ? 1 : 2))}k`;
     else if (d > 0 && d < 1) s = d.toFixed(2);
     else s = Math.round(d).toString();
-    return `${cents < 0 ? '-' : ''}$${s}`;
+    return `${cents < 0 ? '-' : ''}${symbol()}${s}`;
   };
-  const full = (cents) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+  const full = (cents) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency, maximumFractionDigits: 0 });
   const niceAxis = (rawMax) => {
     if (rawMax <= 0) return { max: 100, ticks: [0] };
     const p = 10 ** Math.floor(Math.log10(rawMax));
@@ -620,5 +623,5 @@
     container.replaceChildren(svg);
   }
 
-  window.Charts = { bars, hbars, lines, trendLines, compact, hideTip };
+  window.Charts = { bars, hbars, lines, trendLines, compact, hideTip, setCurrency: (code) => { currency = code; } };
 })();

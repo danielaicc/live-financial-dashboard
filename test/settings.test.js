@@ -663,6 +663,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       mcpSetup: false,
       realEstateSetup: false,
       inAppUpdates: false,
+      sampleData: false,
     });
   } finally {
     linkSessions.retire();

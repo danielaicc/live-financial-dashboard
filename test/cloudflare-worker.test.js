@@ -114,6 +114,11 @@ function createFakeDoStorage() {
     async deleteAlarm() {
       scheduledAlarm = null;
     },
+    async deleteAll() {
+      const names = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").pluck().all();
+      raw.pragma('foreign_keys = OFF');
+      for (const name of names) raw.exec(`DROP TABLE "${name}"`);
+    },
   };
 }
 
@@ -187,7 +192,10 @@ async function loadBundledControllerFactory() {
   };
 
   await build({
-    entryPoints: [path.join(ROOT, 'cloudflare/do-core.js')],
+    stdin: {
+      contents: "export { createDashboardController } from './do-core.js'; export { createSampleController } from './sample.js';",
+      resolveDir: path.join(ROOT, 'cloudflare'),
+    },
     outfile,
     bundle: true,
     format: 'esm',
@@ -201,6 +209,7 @@ async function loadBundledControllerFactory() {
   const mod = await import(pathToFileURL(outfile).href);
   return {
     createDashboardController: mod.createDashboardController,
+    createSampleController: mod.createSampleController,
     cleanup() {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     },
@@ -889,6 +898,64 @@ test('cloudflare worker controller: auth gating, APP_PASSWORD enforcement, APIs,
     assert.equal(oauthMcpRes.result.structuredContent.properties.length, 1);
 
     storage.raw.close();
+  } finally {
+    cleanup();
+  }
+});
+
+test('Cloudflare sample data: its own object and storage, behind the same sign-in, real data untouched', async () => {
+  const { createDashboardController, createSampleController, cleanup } = await loadBundledControllerFactory();
+  try {
+    const migrations = loadMigrations();
+    const real = createFakeDoStorage();
+    const sample = createFakeDoStorage();
+    const seen = [];
+    const sampleController = createSampleController({ storage: sample, blockConcurrencyWhile: (fn) => fn() }, { migrations });
+    const ctrl = createDashboardController(
+      { storage: real },
+      {
+        ASSETS: createFakeAssets(),
+        APP_PASSWORD: PASSWORD,
+        DASHBOARD_DO: {
+          idFromName: (name) => name,
+          get: (name) => ({
+            fetch(request) {
+              assert.equal(name, 'sample-data');
+              seen.push(request);
+              return sampleController.fetch(request);
+            },
+          }),
+        },
+      },
+      { migrations, fetchImpl: async () => new Response('{}') }
+    );
+    const mark = { 'X-Sample-Data': '1' };
+
+    assert.equal((await ctrl.fetch(makeReq('/api/accounts', { headers: mark }))).status, 401);
+    assert.equal((await ctrl.fetch(makeReq('/api/sample-data/start', { method: 'POST', body: {} }))).status, 401);
+    assert.equal(seen.length, 0, 'nothing reaches the sample before signing in');
+
+    const login = await ctrl.fetch(makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } }));
+    const cookie = extractCookie(login);
+    const call = (url, opts = {}) => ctrl.fetch(makeReq(url, { cookie, ...opts, headers: { Origin: ORIGIN, ...opts.headers } }));
+
+    assert.equal((await call('/api/sample-data/start', { method: 'POST', body: {} })).status, 200);
+    assert.ok((await (await call('/api/accounts', { headers: mark })).json()).accounts.length > 3);
+    const made = await call('/api/accounts', { method: 'POST', body: { name: 'Pretend', kind: 'checking' }, headers: mark });
+    assert.equal(made.status, 201);
+    const preview = await call('/api/import/preview', {
+      method: 'POST',
+      body: { filename: 'a.csv', content: 'Date,Description,Amount\n12/02/2026,SHOP,-18.40\n' },
+      headers: mark,
+    });
+    assert.equal((await preview.json()).rows_in_file, 1);
+
+    assert.equal(real.raw.prepare('SELECT COUNT(*) FROM accounts').pluck().get(), 0);
+    assert.deepEqual((await (await call('/api/accounts')).json()).accounts, []);
+    assert.ok(seen.every((request) => !request.headers.has('cookie')), 'the session cookie stays with the real dashboard');
+
+    assert.equal((await call('/api/sample-data/start', { method: 'POST', body: {} })).status, 200);
+    assert.equal(sample.raw.prepare("SELECT COUNT(*) FROM accounts WHERE name = 'Pretend'").pluck().get(), 0, 'each visit starts over');
   } finally {
     cleanup();
   }

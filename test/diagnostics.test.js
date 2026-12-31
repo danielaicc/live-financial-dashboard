@@ -1026,6 +1026,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
             failParams: { key: 'bad key with spaces!' },
           },
           'GET /api/meta': { expectedStatus: 200 },
+          'POST /api/sample-data/start': { expectedStatus: 200, body: {} },
           'POST /api/accounts': {
             expectedStatus: 201,
             body: { name: 'Canary Savings', kind: 'savings', institution: 'Canary Local Bank' },
