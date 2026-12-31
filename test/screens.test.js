@@ -27,6 +27,7 @@ const SCREENS = [
   { view: 'overview', ready: `document.querySelectorAll('#ov-tiles .stat').length >= 3` },
   { view: 'reports', ready: `document.querySelectorAll('#rp-transactions tr').length > 0` },
   { view: 'calendar', ready: `document.querySelectorAll('#cal-days button').length > 0 && document.querySelectorAll('#cal-recurring li').length > 0` },
+  { view: 'payday', ready: `document.querySelectorAll('#pd-working li').length === 5 && Boolean(document.querySelector('#pd-chart svg'))` },
   { view: 'interest', ready: `document.querySelectorAll('#in-cards tr').length > 0` },
   { view: 'cards', ready: `document.querySelectorAll('#cd-accounts tr').length > 0 && document.getElementById('cd-payoff-section')?.hidden === false` },
   { view: 'assets', ready: `document.querySelectorAll('#as-summary .stat').length > 0` },

@@ -35,6 +35,7 @@ export const INSTRUCTIONS = `The owner's personal finance data, from their own s
 - For credit cards (balance, limit, how much of the limit is used, APR, minimum payment, due date, interest paid), call card_details. For credit scores, score trend, live utilization, and credit-report factors, call credit_profile. For interest and fees over time, call interest_report. For any filtered report over dates, accounts, groups, categories or types (spending, income, interest, fees, transfers), call report.
 - For mortgages, car loans and student loans (payoff date, interest left, what an extra payment saves), call loan_payoff.
 - For what is due and when (bills, subscriptions, card and loan payments, expected paychecks), call upcoming_payments. Repeating payments are worked out from past transactions, so call their dates and amounts expected, not certain.
+- For "how much can I spend", "am I OK until payday" or "can I afford this", call ok_until_payday. Give its answer as a range and an estimate, and say what it leaves out.
 - APRs, minimum payments and due dates come from the bank through Plaid and may be missing until the owner turns on "interest rates" in the app's Settings; interest actually charged is always available from transactions.
 - Amounts are US dollars. For transactions, positive = money in, negative = money out. Debt balances are positive amounts owed.
 - Spending and income leave out transfers between accounts and credit card payments, so nothing is counted twice.
