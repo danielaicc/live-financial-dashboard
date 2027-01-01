@@ -33,9 +33,9 @@ export const SCENES = [
   {
     id: 'overview', view: 'overview',
     title: 'See your whole picture',
-    text: 'Everything added up, with what needs attention at the top.',
-    say: 'Anything that needs your attention is at the top. Below it, everything you own and owe is added up.',
-    steps: [{ hold: 3 }, { scrollTo: '[data-widget="networth"]' }, { hold: 2 }],
+    text: 'Everything added up, for your household or for each of you.',
+    say: 'Anything that needs your attention is at the top. Below it, everything you own and owe is added up, for your whole household, or just for you.',
+    steps: [{ hold: 5.5 }, { click: '#who-pick button:nth-of-type(2)' }, { hold: 2 }],
     stillFirst: true,
     picture: 'What needs attention, net worth and spending',
   },
