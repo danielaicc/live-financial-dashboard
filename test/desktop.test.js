@@ -330,9 +330,9 @@ test('only a truly new app asks where the dashboard is, and the choice is kept',
 });
 
 test('the installers include the window that asks for the address', () => {
-  const builder = fs.readFileSync(path.join(DESKTOP_DIR, 'electron-builder.yml'), 'utf8');
+  const builder = fs.readFileSync(path.join(DESKTOP_DIR, 'electron-builder.yml'), 'utf8').split(/\r?\n/);
   for (const name of ['connect.html', 'connect-page.js', 'connect-preload.js']) {
-    assert.ok(builder.includes(`- ${name}\n`), name);
+    assert.ok(builder.includes(`  - ${name}`), name);
     assert.ok(fs.existsSync(path.join(DESKTOP_DIR, name)));
   }
 });
