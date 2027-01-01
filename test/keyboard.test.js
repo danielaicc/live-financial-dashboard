@@ -402,6 +402,8 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
     );
 
     // --- 7. Trend chart: 1 roving tab stop, high-contrast focus stroke in both themes, ArrowLeft, Escape, blur ---
+    await fetch(`${base}/api/ui-settings/experience-mode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: 'advanced' }) });
+    await cdp.evalJs(`setExperienceMode('advanced')`);
     await cdp.send('Page.navigate', { url: `${base}/#/overview` });
     await cdp.waitFor(`document.querySelectorAll('#ov-trend .col').length >= 2 && document.querySelector('#ov-networth .line-svg, #ov-networth .chart-empty') !== null`);
 

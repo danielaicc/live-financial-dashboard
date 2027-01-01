@@ -120,7 +120,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
         simplePressed: document.querySelector('.side-foot [data-mode-set="simple"]').getAttribute('aria-pressed'),
         advPressed: document.querySelector('.side-foot [data-mode-set="advanced"]').getAttribute('aria-pressed'),
         menu: [...document.querySelectorAll('#nav a')].filter((a) => a.getClientRects().length).map((a) => a.textContent),
-        firstWidget: document.querySelector('#ov-grid > .widget')?.dataset.widget,
+        firstWidget: document.querySelector('#ov-grid > .widget:not([data-widget="attention"])')?.dataset.widget,
         balanceSize: document.querySelector('#ov-grid > [data-widget="balance"]')?.dataset.size,
       };
     })()`);
@@ -151,7 +151,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
 
     // Toggle Simple -> Advanced via sidebar button (no page reload).
     await cdp.evalJs(`document.querySelector('.side-foot [data-mode-set="advanced"]').click()`);
-    await cdp.waitFor(`document.documentElement.dataset.experienceMode === 'advanced' && document.querySelector('#ov-grid > .widget')?.dataset.widget === 'insights'`);
+    await cdp.waitFor(`document.documentElement.dataset.experienceMode === 'advanced' && document.querySelector('#ov-grid > .widget:not([data-widget="attention"])')?.dataset.widget === 'insights'`);
 
     const switchedDesktop = await cdp.evalJs(`(() => {
       const vis = (sel) => getComputedStyle(document.querySelector(sel)).display !== 'none';
@@ -160,7 +160,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
         mode: document.documentElement.dataset.experienceMode,
         advPressed: document.querySelector('.side-foot [data-mode-set="advanced"]').getAttribute('aria-pressed'),
         menu: [...document.querySelectorAll('#nav a')].filter((a) => a.getClientRects().length).map((a) => a.textContent),
-        firstWidget: document.querySelector('#ov-grid > .widget')?.dataset.widget,
+        firstWidget: document.querySelector('#ov-grid > .widget:not([data-widget="attention"])')?.dataset.widget,
         balanceSize: document.querySelector('#ov-grid > [data-widget="balance"]')?.dataset.size,
       };
     })()`);
@@ -175,11 +175,11 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     // Persistence across reload.
     await cdp.waitFor(`fetch('/api/ui-settings/experience-mode').then(r => r.json()).then(d => d.value?.mode === 'advanced')`);
     await cdp.send('Page.reload', { ignoreCache: true });
-    await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'advanced' && document.querySelector('#ov-grid > .widget')?.dataset.widget === 'insights'`);
+    await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'advanced' && document.querySelector('#ov-grid > .widget:not([data-widget="attention"])')?.dataset.widget === 'insights'`);
 
     // Keyboard shortcut Shift+E toggles back to Simple without reload.
     await cdp.evalJs(`window.__shortcutMarker = 'kept'; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'E', shiftKey: true, bubbles: true }))`);
-    await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'simple' && document.querySelector('#ov-grid > .widget')?.dataset.widget === 'balance'`);
+    await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'simple' && document.querySelector('#ov-grid > .widget:not([data-widget="attention"])')?.dataset.widget === 'balance'`);
     assert.equal(await cdp.evalJs(`window.__shortcutMarker`), 'kept');
 
     // Arrow key navigation inside .mode-switch toggles to Advanced.

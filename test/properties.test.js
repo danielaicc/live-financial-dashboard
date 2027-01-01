@@ -344,6 +344,7 @@ test('Browser UI: balance labels, Net Worth chart ranges & drill-down, Loans lab
   };
 
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
+  await fetch(`${base}/api/ui-settings/experience-mode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: 'advanced' }) });
   await nav(`${base}/#/overview`);
   await cdp.waitFor('document.querySelector("#ov-balance .sheet-legend")?.textContent?.includes("Real estate")');
 

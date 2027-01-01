@@ -237,7 +237,7 @@ test('Until payday page: check a purchase, keep an amount, switch everyday spend
   assert.equal((await fetch(`${base}/api/payday?amount=abc`)).status, 400);
   cdp = await createCdpClient(chromePath, { signal: t.signal });
   await cdp.send('Page.navigate', { url: `${base}/#/overview` });
-  await cdp.waitFor(`/is free until/.test(document.getElementById('ov-payday')?.textContent)`);
+  await cdp.waitFor(`/Free until/.test(document.querySelector('.key[href="#/payday"]')?.textContent)`);
   await cdp.evalJs(`location.hash = '#/payday'`);
   await cdp.waitFor(`document.querySelectorAll('#pd-working li').length === 5`);
 

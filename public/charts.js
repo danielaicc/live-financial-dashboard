@@ -431,6 +431,66 @@
    * `series`: [{ name, values, className, dashed, area }]
    * `events`: [{ date, label, detail }]
    */
+  /** One small line with no axes. The label says in words what it shows. */
+  function spark(container, values, ariaLabel) {
+    const low = Math.min(...values);
+    const span = Math.max(...values) - low || 1;
+    const at = values.map((v, i) => `${((i / (values.length - 1)) * 100).toFixed(2)},${(37 - ((v - low) / span) * 34).toFixed(2)}`).join(' L');
+    const svg = el('svg', { viewBox: '0 0 100 40', preserveAspectRatio: 'none', class: 'spark', role: 'img', 'aria-label': ariaLabel });
+    svg.append(el('path', { d: `M0,40 L${at} L100,40 Z`, class: 'line-area c-net' }), el('path', { d: `M${at}`, class: 'line-path c-net', fill: 'none', 'vector-effect': 'non-scaling-stroke' }));
+    container.replaceChildren(svg);
+  }
+
+  /** Ribbons from where money came from to where it went. Both sides add up to the same total. */
+  function flow(container, { from, to, ariaLabel, format = full }) {
+    const SCALE = 160;
+    const ROW = container.clientWidth < 560 ? 44 : 28; // rows are buttons: big enough for a thumb on a phone
+    const GAP = ROW === 44 ? 0 : 3;
+    const total = to.reduce((sum, r) => sum + r.value, 0);
+    const size = (r) => Math.max(2, (r.value / total) * SCALE);
+    const html = (tag, attrs, ...children) => {
+      const e = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v);
+      e.append(...children);
+      return e;
+    };
+    let y = 0;
+    const rows = to.map((r) => {
+      const height = Math.max(ROW, size(r));
+      const row = { ...r, top: y + (height - size(r)) / 2, size: size(r), height };
+      y += height + GAP;
+      return row;
+    });
+    const H = y - GAP;
+    const used = rows.reduce((sum, r) => sum + r.size, 0);
+    const start = (H - used) / 2;
+    const svg = el('svg', { viewBox: `0 0 100 ${H}`, preserveAspectRatio: 'none', height: H, 'aria-hidden': 'true' });
+    let out = start;
+    for (const r of rows) {
+      svg.append(el('path', {
+        d: `M3,${out} C50,${out} 50,${r.top} 97,${r.top} V${r.top + r.size} C50,${r.top + r.size} 50,${out + r.size} 3,${out + r.size} Z`,
+        style: `fill:${r.color}`, class: 'flow-ribbon',
+      }), el('rect', { x: 97, y: r.top, width: 3, height: r.size, style: `fill:${r.color}` }));
+      out += r.size;
+    }
+    let at = start;
+    const fromTotal = from.reduce((sum, r) => sum + r.value, 0);
+    for (const f of from) {
+      const height = (f.value / fromTotal) * used;
+      svg.append(el('rect', { x: 0, y: at, width: 3, height, style: `fill:${f.color}` }));
+      at += height;
+    }
+    const source = html('div', { class: 'flow-from' }, ...from.map((f) => html('div', {}, html('span', {}, f.label), html('strong', {}, format(f.value)))));
+    const list = html('ul', { class: 'flow-to' }, ...rows.map((r) => {
+      const share = `${Math.round((r.value / total) * 100)}%`;
+      const parts = [html('span', { class: 'flow-name' }, r.label), html('span', { class: 'flow-share' }, share), html('strong', {}, format(r.value))];
+      const row = r.onClick ? html('button', { type: 'button' }, ...parts) : html('div', {}, ...parts);
+      if (r.onClick) row.addEventListener('click', r.onClick);
+      return html('li', { style: `height:${r.height}px;margin-bottom:${GAP}px` }, row);
+    }));
+    container.replaceChildren(html('div', { class: 'flow', role: 'group', 'aria-label': ariaLabel }, source, svg, list));
+  }
+
   function lines(container, { points = [], series = [], events = [], band = null, height = 240, format = compact, ariaLabel = 'Line chart', onSelectDate } = {}) {
     if (!document.activeElement?.closest?.('svg') || container.contains(document.activeElement)) hideTip();
     if (!points.length || !series.length) {
@@ -629,5 +689,5 @@
     container.replaceChildren(svg);
   }
 
-  window.Charts = { bars, hbars, lines, trendLines, compact, hideTip, setCurrency: (code) => { currency = code; } };
+  window.Charts = { bars, flow, hbars, lines, spark, trendLines, compact, hideTip, setCurrency: (code) => { currency = code; } };
 })();
