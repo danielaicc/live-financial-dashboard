@@ -163,6 +163,7 @@ If you prefer managing AI access in `.env` instead of the UI:
 | `upcoming_payments` | What is due and when (default: the next 30 days): card due dates, repeating bills and subscriptions, expected paychecks, and payments you added. |
 | `weekly_briefing` | What changed in the last 7 days, what is due in the next 7, and one suggested step. Good for a weekly schedule. |
 | `budget` | The monthly budget per category against what was spent, what is on pace, running ahead or over, how earlier months ended, and suggested amounts. |
+| `goals_and_cushion` | How many months of usual spending your savings could cover, and how each savings goal is going, with a suggested weekly amount. |
 | `ok_until_payday` | About how much is free to spend before payday (a range), the expected bank balance for the next 30 days, and whether a purchase fits. |
 | `interest_report` | Interest and fees between two dates, per card and per month, with the yearly pace and every charge. |
 | `report` | Any dates and filters (account, group, type, category, text, amount): totals, breakdowns and transactions. |

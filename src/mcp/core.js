@@ -71,6 +71,7 @@ ${canSuggest
     : `- These tools only read. They cannot move money or change anything. If the owner wants you to suggest category fixes, they can allow it in the dashboard, under Banks & sync, Connect an AI app.`}
 - What needs attention now (bills due, low balances, banks that stopped updating, price rises) is under alerts in show_dashboard.
 - For "how was my week", a weekly summary or a scheduled briefing, call weekly_briefing and keep to its figures.
+- For "how long would my savings last", an emergency fund, or savings goals, call goals_and_cushion. Say what the months are based on, and that the weekly amounts are suggestions. The owner sets goals on the Goals page; you cannot change them.
 - For budgets ("am I on budget", "how much is left for groceries", "what should my budget be"), call budget. The owner sets the amounts on the Budget page; you can suggest amounts but not save them.`;
 
 export const INSTRUCTIONS = instructionText(false);

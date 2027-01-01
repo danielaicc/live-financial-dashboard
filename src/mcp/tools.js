@@ -38,8 +38,9 @@ import { okUntilPayday } from '../services/payday.js';
 import { budgetOverview } from '../services/budget.js';
 import { moneyBriefing } from '../services/briefing.js';
 import { quoteUntrusted } from './untrusted.js';
+import { goalsOverview } from '../services/goals.js';
 import { upcomingPayments } from '../services/upcoming.js';
-import { briefingText, budgetSummary, dashboardMarkdown, dollarsToCents, investmentsSummary, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
+import { briefingText, budgetSummary, dashboardMarkdown, dollarsToCents, goalsSummary, investmentsSummary, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).describe('A month, like 2026-11');
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -508,6 +509,21 @@ export const TOOLS = [
         summary: briefingText(b),
         basis: { from: b.from, to: b.to },
       };
+    },
+  },
+
+  {
+    name: 'goals_and_cushion',
+    label: 'Goals and cushion',
+    summary: 'How many months your savings could cover, and how each savings goal is going, with a weekly amount.',
+    title: 'Savings goals and cushion',
+    description:
+      'How many months of usual spending the owner could cover from cash (the cushion: money in bank accounts minus what is set aside for goals), also counting only basics such as housing, groceries and loan payments. And each savings goal: saved, target, date, a status of on_track, behind, late (its date has come), reached, no_date or no_balance, and a suggested weekly amount. Goals with a date need that amount; the others share half of what is usually left over. Credit card debt is given as cards_owed and not taken off.',
+    input: {},
+    run: ({ db, environment, today }) => {
+      const { can_follow: _pageOnly, cushion: { state, ...cushion }, ...o } = goalsOverview(db, environment, { today });
+      const accountIds = [...cushion.accounts.filter((a) => a.counted).map((a) => a.id), ...o.goals.map((g) => g.account_id).filter(Boolean)];
+      return { data: { ...o, cushion: { status: state, ...cushion } }, summary: goalsSummary({ ...o, cushion: { state, ...cushion } }), basis: { accountIds } };
     },
   },
 

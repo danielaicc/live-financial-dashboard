@@ -30,6 +30,7 @@ const SCREENS = [
   { view: 'payday', ready: `document.querySelectorAll('#pd-working li').length === 5 && Boolean(document.querySelector('#pd-chart svg'))` },
   { view: 'briefing', ready: `document.querySelectorAll('#wb-changes li').length > 0 && document.querySelectorAll('#wb-due li').length > 0` },
   { view: 'budget', ready: `document.querySelectorAll('#bg-lines .bg-bar').length === 6` },
+  { view: 'goals', ready: `document.querySelectorAll('#gl-lines .bg-bar').length === 2 && document.querySelectorAll('#gl-working li').length === 5` },
   { view: 'interest', ready: `document.querySelectorAll('#in-cards tr').length > 0` },
   { view: 'cards', ready: `document.querySelectorAll('#cd-accounts tr').length > 0 && document.getElementById('cd-payoff-section')?.hidden === false` },
   { view: 'assets', ready: `document.querySelectorAll('#as-summary .stat').length > 0` },

@@ -128,6 +128,22 @@ export function paydaySummary(p) {
   return parts.join(' ');
 }
 
+/** "How long would my savings last, and how are my goals going?" */
+export function goalsSummary(o) {
+  const amount = (cents) => formatMoney(cents, o.currency);
+  const { cushion: c } = o;
+  const parts = [c.state === 'ready'
+    ? `The cushion of ${amount(c.cushion_cents)} covers about ${c.months} months of usual spending (${amount(o.usual_month.spending_cents)} a month). ` +
+      (c.remaining_cents ? `${amount(c.remaining_cents)} more reaches ${c.target_months} months.` : `That meets the aim of ${c.target_months} months.`)
+    : { no_accounts: 'No cushion can be worked out: there is no bank account yet.', no_balance: 'No cushion can be worked out: account balances are missing.', no_history: 'No cushion can be worked out yet: it needs one full month of transactions.' }[c.state]];
+  if (!o.goals.length) parts.push('No savings goals yet. The owner can add one on the Goals page.');
+  for (const g of o.goals) {
+    parts.push(`${quoteUntrusted(g.name)}: ${g.saved_cents == null ? 'balance not known' : `${amount(g.saved_cents)} of ${amount(g.target_cents)}`}` +
+      `${g.target_date ? ` by ${g.target_date}` : ''}, ${g.status.replaceAll('_', ' ')}${g.weekly_cents ? `, about ${amount(g.weekly_cents)} a week` : ''}.`);
+  }
+  return parts.join('\n');
+}
+
 /** One-paragraph answer to "am I on budget?". */
 export function budgetSummary(b) {
   if (!b.is_set) return b.is_current ? 'No budget is set yet. The owner can set one on the Budget page.' : `No budget was set for ${b.month}.`;

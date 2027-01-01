@@ -39,6 +39,7 @@ import {
 import * as manualEntries from './services/manualEntries.js';
 import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance } from './services/accounts.js';
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
+import { correctStatement } from './services/statements.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
 import { mainCurrency } from './services/currency.js';
 import { cardPayoffPlan } from './services/payoff.js';
@@ -113,6 +114,7 @@ import {
 import { okUntilPayday } from './services/payday.js';
 import { BudgetError, budgetOverview, saveBudget } from './services/budget.js';
 import { moneyBriefing } from './services/briefing.js';
+import { GoalError, addGoal, deleteGoal, goalsOverview, updateGoal } from './services/goals.js';
 
 import { AttentionError, needsAttention, putAway, restoreAll, saveAttentionSettings } from './services/attention.js';
 
@@ -678,6 +680,26 @@ export function createApp({
     }
   });
 
+  // --- Goals and cushion -------------------------------------------------------------
+  // The cushion's choices (months to aim for, accounts to count) are the 'cushion' ui-setting.
+  app.get('/api/goals', (req, res) => {
+    res.json(goalsOverview(db, env));
+  });
+
+  app.post('/api/goals', (req, res) => {
+    res.status(201).json({ id: addGoal(db, env, req.body ?? {}) });
+  });
+
+  app.post('/api/goals/:id/update', (req, res) => {
+    if (!updateGoal(db, env, req.params.id, req.body ?? {})) return res.status(404).json({ error: 'Goal not found.' });
+    res.json({ updated: true });
+  });
+
+  app.post('/api/goals/:id/delete', (req, res) => {
+    if (!deleteGoal(db, req.params.id)) return res.status(404).json({ error: 'Goal not found.' });
+    res.json({ deleted: true });
+  });
+
   // --- Needs attention (Overview) ------------------------------------------------
   app.get('/api/attention', async (req, res, next) => {
     try {
@@ -914,20 +936,25 @@ export function createApp({
     res.json({ deleted: true });
   });
 
-  // --- Importing older history from bank files (CSV, QFX/OFX) ---------------
+  // --- Importing older history from bank files (CSV, QFX/OFX, PDF text) -----
   const prepareImport = (body) => {
     const { filename = '', content = '', accountId, includeSyncedOverlap = false, balance } = body ?? {};
     const accounts = accountsDetailed(db, env);
-    const guessed = readFile({ filename, content });
+    const fixes = body?.statement ?? {}; // a PDF statement: which account in it, and corrections
+    const guessed = readFile({ filename, content }, { part: fixes.part });
     const isCard = accounts.find((a) => a.id === Number(accountId))?.is_card ?? null;
-    const parsed = guessed.format === 'generic_csv' && isCard != null ? readFile({ filename, content }, { isCard }) : guessed;
-    if (!parsed.rows.length && !parsed.balance) {
+    const reread = guessed.format === 'generic_csv' || (guessed.statement && !guessed.statement.adds_up && guessed.is_card !== isCard);
+    const parsed = reread && isCard != null ? readFile({ filename, content }, { isCard, part: fixes.part }) : guessed;
+    if (parsed.statement) correctStatement(parsed, fixes);
+    // A statement whose rows could not be read can still be typed in.
+    if (!parsed.rows.length && parsed.statement?.opening_cents == null && parsed.statement?.closing_cents == null && !parsed.balance) {
       throw new ImportError('No transactions found in this file (check that dates use YYYY-MM-DD, MM/DD/YYYY, or DD/MM/YYYY and amounts are numeric).');
     }
     const guess = guessAccount(accounts, { filename, parsed });
     const chosen = accountId != null && accountId !== '' ? Number(accountId) : guess.account_id;
     const plan = chosen != null ? planImport(db, { accountId: chosen, parsed, includeSyncedOverlap: Boolean(includeSyncedOverlap) }) : null;
-    return { filename, content, parsed, guess, plan, balance };
+    if (parsed.statement && plan && parsed.is_card !== (plan.account.type === 'credit')) Object.assign(parsed.statement, { wrong_kind: true, ready: false });
+    return { filename, content, parsed, guess, plan, balance, checked: fixes.checked === true };
   };
   const describePlan = ({ parsed, guess, plan }) => ({
     format: parsed.format,
@@ -948,7 +975,9 @@ export function createApp({
     already_synced: plan?.already_synced ?? null,
     synced_range_unmatched: plan?.synced_range_unmatched ?? null,
     balance: plan?.balance ? { ...plan.balance, daily: undefined, history_days: plan.balance.daily.length } : null,
-    sample: previewRules(db, plan?.account.id, (plan?.new ?? []).slice(0, 15).map(({ key, fitid, ...r }) => r)),
+    statement: parsed.statement
+      ? { ...parsed.statement, rows: parsed.rows.map((r) => ({ date: r.date, description: r.description, amount_cents: r.amount_cents })) } : null,
+    sample: previewRules(db, plan?.account.id, (plan?.new ?? []).slice(0, parsed.statement ? 500 : 15).map(({ key, fitid, ...r }) => r)),
   });
 
   app.post('/api/import/preview', (req, res) => {
@@ -958,6 +987,9 @@ export function createApp({
   app.post('/api/import/commit', (req, res) => {
     const prepared = prepareImport(req.body);
     if (!prepared.plan) throw new ImportError('Pick which account this file belongs to.');
+    if (prepared.parsed.statement && !prepared.parsed.statement.ready && !prepared.checked) {
+      throw new ImportError('This statement does not add up yet. Check its rows first.');
+    }
     const saved = commitImport(db, prepared);
     res.json({ ...describePlan(prepared), ...saved });
   });
@@ -1135,7 +1167,7 @@ export function createApp({
       return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError || err instanceof BudgetError || err instanceof InvestmentError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError || err instanceof BudgetError || err instanceof GoalError || err instanceof InvestmentError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {

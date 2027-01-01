@@ -106,6 +106,7 @@ const TIPS = {
   bank: 'Do this first, so the rest of your figures are right.',
   price_rise: 'Check that it is still worth it to you.',
   budget: 'Pick one thing to hold off on, or change the amount.',
+  goal: 'Open your goals to plan what comes next.',
   card_limit: 'Pay some of it down before using it again.',
   large_charge: 'Check that you know what this was.',
   suggestion: 'Approve it or dismiss it.',

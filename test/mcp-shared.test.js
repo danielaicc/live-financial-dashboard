@@ -203,6 +203,12 @@ onBoth('"based on" matches what was asked', async (client) => {
   }
   assert.deepEqual(budget.structuredContent.based_on.dates, { from: '2026-10-01', to: '2026-10-31' });
 
+  const goals = await client.callTool({ name: 'goals_and_cushion', arguments: {} });
+  assert.match(goals.content[0].text, /covers about [\d.]+ months of usual spending/);
+  assert.match(goals.content[0].text, /«Summer trip»: \$1,850\.00 of \$3,600\.00/);
+  assert.equal(goals.structuredContent.cushion.status, 'ready');
+  assert.equal(goals.structuredContent.based_on.account_count, 2, 'checking and savings');
+
   assert.equal((await based('show_dashboard', { month: '2026-10' })).dates.month, '2026-10');
 });
 
