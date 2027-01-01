@@ -220,7 +220,8 @@ export function classifyDatabaseLocation(
 
 /** Detects whether the process appears to be running inside a Docker container. */
 export function detectInDocker({ env = process.env, existsSync = fs.existsSync } = {}) {
-  if (/^(1|true|yes)$/i.test(String(env.DOCKER || '').trim())) return true;
+  // Our image sets PFD_DOCKER; cloud hosts and Podman run it without /.dockerenv.
+  if ([env.PFD_DOCKER, env.DOCKER].some((v) => /^(1|true|yes)$/i.test(String(v || '').trim()))) return true;
   if (String(env.CONTAINER || '').trim().toLowerCase() === 'docker') return true;
   try {
     return Boolean(existsSync('/.dockerenv'));
