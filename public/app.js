@@ -1553,6 +1553,45 @@ if (txDlg) {
   txDlg.addEventListener('close', restoreTxDlgFocus);
 }
 
+/** The fields to change it, right in the panel. Without them the panel still shows the details. */
+let txEditSeq = 0;
+async function loadTransactionEdit(id) {
+  const mine = ++txEditSeq;
+  const form = $('tx-dlg-edit');
+  const details = $('tx-dlg-more');
+  form.hidden = true;
+  form.replaceChildren();
+  details.open = !id;
+  if (!id) return;
+  let info;
+  try {
+    info = await request(`/api/transactions/${id}`);
+  } catch {
+    if (mine === txEditSeq) details.open = true;
+    return;
+  }
+  if (mine !== txEditSeq || !txDlg.open) return;
+  const fields = fixFields(info, { close: () => txDlg.close() });
+  const error = h('p', { class: 'ask-error', role: 'alert', hidden: true });
+  const save = h('button', { type: 'submit', class: 'primary', text: 'Save' });
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    if (save.disabled) return;
+    error.hidden = true;
+    busy(save, async () => {
+      try {
+        await fields.save();
+        if (mine === txEditSeq) txDlg.close();
+      } catch (err) {
+        error.textContent = err.message;
+        error.hidden = false;
+      }
+    });
+  };
+  form.replaceChildren(fields.body, error, h('div', { class: 'actions' }, fields.extra, save));
+  form.hidden = false;
+}
+
 function openTransactionSheet(t, triggerEl = null) {
   if (!txDlg || !t) return;
   txDlgOpener = triggerEl || document.activeElement;
@@ -1574,7 +1613,7 @@ function openTransactionSheet(t, triggerEl = null) {
   $('tx-dlg-summary').replaceChildren(
     h('span', { class: `tx-dlg-amount${isIn ? ' pos' : ''}`, text: `${isIn ? '+' : ''}${money(t.amount_cents, t.currency)}` }),
     h('span', { class: 'tx-dlg-meta' },
-      h('span', { text: fullDate }),
+      h('span', { text: [fullDate, acctText].filter(Boolean).join(' · ') }),
       t.pending ? h('span', { class: 'pending-tag', text: 'Pending' }) : null)
   );
 
@@ -1582,10 +1621,7 @@ function openTransactionSheet(t, triggerEl = null) {
     ['Description', t.description || '—'],
     ['Date', t.date ? `${fullDate} (${t.date})` : '—'],
     ['Account', acctText || '—'],
-    ['Category', h('span', {}, catDisplay || 'Uncategorized', t.id ? h('button', {
-      type: 'button', class: 'link-btn tx-fix', text: 'Change', 'aria-label': 'Change category',
-      onclick: () => { const id = t.id; txDlg.close(); openFixTransaction(id); },
-    }) : null)],
+    ['Category', catDisplay || 'Uncategorized'],
     byBank || t.source === 'manual' ? null : ['Bank’s category', categoryName(t.bank_category_detailed || t.bank_category_primary)],
     t.note ? ['Note', t.note] : null,
     ['Type', kindLabels[t.kind] || 'Transaction'],
@@ -1613,8 +1649,8 @@ function openTransactionSheet(t, triggerEl = null) {
       onclick: () => { txDlg.close(); go('transactions', { category: t.category_primary }); },
     }));
   }
-  actions.push(h('button', { type: 'button', class: 'primary', text: 'Close', onclick: () => txDlg.close() }));
   $('tx-dlg-actions').replaceChildren(...actions);
+  loadTransactionEdit(t.id);
   if (!txDlg.open) txDlg.showModal();
   $('tx-dlg-close')?.focus();
 }

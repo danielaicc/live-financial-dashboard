@@ -69,9 +69,10 @@ until you choose the new one from the note at the top.
 **Transactions.** Everything in one list, newest first, under the day it
 happened. The search box finds a shop, category, note, account or amount.
 **Filter** narrows by dates, account, category, amount and kind, or puts the
-largest first, and each filter that is on shows as a button that removes it. Tap a row for its details, or
-its category to change it. **Select** lets you pick several (up to 500) and
-change their category in one go, with one Undo.
+largest first, and each filter that is on shows as a button that removes it. **Select** lets you pick several (up to 500) and
+change their category in one go, with one Undo. Press a transaction to open it beside the
+list (from the bottom on a phone), change its category, name or note there, and
+save; **Details** has the rest.
 
 **Jump anywhere.** Press ⌘K (Ctrl K on Windows) or `/`, or tap the search
 icon on a phone, then type a card, group, month, report or action ("travel",

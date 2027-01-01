@@ -95,6 +95,16 @@ test('Transactions page: search, filter, days, show more, and change several wit
   await cdp.evalJs(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Undo' && b.getClientRects().length).click()`);
   await cdp.waitFor(`${named} === 0`);
 
+  // Pressing one opens it in a panel where it can be changed straight away.
+  const first = await cdp.evalJs(`document.querySelector('.tr-row').dataset.id`);
+  const row = `document.querySelector('.tr-row[data-id="${first}"]')`;
+  await cdp.evalJs(`${row}.querySelector('.tr-name').click()`);
+  await cdp.waitFor(`document.getElementById('tx-dlg').open && document.querySelector('#tx-dlg-edit:not([hidden]) select') != null`);
+  const panel = await cdp.evalJs(`(() => { const d = document.getElementById('tx-dlg'); return Promise.all(d.getAnimations().map((a) => a.finished)).then(() => { const r = d.getBoundingClientRect(); return { left: r.left, width: r.width, bottom: r.bottom, top: r.top, inside: d.scrollWidth <= d.clientWidth }; }); })()`);
+  assert.ok(panel.left === 0 && panel.width === 320 && Math.abs(panel.bottom - 740) < 1 && panel.top > 30 && panel.inside, `a sheet at the bottom of a phone: ${JSON.stringify(panel)}`);
+  await cdp.evalJs(`document.querySelector('#tx-dlg-edit select').value = '${GROCERIES}'; document.getElementById('tx-dlg-edit').requestSubmit()`);
+  await cdp.waitFor(`!document.getElementById('tx-dlg').open && ${row}.querySelector('.tr-cat').textContent === 'Groceries'`);
+
   // Nothing found offers a way back.
   await cdp.evalJs(`location.hash = '#/transactions?text=zzzz'`);
   await cdp.waitFor(`document.querySelector('.tr-none button') != null`);
