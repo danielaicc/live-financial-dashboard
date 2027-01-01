@@ -323,23 +323,27 @@ test('browser: Simple summary card, Advanced Credit view, score add/edit/delete,
       mode: document.documentElement.dataset.experienceMode,
       score: document.querySelector('#ov-credit .ov-credit-score')?.textContent,
       band: document.querySelector('#ov-credit .band-pill')?.textContent,
-      navDisplay: getComputedStyle(document.querySelector('#nav a[data-view="credit"]')).display,
       text: document.querySelector('#ov-credit')?.textContent,
     })`);
     assert.equal(simpleOv.mode, 'simple');
     assert.ok(Number(simpleOv.score) >= 300 && Number(simpleOv.score) <= 850);
     assert.ok(simpleOv.text.includes('Utilization'));
-    assert.equal(simpleOv.navDisplay, 'none', 'Credit nav link must be hidden in Simple mode');
+    const creditTab = `getComputedStyle(document.querySelector('#page-tabs a[data-view="credit"]')).display`;
+    await cdp.evalJs(`location.hash = '#/cards'`);
+    await cdp.waitFor(`document.querySelector('#page-tabs a[data-view="credit"]') != null`);
+    assert.equal(await cdp.evalJs(creditTab), 'none', 'The Credit tab must be hidden in Simple mode');
 
     // Direct #/credit deep link works in Simple mode
     await cdp.send('Page.navigate', { url: `${url}/#/credit` });
     await cdp.waitFor(`Boolean(document.querySelector('#cr-trend svg')) && document.querySelectorAll('#cr-scores tr').length > 0`);
 
-    // Switch to Advanced mode and confirm Credit nav link is visible
+    assert.notEqual(await cdp.evalJs(creditTab), 'none', 'A page opened from a link keeps its tab in Simple mode');
+
+    // Switch to Advanced mode and confirm the Credit tab is visible
     await cdp.evalJs(`document.querySelector('.side-foot [data-mode-set="advanced"]').click()`);
     await cdp.waitFor(`document.documentElement.dataset.experienceMode === 'advanced'`);
-    const advNav = await cdp.evalJs(`getComputedStyle(document.querySelector('#nav a[data-view="credit"]')).display`);
-    assert.notEqual(advNav, 'none', 'Credit nav link must be visible in Advanced mode');
+    const advNav = await cdp.evalJs(creditTab);
+    assert.notEqual(advNav, 'none', 'The Credit tab must be visible in Advanced mode');
 
     // Desktop chart fits without horizontal overflow
     const desktopOverflow = await cdp.evalJs(`document.documentElement.scrollWidth <= window.innerWidth + 1`);

@@ -685,19 +685,11 @@ async function route() {
   const { view, params } = parseHash();
   const canDiagnostics = Boolean(status?.capabilities?.diagnostics);
   const name = VIEWS[view] && (view !== 'diagnostics' || canDiagnostics) ? view : 'overview';
-  const navActive = name === 'diagnostics' ? 'settings' : name === 'categories' ? 'reports' : name;
   const token = ++routeToken;
   const switching = currentView !== name;
   const show = () => {
     for (const v of document.querySelectorAll('.view')) v.hidden = v.dataset.view !== name;
-    for (const a of document.querySelectorAll('[data-view]')) {
-      if (a.tagName !== 'A') continue;
-      a.classList.toggle('active', a.dataset.view === navActive);
-      if (a.dataset.view === navActive) a.setAttribute('aria-current', 'page');
-      else a.removeAttribute('aria-current');
-    }
-    document.querySelector('[data-more]').classList.toggle('active', ['briefing', 'payday', 'budget', 'goals', 'assets', 'credit', 'loans', 'investments', 'import', 'settings', 'diagnostics'].includes(name)
-      || (name === 'calendar' && experienceMode === 'advanced'));
+    Nav.draw(name);
     $('topbar-title').textContent = VIEW_TITLES[name];
     document.title = `${VIEW_TITLES[name]} · Finances`;
     $('env-note').hidden = name !== 'settings';
@@ -7724,14 +7716,14 @@ document.addEventListener('keydown', (e) => {
 });
 
 // Hovering a menu item starts loading that page.
-for (const a of document.querySelectorAll('a[data-view]')) {
+for (const a of document.querySelectorAll('a[data-section]')) {
   a.addEventListener('pointerenter', () => {
-    if (a.dataset.view === 'overview') prefetch(overviewUrl('all'));
-    if (a.dataset.view === 'reports') prefetch(reportUrl(new URLSearchParams()));
-    if (a.dataset.view === 'credit') prefetch('/api/credit-profile');
-    if (a.dataset.view === 'calendar') prefetch(`/api/upcoming?month=${today().slice(0, 7)}`);
+    if (a.dataset.section === 'home') prefetch(overviewUrl('all'));
+    if (a.dataset.section === 'reports') prefetch(reportUrl(new URLSearchParams()));
+    if (a.dataset.section === 'upcoming') prefetch(`/api/upcoming?month=${today().slice(0, 7)}`);
   });
 }
+Nav.setUpAddMenu();
 for (const a of $('more-sheet').querySelectorAll('a')) a.addEventListener('click', () => $('more-sheet').hidePopover());
 
 // ---------------------------------------------------------------------------
