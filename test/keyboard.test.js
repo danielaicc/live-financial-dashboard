@@ -168,6 +168,8 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
       f.requestSubmit();
     })()`);
     await cdp.waitFor(`document.getElementById('manual-entries').textContent.includes('Temp loan to delete')`);
+    // The entry shows up just before focus moves, so give focus a moment too.
+    await cdp.waitFor(`document.activeElement?.tagName === 'SUMMARY'`).catch(() => {});
     const afterAddLoanFocus = await cdp.evalJs(`document.activeElement?.tagName + ':' + document.activeElement?.closest('details')?.id`);
     assert.equal(afterAddLoanFocus, 'SUMMARY:me-form-wrap', 'Add a loan must return focus to the disclosure summary');
 

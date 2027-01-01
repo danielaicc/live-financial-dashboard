@@ -49,6 +49,12 @@ maintainer's approval.
 - Database changes go in a new numbered file in `src/db/migrations/`; never
   edit a migration that has already been released.
 
+## The tour video
+
+If you add a major feature, please also give it a few seconds in the tour
+video: it is a few lines in one file, explained in [demo/TOUR.md](demo/TOUR.md).
+It is never required for a merge and can follow later.
+
 ## License
 
 By contributing, you agree that your contribution is licensed under the
