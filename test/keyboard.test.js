@@ -165,7 +165,6 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
       f.elements.counterparty.value = 'Morgan';
       f.elements.description.value = 'Temp loan to delete';
       f.elements.amount.value = '75';
-      f.elements.date.value = '${ym(0)}';
       f.requestSubmit();
     })()`);
     await cdp.waitFor(`document.getElementById('manual-entries').textContent.includes('Temp loan to delete')`);
