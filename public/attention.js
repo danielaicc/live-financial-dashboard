@@ -3,7 +3,7 @@
 // so nothing here may run until a page is shown.
 
 const ATTENTION_SHOWN = 3;
-const ATTENTION_ICONS = { bill_due: 'calendar', low_balance: 'alert', bank: 'sync', price_rise: 'interest', card_limit: 'cards', large_charge: 'info' };
+const ATTENTION_ICONS = { bill_due: 'calendar', low_balance: 'alert', bank: 'sync', price_rise: 'interest', budget: 'budget', card_limit: 'cards', large_charge: 'info' };
 const attentionState = { expanded: false, seq: 0 };
 
 /** The panel covers everything, so it only shows with "All" picked. */

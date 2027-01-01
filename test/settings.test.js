@@ -1195,6 +1195,8 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           FEED_SECRET,
         ],
         routeCases: {
+          'GET /api/budget': { expectedStatus: 200 },
+          'POST /api/budget': { expectedStatus: 200, body: { changes: [{ category: 'FOOD_AND_DRINK', amount: '400' }] }, failBody: { changes: [] } },
           ...correctionRouteCases(runtime.current.db),
           ...bankFeedRouteCases(() => runtime.current.db),
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
@@ -1337,7 +1339,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 124, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 126, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

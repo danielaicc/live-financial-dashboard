@@ -24,6 +24,7 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 | `balance_entries` | Balance typed in or taken from an imported file | For your own accounts. The newest entry for a day is that day's snapshot, so undoing an import brings the earlier one back. |
 | `transactions`      | Transaction                                   | `source` is `plaid`, `simplefin`, `import` or `manual` (typed in by hand). Plaid's category (`category_primary`, `category_detailed`) and the full original record (`raw_json`) are kept. |
 | `category_rules`    | "Always do this" rule                       | Matches a shop name or words in the description; sets a category, a name, or both. Lowest `position` wins. |
+| `budgets`           | Monthly amount per category, from a month on  | `category` is a main or detailed category, or `ALL` for all spending. No amount means the budget ended. |
 | `correction_history` | Change made by hand or to a rule             | What was there before, for undo. The last 50 are kept. |
 | `sync_runs`         | Sync attempt per connection                   | For troubleshooting. `requests` counts against SimpleFIN's daily limit. |
 | `manual_entries`    | Loan or gift entered by hand                  | `entry_type` is `loan` (to be repaid) or `gift` (not repaid). `counterparty` is who paid or gave it, `category` uses Plaid's style (e.g. `EDUCATION`). Amounts are positive cents. |
@@ -69,8 +70,10 @@ kept.
   works them out each time. Each has a key naming the event (this card, this
   due date). Only dismissed and snoozed keys and the chosen kinds are saved,
   in `ui_settings` under `attention`.
-- **Budgets.** A `budgets` table (category + monthly amount) would read from
-  `transactions` and `balance_snapshots`. The category index on `transactions` is there for this.
+- **Budgets.** Only the amounts are saved. A row in `budgets` counts from its
+  month until the next row for that category, so past months keep the budget
+  they had. What was spent is worked out from `transactions` each time
+  (`src/services/budget.js`). Change budgets with `saveBudget`.
 - **Another aggregator.** One where a single key covers many banks needs one
   file like `src/providers/simplefin.js`; `src/services/bankFeeds.js` does the
   rest. `connections.provider` and `transactions.source` hold its id.

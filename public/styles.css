@@ -460,6 +460,53 @@ button.cal-day[aria-pressed="true"] { border-color: var(--accent); box-shadow: i
 #pd-entries { margin-top: 12px; }
 .sw.pd-band { background: color-mix(in oklch, var(--accent) 25%, transparent); }
 @media (max-width: 720px) { .pd-entry-end { flex-direction: column; align-items: flex-end; gap: 0; } }
+
+/* ---------- Budget ---------- */
+.bg-lead { margin: 0 0 4px; font-size: 1.2rem; font-weight: 600; letter-spacing: -0.01em; }
+.bg-lead.big { font-size: clamp(1.4rem, 4vw, 1.9rem); line-height: 1.2; }
+.bg-lead + p { margin: 0; }
+.bg-list, .bg-table, .bg-setup-lines { list-style: none; margin: 0; padding: 0; }
+#bg-summary { margin-bottom: 14px; }
+.bg-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+.bg-name { font-weight: 600; color: inherit; text-decoration: none; }
+.bg-name:hover { text-decoration: underline; }
+.bg-amount { color: var(--muted); font-size: 14px; }
+.bg-amount strong { color: var(--text); font-size: 15px; }
+.bg-bar { position: relative; grid-column: 1 / -1; display: block; }
+.bg-track { display: block; height: 10px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.bg-fill { display: block; height: 100%; border-radius: 999px; background: var(--pos); }
+.bg-fill.warn { background: var(--warn); }
+.bg-fill.bad { background: var(--neg); }
+.bg-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 1.5px var(--surface); }
+.bg-status { display: flex; gap: 6px; align-items: flex-start; font-size: 13.5px; color: var(--muted); }
+.bg-status .icon { flex: none; width: 15px; height: 15px; margin-top: 2px; }
+.bg-status.neg { color: var(--neg); font-weight: 550; }
+.bg-status.warn { color: var(--warn); font-weight: 550; }
+.bg-row button { justify-self: end; margin-right: -10px; }
+.bg-fields { display: grid; gap: 12px; }
+.bg-fields .hint { margin: 0; }
+.bg-fields .hint:empty { display: none; }
+.bg-key { display: flex; gap: 8px; align-items: baseline; margin: 10px 0 0; }
+.bg-key-mark { flex: none; width: 2px; height: 12px; border-radius: 1px; background: var(--text); align-self: center; }
+.bg-list.compact { display: grid; gap: 0 32px; }
+.bg-list.compact .bg-row { padding: 10px 0; border-top: 0; }
+@media (min-width: 900px) { [data-size="full"] .bg-list.compact { grid-template-columns: 1fr 1fr; } }
+.bg-table li { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(72px, auto); gap: 12px; align-items: center; min-height: 44px; border-top: 1px solid var(--line); }
+.bg-table li:first-child { border-top: 0; }
+.bg-table li > :last-child { justify-self: end; }
+.bg-table a[aria-current] { font-weight: 650; }
+@media (max-width: 720px) {
+  #bg-history li { grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 8px 0; }
+  #bg-history .muted { grid-row: 2; font-size: 13.5px; }
+  #bg-history strong { grid-row: 1 / 3; grid-column: 2; }
+}
+.bg-setup-lines li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.bg-setup-lines label { display: flex; gap: 12px; align-items: center; flex: 1; min-height: 44px; cursor: pointer; }
+.bg-setup-lines label span { display: grid; }
+.bg-money { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.bg-money input { width: 104px; text-align: right; font-variant-numeric: tabular-nums; }
+.bg-setup-actions { align-items: center; margin-top: 16px; }
+.bg-setup-actions #bg-setup-total { margin-left: auto; font-weight: 600; }
 .date-chip { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 44px; border-radius: 10px; background: var(--surface-2); font-size: 11px; color: var(--muted); line-height: 1.1; text-transform: uppercase; letter-spacing: 0.04em; }
 .date-chip strong { font-size: 17px; color: var(--text); letter-spacing: -0.02em; text-transform: none; }
 .date-chip.soon { background: var(--warn-soft); }
