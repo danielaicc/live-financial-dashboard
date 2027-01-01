@@ -193,7 +193,7 @@ test('on a phone: name two people, label accounts, and see one person everywhere
   await cdp.waitFor(`document.querySelectorAll('.who-split button').length === 4`);
   await who('Ben');
   await cdp.waitFor(`/Ben/.test(${text('#ov-balance')}) && /3,129/.test(${text('#ov-balance .balance-figure')})`);
-  assert.equal(await cdp.evalJs(`document.querySelector('[data-widget="budget"]').hidden && document.querySelector('[data-widget="goals"]').hidden`), true);
+  assert.equal(await cdp.evalJs(`document.querySelector('[data-widget="budget"]').hidden && document.querySelector('[data-widget="goals"]').hidden && document.querySelector('[data-widget="briefing"]').hidden`), true);
   await fitsScreen();
 
   await open('#/reports?range=last_12m');
@@ -201,6 +201,8 @@ test('on a phone: name two people, label accounts, and see one person everywhere
   assert.match(await cdp.evalJs(`document.getElementById('rp-csv').getAttribute('href')`), /person=\d+/);
   await open('#/budget');
   await cdp.waitFor(`/covers everyone/.test(${text('#who-note')}) && document.getElementById('who-pick').hidden`);
+  await open('#/briefing');
+  await cdp.waitFor(`/briefing covers everyone/.test(${text('#who-note')}) && document.getElementById('who-pick').hidden`);
 
   // A link to someone else's account shows it, rather than an empty page.
   const travel = db.prepare("SELECT id FROM accounts WHERE nickname = 'Travel card'").pluck().get();

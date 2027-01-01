@@ -461,6 +461,29 @@ button.cal-day[aria-pressed="true"] { border-color: var(--accent); box-shadow: i
 .sw.pd-band { background: color-mix(in oklch, var(--accent) 25%, transparent); }
 @media (max-width: 720px) { .pd-entry-end { flex-direction: column; align-items: flex-end; gap: 0; } }
 
+/* ---------- Weekly briefing ---------- */
+.wb-brief { display: grid; gap: 16px 32px; }
+@media (min-width: 900px) { [data-size="full"] .wb-brief { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.wb-brief > div { min-width: 0; }
+.wb-brief p { margin: 0; }
+.wb-when { color: var(--muted); font-size: 13px; }
+.wb-title { font-size: 1.1rem; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.wb-detail { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.wb-changes { list-style: none; margin: 0; padding: 0; }
+.wb-changes a { display: grid; grid-template-columns: 20px minmax(0, 1fr) 16px; gap: 12px; align-items: center; min-height: 44px; padding: 12px 0; border-top: 1px solid var(--line); color: inherit; text-decoration: none; }
+.wb-changes li:first-child a { border-top: 0; }
+.wb-changes a:hover .wb-title { text-decoration: underline; }
+.wb-changes .icon { color: var(--muted); }
+.wb-changes .good > .icon:first-child { color: var(--pos); }
+.wb-changes .watch > .icon:first-child { color: var(--warn); }
+.wb-changes .wb-title, .wb-changes .wb-detail { display: block; }
+#wb-usual { margin: 10px 0 0; }
+#wb-step h2 { margin-bottom: 8px; }
+#wb-step p { margin: 0 0 4px; }
+#wb-step .actions { margin-top: 12px; }
+.wb-free { margin: 14px 0 0; padding-top: 14px; border-top: 1px solid var(--line); font-weight: 550; }
+.wb-ask { margin: 12px 0; padding: 12px 14px; border-radius: 10px; background: var(--surface-2); }
+
 /* ---------- Budget ---------- */
 .bg-lead { margin: 0 0 4px; font-size: 1.2rem; font-weight: 600; letter-spacing: -0.01em; }
 .bg-lead.big { font-size: clamp(1.4rem, 4vw, 1.9rem); line-height: 1.2; }

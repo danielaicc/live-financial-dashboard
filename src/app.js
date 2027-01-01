@@ -114,6 +114,7 @@ import {
 } from './services/upcoming.js';
 import { okUntilPayday } from './services/payday.js';
 import { BudgetError, budgetOverview, saveBudget } from './services/budget.js';
+import { moneyBriefing } from './services/briefing.js';
 import { GoalError, addGoal, deleteGoal, goalsOverview, updateGoal } from './services/goals.js';
 
 import { AttentionError, needsAttention, putAway, restoreAll, saveAttentionSettings } from './services/attention.js';
@@ -669,6 +670,16 @@ export function createApp({
   // Sets, changes and removes amounts, from this month on.
   app.post('/api/budget', (req, res) => {
     res.json(saveBudget(db, req.body?.changes));
+  });
+
+  // --- Weekly briefing ---------------------------------------------------------------
+  app.get('/api/briefing', async (req, res, next) => {
+    try {
+      const folders = folderAlerts ? await folderAlerts() : null;
+      res.json(moneyBriefing(db, env, { manual: manualEntries, folders }));
+    } catch (err) {
+      next(err);
+    }
   });
 
   // --- Goals and cushion -------------------------------------------------------------
