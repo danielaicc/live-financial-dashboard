@@ -1,0 +1,2 @@
+# Third-party files kept exactly as published (see scripts/update-pdfjs.mjs).
+public/vendor/** -text linguist-vendored

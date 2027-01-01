@@ -242,7 +242,7 @@ const LookAfter = (() => {
     const choose = h('button', { type: 'button', id: 'im-watch-choose', class: 'small', text: w.on ? 'Change' : 'Choose a folder', onclick: async () => {
       const folder = await pickFolder({
         title: 'Where do you save bank files?',
-        text: 'Usually Downloads, on the computer that runs the dashboard. Only CSV, QFX, OFX and QBO files directly in it are read, and none are changed.',
+        text: 'Usually Downloads, on the computer that runs the dashboard. Only CSV, QFX, OFX, QBO and PDF files directly in it are read, and none are changed.',
       });
       if (folder) await change(folder, 'Watching that folder.');
     } });
