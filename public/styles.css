@@ -1564,6 +1564,15 @@ button.row-link.cat:hover { color: var(--accent-text); text-decoration: underlin
 .fix-row-text { display: grid; gap: 2px; min-width: 0; flex: 1 1 240px; overflow-wrap: anywhere; }
 .fix-row-actions { display: flex; gap: 4px; flex-wrap: wrap; }
 
+/* ---------- Changes AI apps suggested (suggestions.js) ---------- */
+.fix-list li.sg-card { display: grid; gap: 10px; justify-content: stretch; }
+.sg-card .sg-changes { max-height: 230px; }
+.fix-list .sg-changes li { display: block; padding: 0; border: 0; }
+.sg-changes label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; overflow-wrap: anywhere; }
+.sg-changes label input { flex: none; margin-top: 2px; }
+.sg-changes .sg-after { font-size: 13px; }
+.sg-reason { font-size: 13.5px; }
+
 /* Connecting banks with SimpleFIN (bank-feeds.js) */
 .feed-form { display: grid; gap: 10px; }
 .feed-form textarea { font-family: ui-monospace, monospace; font-size: 13px; resize: vertical; word-break: break-all; }

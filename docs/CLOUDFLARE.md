@@ -87,7 +87,7 @@ Alternatively, set `RENTCAST_API_KEY` as a Cloudflare Worker Secret.
 
 ## Step 5: Connect Claude, ChatGPT, or Claude Code (`/mcp`)
 
-Your Worker includes a read-only MCP endpoint at:
+Your Worker includes an MCP endpoint at:
 
 ```text
 https://<your-worker>.workers.dev/mcp
@@ -114,7 +114,9 @@ https://<your-worker>.workers.dev/mcp
    ```
    (Or set a fixed `MCP_API_TOKEN` Secret in Cloudflare Worker Settings.)
 
-All MCP tools are strictly **read-only**.
+AI apps can only **read**, unless you turn on **Let AI apps suggest changes**.
+Even then, nothing changes until you approve it in the dashboard. See
+[MCP.md](MCP.md#letting-an-ai-app-suggest-changes).
 
 ---
 

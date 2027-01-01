@@ -41,6 +41,7 @@ import {
 import { createApp } from './app.js';
 import { createLocalSampleData } from './sample/local.js';
 import { promptCatalog, toolCatalog } from './mcp/core.js';
+import { allowSuggestions, suggestionsAllowed } from './services/suggestions.js';
 import { createMcpHttpApp, createMcpRouter, isMcpPath } from './mcp/http.js';
 import {
   clearStaticTokenUsage,
@@ -913,6 +914,7 @@ export function createRuntime({
         enabled: Boolean(cfg.mcp.enabled),
         configuredEnabled: Boolean(cfg.mcp.configuredEnabled),
         hasPassword: Boolean(cfg.web.hasPassword),
+        suggestions: Boolean(activeDb && suggestionsAllowed(activeDb)),
         publicUrl: cfg.mcp.publicUrl ?? null,
         knownHttpsUrl: cfg.knownHttpsUrl ?? null,
         mainPort: mainServer?.address()?.port ?? cfg.port,
@@ -923,7 +925,13 @@ export function createRuntime({
         tokens,
       };
     },
-    getCatalog: () => ({ tools: toolCatalog(), prompts: promptCatalog() }),
+    getCatalog() {
+      const activeDb = current && !current.closed ? current.db : null;
+      return { tools: toolCatalog(activeDb), prompts: promptCatalog(activeDb) };
+    },
+    allowSuggestions(on) {
+      if (current && !current.closed) allowSuggestions(current.db, on);
+    },
     saveSettingsAndReload: mutateMcpAndReload,
     addToken(record) {
       store.update((s) => {
