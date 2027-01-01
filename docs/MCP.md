@@ -159,6 +159,7 @@ If you prefer managing AI access in `.env` instead of the UI:
 | `card_details` | Every card (or one card / a group): balance, limit used, APR, statement, minimum payment, due date, interest this month and over 12 months. |
 | `card_payoff_plan` | Credit card payoff schedule for a monthly payment: highest-interest-first (avalanche) vs. smallest-balance-first (snowball) vs. minimums only, plus +$50 comparison. |
 | `loan_payoff` | When each mortgage, car loan or student loan is paid off, the interest left, and what paying extra each month saves (default $100). |
+| `investments` | What investment and retirement accounts hold, the mix, gains since bought and yearly fund fees, with the day each price is from. |
 | `upcoming_payments` | What is due and when (default: the next 30 days): card due dates, repeating bills and subscriptions, expected paychecks, and payments you added. |
 | `weekly_briefing` | What changed in the last 7 days, what is due in the next 7, and one suggested step. Good for a weekly schedule. |
 | `budget` | The monthly budget per category against what was spent, what is on pace, running ahead or over, how earlier months ended, and suggested amounts. |
@@ -219,7 +220,7 @@ set `MCP_ENABLED=false` and restart.
 
 ## For developers: adding a tool
 
-1. Put the query in a service module (e.g. `src/services/investments.js`),
+1. Put the query in a service module (e.g. `src/services/loans.js`),
    returning money as integer cents.
 2. Add an entry to `TOOLS` in `src/mcp/tools.js`. The Node server, the
    Cloudflare version and the settings page all read that one list. Give it a
@@ -244,8 +245,7 @@ it saves a suggestion, and only the dashboard's own routes can approve it. Read
 To add a ready-made prompt, add an entry to `PROMPTS` in `src/mcp/prompts.js`.
 
 `alerts` in the dashboard data lists what the Overview shows under Needs
-attention, and `budgets` has this month's budget in short. The `investments` group already
-counts brokerage accounts toward net worth once linked.
+attention, and `budgets` has this month's budget in short.
 
 Code map: `src/mcp/tools.js` (tools), `src/mcp/suggest-tools.js` (suggesting), `src/mcp/prompts.js` (prompts),
 `src/mcp/core.js` (what happens to every answer), `src/mcp/untrusted.js`

@@ -154,6 +154,31 @@ bank shares it, and every single charge.
 like "Business cards" or "Household"; each group then appears in every
 account picker.
 
+**Investments.** What each investment or retirement account holds, the mix of
+stocks, bonds and cash, how much it gained since you bought it, and what the
+funds charge a year. Holdings arrive in one of three ways:
+
+- **From the bank.** SimpleFIN sends them with each sync when the bank shares
+  them. With Plaid, press **Get it from my bank** first, because
+  [Plaid charges for it](PLAID.md#investments).
+- **From a file.** Press **Add from a file** and pick the positions file from Fidelity,
+  Schwab, Vanguard or most other brokers (CSV, or QFX/OFX). You see what it
+  found and choose the account before anything is saved. A newer file replaces
+  what the account held.
+- **Typed in.** Press **Type it in**. A ticker or a name, with the shares and price or just the value.
+
+The app does not look up prices. Each one shows the day it is from, and you get
+a reminder on the page when yours are more than a month old. **Update prices**
+changes them all at once.
+
+Holdings never count twice: net worth uses the account's balance. For an
+account you added yourself, the balance follows its holdings. If you typed a
+bigger balance, the rest shows as "Cash or not listed".
+
+The kind and the yearly fee of well-known funds are filled in. Where the app
+doesn't know, it says so, and you can set them with **Edit**. Gains leave out
+dividends, past sales and taxes. None of this is investment advice.
+
 **Loans & gifts.** For each mortgage, car loan and student loan: the month it is
 paid off, the interest still to pay, where your next payment goes, and what
 paying more each month saves (move the slider). Loans at linked banks show up

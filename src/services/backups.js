@@ -360,8 +360,8 @@ export function prepareRestoredStagingDb({
       `INSERT INTO connections
          (provider, environment, provider_item_id, access_token, institution_id, institution_name, nickname,
           sync_cursor, last_synced_at, status, last_error_code, last_error_message,
-          created_at, liabilities_status, liabilities_error, liabilities_updated_at, plaid_client)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?)`
+          created_at, liabilities_status, liabilities_error, liabilities_updated_at, plaid_client, investments_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`
     );
 
     let preservedConnectionsCount = 0;
@@ -382,7 +382,8 @@ export function prepareRestoredStagingDb({
           c.liabilities_status ?? null,
           c.liabilities_error ?? null,
           c.liabilities_updated_at ?? null,
-          c.plaid_client ?? null
+          c.plaid_client ?? null,
+          c.investments_status ?? null
         );
         backupKeys.add(key);
         preservedConnectionsCount += 1;

@@ -23,7 +23,9 @@ import { addDays } from './classification.js';
 import { detachConnection } from './connections.js';
 import { applyRules } from './corrections.js';
 import { categorize } from './imports.js';
+import { replaceHoldings } from './investments.js';
 import { localDate } from './localDate.js';
+import { cleanSymbol } from './securities.js';
 import { FeedError } from '../providers/simplefin.js';
 
 export const FEED_KINDS = ['checking', 'savings', 'credit_card', 'loan', 'investment', 'other'];
@@ -517,8 +519,12 @@ export function createBankFeeds({
             const account = sent && feed.choice === 'added' && db.prepare('SELECT id, type, kind, currency FROM accounts WHERE id = ?').get(feed.account_id);
             if (!account) continue;
             saveBalance(feed, account, sent.available_cents);
+            const complete = !incomplete.has(sent.id) && !incomplete.has(null);
+            if (sent.holdings && account.type === 'investment' && (sent.holdings.length || complete)) {
+              replaceHoldings(db, account.id, source, sent.holdings.map((r) => ({ ...r, symbol: cleanSymbol(r.symbol), as_of_date: feed.balance_date ?? today })));
+            }
             const c = saveTransactions(db, source, feed, account, [...(got.transactions.get(sent.id)?.values() ?? [])], {
-              from: got.from, today, complete: !incomplete.has(sent.id) && !incomplete.has(null),
+              from: got.from, today, complete,
             });
             for (const k of Object.keys(totals)) totals[k] += c[k];
             db.prepare('UPDATE feed_accounts SET history_done = 1 WHERE id = ?').run(feed.id);

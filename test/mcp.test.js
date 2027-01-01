@@ -134,6 +134,7 @@ test('lists tools, all read-only, and the dashboard links its visual UI', async 
     'credit_profile',
     'data_status',
     'interest_report',
+    'investments',
     'list_accounts',
     'list_groups',
     'list_manual_entries',

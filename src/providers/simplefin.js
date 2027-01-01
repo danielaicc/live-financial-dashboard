@@ -138,6 +138,29 @@ export function guessKind({ name, institution, balance_cents: balance, holds_inv
   return balance < 0 ? 'credit_card' : 'checking';
 }
 
+const decimal = (v) => {
+  const text = String(v ?? '').replace(/,/g, '').trim();
+  return /^[+-]?(\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : null;
+};
+
+/**
+ * What an investment account holds. SimpleFIN sends this but its protocol does
+ * not describe it, so anything unexpected is skipped. null = it sent no list,
+ * which is not the same as an empty one. A cost of 0 means it is not known.
+ */
+function readHoldings(list, currency) {
+  if (!Array.isArray(list)) return null;
+  return list.flatMap((h) => {
+    const value = amountToCents(h?.market_value);
+    const code = String(h?.currency || currency || '').trim().toUpperCase();
+    const symbol = clean(h?.symbol, 20);
+    const name = clean(h?.description, 120) || symbol;
+    if (value == null || !name || code !== currency) return [];
+    const shares = decimal(h.shares);
+    return [{ symbol, name, shares, price: shares > 0 && value > 0 ? value / 100 / shares : null, value_cents: value, cost_cents: amountToCents(h.cost_basis) || null }];
+  });
+}
+
 function readAccount(a, banks) {
   const id = clean(a?.id, 200);
   if (!id) return null;
@@ -153,6 +176,7 @@ function readAccount(a, banks) {
     available_cents: amountToCents(a['available-balance']),
     balance_time: time(a['balance-date']),
     holds_investments: Array.isArray(a.holdings) && a.holdings.length > 0,
+    holdings: readHoldings(a.holdings, code),
     transactions: (Array.isArray(a.transactions) ? a.transactions : []).map(readTransaction).filter(Boolean),
   };
   return { ...account, guessed_kind: guessKind(account) };
