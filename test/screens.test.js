@@ -41,6 +41,18 @@ const SCREENS = [
   { view: 'settings', ready: `document.querySelectorAll('#connections li').length > 0` },
 ];
 
+// Each page is reached the way a person would: its section in the menu, then its tab.
+const MENU = {
+  home: ['overview', 'briefing'], upcoming: ['calendar', 'payday'], plan: ['budget', 'goals'],
+  accounts: ['cards', 'investments', 'assets', 'loans', 'credit'], reports: ['reports', 'interest'], settings: ['settings', 'import'],
+};
+async function openFromMenu(cdp, view) {
+  const section = Object.keys(MENU).find((key) => MENU[key].includes(view));
+  await cdp.evalJs(`document.querySelector('#nav a[data-section="${section}"]').click()`);
+  await cdp.waitFor(`document.querySelector('#nav a[data-section="${section}"]').classList.contains('active') && document.querySelector('#page-tabs a[data-view="${view}"]') != null`);
+  await cdp.evalJs(`document.querySelector('#page-tabs a[data-view="${view}"]').click()`);
+}
+
 test('Issue #30 screens: every menu view renders cleanly on desktop and phone with zero console errors', { timeout: 90_000 }, async (t) => {
   const chromePath = requireChrome(t);
   if (!chromePath) return;
@@ -59,7 +71,7 @@ test('Issue #30 screens: every menu view renders cleanly on desktop and phone wi
   });
   cdp = await createCdpClient(chromePath, { signal: t.signal });
 
-  // 1. Desktop (1280x800): switch to Advanced mode so every link appear in #nav, click every link
+  // 1. Desktop (1280x800): switch to Advanced mode so every page has a tab, and open every page from the menu
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await cdp.send('Page.navigate', { url: `${base}/#/overview` });
   await cdp.waitFor(`document.querySelectorAll('#ov-tiles .stat').length >= 3`);
@@ -67,7 +79,7 @@ test('Issue #30 screens: every menu view renders cleanly on desktop and phone wi
   await cdp.waitFor(`document.documentElement.dataset.experienceMode === 'advanced'`);
 
   for (const s of SCREENS) {
-    await cdp.evalJs(`document.querySelector('#nav a[data-view="${s.view}"]').click()`);
+    await openFromMenu(cdp, s.view);
     await cdp.waitFor(`document.querySelector('.view[data-view="${s.view}"]:not([hidden])') != null && (${s.ready})`);
     const check = await cdp.evalJs(`({
       overflow: document.documentElement.scrollWidth > window.innerWidth,
@@ -286,7 +298,7 @@ test('Issue #30 demo: built live demo opens and clicks through every screen with
   await cdp.waitFor(`document.documentElement.dataset.experienceMode === 'advanced'`);
 
   for (const s of SCREENS) {
-    await cdp.evalJs(`document.querySelector('#nav a[data-view="${s.view}"]').click()`);
+    await openFromMenu(cdp, s.view);
     await cdp.waitFor(`document.querySelector('.view[data-view="${s.view}"]:not([hidden])') != null && (${s.ready})`);
   }
   assert.deepEqual(cdp.getConsoleErrors(), [], 'Live demo must have zero console/runtime errors across all screens');

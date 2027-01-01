@@ -75,25 +75,16 @@
       <button type="button" class="jump" data-open-palette>
         <svg class="icon"><use href="#i-search"/></svg><span>Jump to…</span><kbd data-kbd>⌘K</kbd>
       </button>
-      <button type="button" id="side-add-account" class="primary side-add" data-add-account>
-        <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add account</span>
+      <button type="button" id="side-add-account" class="primary side-add" popovertarget="add-menu">
+        <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add</span>
       </button>
       <nav id="nav" class="side-nav">
-        <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg>Overview</a>
-        <a href="#/briefing" data-view="briefing"><svg class="icon"><use href="#i-file"/></svg>Weekly briefing</a>
-        <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
-        <a href="#/calendar" data-view="calendar"><svg class="icon"><use href="#i-calendar"/></svg>Calendar</a>
-        <a href="#/payday" data-view="payday"><svg class="icon"><use href="#i-check"/></svg>Until payday</a>
-        <a href="#/budget" data-view="budget"><svg class="icon"><use href="#i-budget"/></svg>Budget</a>
-        <a href="#/goals" data-view="goals"><svg class="icon"><use href="#i-goal"/></svg>Goals</a>
-        <a href="#/interest" data-view="interest" class="advanced-only"><svg class="icon"><use href="#i-interest"/></svg>Interest &amp; fees</a>
-        <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Accounts &amp; groups</a>
-        <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
-        <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
-        <a href="#/investments" data-view="investments"><svg class="icon"><use href="#i-mark"/></svg>Investments</a>
-        <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
-        <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
-        <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
+        <a href="#/overview" data-section="home"><svg class="icon"><use href="#i-overview"/></svg>Home</a>
+        <a href="#/calendar" data-section="upcoming"><svg class="icon"><use href="#i-calendar"/></svg>Upcoming</a>
+        <a href="#/budget" data-section="plan"><svg class="icon"><use href="#i-goal"/></svg>Plan</a>
+        <a href="#/cards" data-section="accounts"><svg class="icon"><use href="#i-cards"/></svg>Accounts</a>
+        <a href="#/reports" data-section="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
+        <a href="#/settings" data-section="settings"><svg class="icon"><use href="#i-settings"/></svg>Settings</a>
       </nav>
       <div class="side-foot">
         <a id="update-pill" class="badge update" href="#/settings" hidden>Update available</a>
@@ -115,7 +106,7 @@
     <header class="topbar">
       <span class="brand-mark"><svg class="icon"><use href="#i-mark"/></svg></span>
       <strong id="topbar-title">Overview</strong>
-      <button type="button" id="topbar-add-account" class="primary small topbar-add" data-add-account aria-label="Add account"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add account</span></button>
+      <button type="button" id="topbar-add-account" class="primary small topbar-add" popovertarget="add-menu" aria-label="Add"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add</span></button>
       <button type="button" class="icon-btn" data-open-palette aria-label="Jump to"><svg class="icon"><use href="#i-search"/></svg></button>
     </header>
 
@@ -154,6 +145,7 @@
           <button id="phone-install-dismiss" type="button" class="ghost small" aria-label="Dismiss phone install guide">Not now</button>
         </div>
       </div>
+      <nav id="page-tabs" class="page-tabs"></nav>
       <div id="who-bar" class="who-bar" role="region" aria-label="Whose accounts" hidden>
         <div id="who-pick" class="who-pick" role="group" aria-label="Show accounts of"></div>
         <p id="who-note" class="muted hint" role="status"></p>
@@ -1228,29 +1220,29 @@
 
     <!-- Tab bar (phone) -->
     <nav class="tabbar" aria-label="Main">
-      <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg><span>Overview</span></a>
-      <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg><span>Reports</span></a>
-      <a href="#/calendar" data-view="calendar" class="simple-only"><svg class="icon"><use href="#i-calendar"/></svg><span>Calendar</span></a>
-      <a href="#/interest" data-view="interest" class="advanced-only"><svg class="icon"><use href="#i-interest"/></svg><span>Interest</span></a>
-      <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg><span>Accounts</span></a>
+      <a href="#/overview" data-section="home"><svg class="icon"><use href="#i-overview"/></svg><span>Home</span></a>
+      <a href="#/calendar" data-section="upcoming"><svg class="icon"><use href="#i-calendar"/></svg><span>Upcoming</span></a>
+      <a href="#/budget" data-section="plan"><svg class="icon"><use href="#i-goal"/></svg><span>Plan</span></a>
+      <a href="#/cards" data-section="accounts"><svg class="icon"><use href="#i-cards"/></svg><span>Accounts</span></a>
       <button type="button" popovertarget="more-sheet" data-more><svg class="icon"><use href="#i-more"/></svg><span>More</span></button>
     </nav>
+  </div>
+
+  <!-- What the Add button offers -->
+  <div id="add-menu" class="sheet add-menu" popover>
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <div class="sheet-nav">
+      <button type="button" data-add-account><svg class="icon"><use href="#i-settings"/></svg>Connect a bank</button>
+      <a href="#/import"><svg class="icon"><use href="#i-import"/></svg>Import a bank file</a>
+      <button type="button" id="add-typed"><svg class="icon"><use href="#i-edit"/></svg>Type in a transaction</button>
+    </div>
   </div>
 
   <div id="more-sheet" class="sheet" popover>
     <div class="sheet-grip" aria-hidden="true"></div>
     <nav class="sheet-nav" aria-label="More">
-      <a href="#/briefing" data-view="briefing"><svg class="icon"><use href="#i-file"/></svg>Weekly briefing</a>
-      <a href="#/calendar" data-view="calendar" class="advanced-only"><svg class="icon"><use href="#i-calendar"/></svg>Calendar</a>
-      <a href="#/payday" data-view="payday"><svg class="icon"><use href="#i-check"/></svg>Until payday</a>
-      <a href="#/budget" data-view="budget"><svg class="icon"><use href="#i-budget"/></svg>Budget</a>
-      <a href="#/goals" data-view="goals"><svg class="icon"><use href="#i-goal"/></svg>Goals</a>
-      <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
-      <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
-      <a href="#/investments" data-view="investments"><svg class="icon"><use href="#i-mark"/></svg>Investments</a>
-      <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
-      <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
-      <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
+      <a href="#/reports" data-section="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
+      <a href="#/settings" data-section="settings"><svg class="icon"><use href="#i-settings"/></svg>Settings</a>
     </nav>
     <div class="sheet-row">
       <span class="muted">View</span>
@@ -1381,6 +1373,7 @@
   <script src="/charts.js"></script>
   <script src="/welcome.js"></script>
   <script src="/ai-connect.js"></script>
+  <script src="/nav.js"></script>
   <script src="/household.js"></script>
   <script src="/calendar.js"></script>
   <script src="/loans.js"></script>
