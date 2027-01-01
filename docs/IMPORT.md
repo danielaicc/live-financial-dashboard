@@ -11,7 +11,8 @@ for banks you have not linked, or instead of linking banks at all.
    **CSV** (sometimes "Spreadsheet" or "Excel"). If **QFX**, **OFX** or
    **Quicken** is offered, that works for every bank and is the most
    reliable. Download each card and account separately, going back as far as
-   the bank allows.
+   the bank allows. If your bank only offers **PDF statements**, or you want
+   years it no longer offers as CSV, use those ([below](#pdf-statements)).
    The Import page has the steps for each big bank under **How do I get a file
    from my bank?**
 2. In the dashboard, open **Import** and choose or drop the files; several at
@@ -58,6 +59,7 @@ Accounts linked through Plaid keep getting their balance from the bank.
 | Apple Card | Monthly statement CSV |
 | U.S. Bank | Account CSV |
 | Any bank | QFX / OFX / QBO |
+| Most banks | PDF statements, checked by arithmetic ([below](#pdf-statements)) |
 
 **Other banks' CSVs usually work too.** A file needs a date column, a
 description (or payee, merchant or name) column, and either one amount
@@ -72,7 +74,33 @@ the import and please report the bank's column names (not your data).
 Banks change their download layouts from time to time. If a file is not
 recognized, QFX/OFX is the fallback.
 
-Not supported: PDF statements.
+## PDF statements
+
+Drop the PDF like any other file. Your browser turns it into text, your
+dashboard finds the transactions, and no AI or outside service is involved.
+
+PDFs are made for people, not computers, so every statement has to prove
+itself: the opening balance plus every row must equal the closing balance, to
+the cent.
+
+- **It adds up:** you see the sum and the rows, and can import right away.
+- **It does not add up:** importing is blocked. The rows open for you to
+  compare with the statement: fix one, add one that was missed, or remove one
+  that is not a transaction. The sum updates as you type. If you are sure the
+  rows are right anyway, you can tick a box to say you checked them.
+
+Good to know:
+
+- A PDF covering several accounts shows one preview for each.
+- A locked PDF asks for its password, which is used once and not saved.
+- A scan or a photo has no text in it and cannot be read.
+- If you already imported a CSV or QFX for the same dates, or do so later,
+  transactions with the same amount within three days are not added twice.
+- QFX or CSV is still the better choice where your bank offers it.
+
+If a statement from your bank never adds up, please open an issue with the
+headings and column names it uses and a few **made-up** rows. Never attach the
+statement.
 
 ## Watching a folder
 
@@ -81,8 +109,9 @@ you save bank files, usually Downloads. New files there show up at the top of
 the page and in **Needs attention**, ready to review. Nothing is imported until
 you say so.
 
-- Only CSV, QFX, OFX and QBO files directly in that folder are read, up to the
-  100 newest, and only those that read as bank files are shown.
+- Only CSV, QFX, OFX, QBO and PDF files directly in that folder are read, up to
+  the 100 newest (30 for PDFs), and only those that read as bank files or
+  statements are shown.
 - The files are never changed or deleted. **Hide** stops suggesting one.
 - The folder is on the computer that runs the dashboard. In Docker, use the
   shared `bank-files` folder ([HOSTING.md](HOSTING.md#folders-in-docker)). It is
@@ -122,3 +151,9 @@ the column names that identify the file (lower case, letters only), whether
 it is a card file, and whether purchases are positive (`flip`). Add made-up
 sample rows and an expected result to `test/banks.test.js`, and run
 `npm test`. Never commit real bank files.
+
+PDF statements have no list of banks. `src/services/statements.js` works from
+where words sit on the page, and made-up statements in several banks' layouts
+are in `test/sample-statements.js`. Add one there when a layout does not read.
+The PDF reader itself is Mozilla's pdf.js (Apache 2.0), kept in
+`public/vendor/pdfjs`; `node scripts/update-pdfjs.mjs` updates it.

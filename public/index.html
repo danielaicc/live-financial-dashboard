@@ -985,10 +985,10 @@
         <section class="panel">
           <p class="muted lead">Download your activity from your bank's website and drop the files here. Use it for history older than a linked bank provides (about 2 years), for banks you have not linked, or instead of linking banks at all. You see what will be added before anything is saved, and nothing is ever added twice.</p>
           <label class="drop" id="im-drop">
-            <input type="file" id="im-file" accept=".csv,.qfx,.ofx,.qbo,text/csv" multiple>
+            <input type="file" id="im-file" accept=".csv,.qfx,.ofx,.qbo,.pdf,text/csv,application/pdf" multiple>
             <svg class="icon drop-icon"><use href="#i-file"/></svg>
             <span><strong>Choose files</strong> or drop them here</span>
-            <span class="muted">CSV or QFX/OFX</span>
+            <span class="muted">CSV, QFX/OFX or a PDF statement</span>
           </label>
           <div id="im-previews"></div>
           <div id="im-watch" class="watch-row" hidden></div>
@@ -1303,6 +1303,7 @@
   <script src="/budget.js"></script>
   <script src="/attention.js"></script>
   <script src="/look-after.js"></script>
+  <script src="/statements.js"></script>
   <script src="/categories.js"></script>
   <script src="/suggestions.js"></script>
   <script src="/bank-feeds.js"></script>

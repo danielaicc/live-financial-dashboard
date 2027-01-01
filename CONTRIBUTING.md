@@ -14,7 +14,7 @@ please be patient with response times.
 
 Issues and pull requests here are public. Do not post, attach or commit:
 
-- real bank files (CSV, QFX, OFX), statements or screenshots of your accounts
+- real bank files (CSV, QFX, OFX, PDF), statements or screenshots of your accounts
 - account or card numbers, balances, or transactions that are really yours
 - your `.env` file, Plaid keys, dashboard password, or database file
 

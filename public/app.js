@@ -3003,6 +3003,7 @@ const FORMAT_NAMES = {
   us_bank_csv: 'U.S. Bank CSV',
   generic_csv: 'Bank CSV',
   ofx: 'QFX/OFX',
+  pdf_statement: 'PDF statement',
 };
 
 // "as of Mar 3" under a balance only the person can refresh, flagged once it is old.
@@ -3168,9 +3169,12 @@ function importBalance(b, typed, currency, onInput) {
   };
 }
 
-async function previewFile(file) {
-  const box = h('div', { class: 'import-card' }, h('strong', { text: file.name }), h('div', { class: 'skel' }), h('div', { class: 'skel', style: 'width:60%' }));
-  $('im-previews').prepend(box);
+// `more` is set for the second and later accounts in one PDF statement.
+async function previewFile(file, more = null) {
+  let title = file.name;
+  const box = h('div', { class: 'import-card' }, h('strong', { text: title }), h('div', { class: 'skel' }), h('div', { class: 'skel', style: 'width:60%' }));
+  if (more) more.after.after(box);
+  else $('im-previews').prepend(box);
   const removeBox = () => {
     delete box._refreshPreview;
     box.remove();
@@ -3184,7 +3188,15 @@ async function previewFile(file) {
     );
     return;
   }
-  const content = await file.text();
+  let content;
+  try {
+    content = more?.content ?? (await (Statements.isPdf(file) ? Statements.read(file) : file.text()));
+  } catch (err) {
+    box.replaceChildren(h('strong', { text: file.name }), h('p', { class: 'error', text: err.message }),
+      h('div', {}, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: removeBox })));
+    return;
+  }
+  const pdf = Statements.isPdf(file) ? Statements.review(more?.part ?? 0) : null; // the checking step
   let currentAccountId = null;
   let includeSyncedOverlap = false;
   let inlineAddOpen = !meta.accounts.length; // First file: go straight to naming its account.
@@ -3192,7 +3204,15 @@ async function previewFile(file) {
 
   const show = async (accountId) => {
     try {
-      const p = await api('/api/import/preview', { filename: file.name, content, accountId, includeSyncedOverlap });
+      const p = await api('/api/import/preview', { filename: file.name, content, accountId, includeSyncedOverlap, statement: pdf?.fixes() });
+      pdf?.see(p);
+      if (p.statement?.parts > 1) {
+        title = `${file.name} (account ${p.statement.part + 1} of ${p.statement.parts})`;
+        if (!more) {
+          more = { after: box };
+          for (let part = p.statement.parts - 1; part > 0; part--) previewFile(file, { after: box, part, content });
+        }
+      }
       currentAccountId = p.account_id != null ? String(p.account_id) : null;
       const select = h('select', { 'aria-label': 'Account' },
         h('option', { value: '', text: 'Pick the account…' }),
@@ -3253,7 +3273,7 @@ async function previewFile(file) {
       }
 
       const lines = [];
-      lines.push(`${FORMAT_NAMES[p.format] || p.format}${p.bank && p.format === 'ofx' ? ` from ${p.bank}` : ''} · ${plural(p.rows_in_file, 'transaction')}` +
+      lines.push(`${FORMAT_NAMES[p.format] || p.format}${p.bank && ['ofx', 'pdf_statement'].includes(p.format) ? ` from ${p.bank}` : ''} · ${plural(p.rows_in_file, 'transaction')}` +
         (p.first_date ? ` from ${shortDate(p.first_date)} to ${shortDate(p.last_date)}` : ''));
       if (p.account_id != null && p.suggested_account_id === p.account_id) lines.push(`Matched to this account by ${p.suggestion_reason}.`);
       else if (p.account_id == null && !meta.accounts.length) lines.push('Your file is ready. First, check the name of the account it belongs to and click Save account.');
@@ -3282,7 +3302,7 @@ async function previewFile(file) {
           'Import anyway (adds rows inside the bank-link dates that are missing from synced history)');
       }
 
-      const sample = p.sample?.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tx' },
+      const sample = pdf?.editing(p) ? null : p.sample?.length ? h('div', { class: `table-wrap${pdf ? ' st-rows' : ''}` }, h('table', { class: 'tx' },
         h('thead', {}, h('tr', {}, h('th', { text: 'Date' }), h('th', { text: 'Description' }), h('th', { text: 'Category' }), h('th', { text: '' }), h('th', { class: 'num', text: 'Amount' }))),
         h('tbody', {}, p.sample.map((r) => h('tr', {}, cell(shortDate(r.date)), cell(r.description, 'desc'),
           cell(r.category_detailed === 'BANK_FEES_INTEREST_CHARGE' ? 'Interest' : category(r.category_primary)), cell(''),
@@ -3294,20 +3314,22 @@ async function previewFile(file) {
       });
       const goLabel = () => (p.account_id == null
         ? 'Choose an account first'
+        : pdf && !pdf.ready(p) ? 'Check the rows first'
         : p.new_count ? `Import ${plural(p.new_count, 'transaction')}` : bal.changes() ? 'Update balance' : 'Nothing new to import');
       const updateGo = () => {
         goBtn.textContent = goLabel();
-        goBtn.disabled = p.account_id == null || (!p.new_count && !bal.changes());
+        goBtn.disabled = blocked();
       };
+      const blocked = () => p.account_id == null || (pdf && !pdf.ready(p)) || (!p.new_count && !bal.changes());
       const goBtn = h('button', { type: 'button', class: 'primary', text: goLabel(),
-        disabled: p.account_id == null || (!p.new_count && !bal.changes()),
+        disabled: blocked(),
         onclick: () => busy(goBtn, async () => {
           try {
-            const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value, includeSyncedOverlap, balance: bal.value() });
+            const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value, includeSyncedOverlap, balance: bal.value(), statement: pdf?.fixes() });
             cache.clear();
             await loadMeta();
             delete box._refreshPreview;
-            box.replaceChildren(h('strong', { text: file.name }),
+            box.replaceChildren(h('strong', { text: title }),
               h('p', { class: 'paid-off' }, icon('check'), `Added ${plural(r.added, 'transaction')} to ${accountName(r.account_id)}.` +
                 (r.balance_saved && r.balance?.is_latest ? ` Balance is now ${money(r.balance_saved.balance_cents, accountCurrency)} as of ${shortDate(r.balance_saved.balance_date)}.` : '')),
               h('a', { href: '#/overview', class: 'link-arrow', text: 'See your overview' }));
@@ -3318,12 +3340,16 @@ async function previewFile(file) {
           }
         }) });
       box.replaceChildren(...[
-        h('strong', { text: file.name }),
+        h('strong', { text: title }),
         ...lines.map((t) => h('p', { class: 'muted', text: t })),
         h('div', { class: 'import-account-row' }, h('label', { class: 'picker' }, 'Account ', select), addToggleBtn),
         inlineAddForm,
         counts,
         overlapToggle,
+        pdf?.panel(p, { currency: accountCurrency, update: updateGo, redraw: async () => {
+          await show(select.value || null);
+          box.querySelector('.st-edit input, .st-review input, .st-review button')?.focus();
+        } }),
         bal.el,
         sample,
         p.skipped_lines?.length ? h('p', { class: 'muted', text: `Skipped unreadable lines: ${p.skipped_lines.join(', ')}` }) : null,
@@ -7450,7 +7476,7 @@ const VIEW_KEYWORDS = {
   credit: 'score fico utilization bureau report',
   loans: 'mortgage car student loan payoff interest gifts debt owed family repayments',
   investments: 'stocks funds bonds etf holdings portfolio shares retirement 401k ira brokerage gain fees expense ratio',
-  import: 'csv qfx ofx upload file statement',
+  import: 'csv qfx ofx pdf upload file statement',
   settings: 'settings banks sync plaid password backup restore mcp ai connect',
   diagnostics: 'health logs support debug',
 };
