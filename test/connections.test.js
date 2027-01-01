@@ -227,16 +227,14 @@ test('browser UI: bank connection rename, manual account rename, conspicuous Add
       };
       return {
         sideAdd: vis('#side-add-account'),
-        ovAdd: vis('#ov-add-account'),
         overflow: document.documentElement.scrollWidth > window.innerWidth,
       };
     })()`);
     assert.equal(desktopOv.sideAdd, true, '#side-add-account should be visible on desktop');
-    assert.equal(desktopOv.ovAdd, true, '#ov-add-account should be visible on Overview');
     assert.equal(desktopOv.overflow, false, 'desktop Overview must not overflow horizontally');
 
-    // Clicking Add account when Plaid is disabled routes directly to Banks & sync.
-    await cdp.evalJs(`document.querySelector('#ov-add-account').click()`);
+    // Choosing Connect a bank when Plaid is disabled routes directly to Banks & sync.
+    await cdp.evalJs(`document.querySelector('#side-add-account').click(); document.querySelector('#add-menu [data-add-account]').click()`);
     await cdp.waitFor(`document.querySelector('[data-view="settings"]')?.hidden === false && document.querySelector('#connections li strong')?.textContent === 'Chase'`);
 
     // Rename the bank connection through the Rename modal.
