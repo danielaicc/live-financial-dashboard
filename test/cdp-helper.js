@@ -451,6 +451,36 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
     }
   };
 
+  // What the page looked like when a wait ran out, so a timeout that only
+  // happens now and then can be understood from the log of that one run.
+  const describePage = async () => {
+    let timer;
+    try {
+      const state = await Promise.race([
+        evalJs(`(() => {
+          const files = performance.getEntriesByType('resource');
+          const loaded = new Set(files.map((f) => f.name));
+          return {
+            address: location.href,
+            state: document.readyState,
+            secondsSinceOpened: Math.round(performance.now() / 100) / 10,
+            view: [...document.querySelectorAll('.view:not([hidden])')].map((v) => v.dataset.view),
+            scriptsNotLoaded: [...document.scripts].map((s) => s.src).filter((src) => src && !loaded.has(src)),
+            lastRequests: files.slice(-6).map((f) => new URL(f.name).pathname + ' ' + f.responseStatus + ' at ' + Math.round(f.startTime) + 'ms, took ' + Math.round(f.duration) + 'ms'),
+          };
+        })()`),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('the page did not answer within 2 seconds')), 2000);
+        }),
+      ]);
+      return `Page: ${JSON.stringify(state)}\nErrors: ${JSON.stringify(consoleErrors.slice(-5))}`;
+    } catch (err) {
+      return `Page: could not be read (${err.message})`;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const waitFor = async (predicateExpr, timeoutMs = DEFAULT_WAIT_FOR_MS) => {
     const deadline = Date.now() + timeoutMs;
     let lastTransientErr = null;
@@ -472,7 +502,7 @@ async function launchCdpOnce(chromePath, { prefix = 'pfd-chrome-', timeoutMs = 2
       await new Promise((r) => setTimeout(r, 40));
     }
     const suffix = lastTransientErr ? ` (last CDP error: ${lastTransientErr.message})` : '';
-    throw new Error(`Timed out waiting for: ${predicateExpr}${suffix}`);
+    throw new Error(`Timed out waiting for: ${predicateExpr}${suffix}\n${await describePage()}`);
   };
 
   const close = async () => {
