@@ -1966,12 +1966,38 @@ function selectionCanHaveIncome({ scope, type, category: cat, direction, text },
   return true;
 }
 
+/**
+ * A single month is one lonely bar by month, so this month is drawn day by day
+ * next to a usual one instead. Only for everything spent: a filter on a shop or
+ * category has nothing usual to be compared with.
+ */
+function loadPace(s) {
+  const whole = s.range === 'this_month' && ['all', 'spending'].includes(s.type) && !s.category && !s.text && !s.min && !s.max && !s.direction;
+  return whole ? api(`/api/spending-pace?${scopeQuery(s.scope)}`).catch(() => null) : null;
+}
+
+function drawPace(p) {
+  const on = Boolean(p?.usual_month_count);
+  $('rp-pace').hidden = !on;
+  $('rp-by-month').hidden = on;
+  if (!on) return;
+  const diff = p.spent_cents - p.usual_by_now_cents;
+  const near = Math.abs(diff) < Math.max(2500, p.usual_by_now_cents * 0.05);
+  $('rp-pace-text').replaceChildren(h('strong', { class: near ? '' : diff > 0 ? 'neg' : 'pos', text: near ? 'About the same as usual' : `${money0(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} than usual` }),
+    ` by this day. You spent ${money0(p.spent_cents)}; a usual month comes to ${money0(p.usual_month_cents)}.`);
+  Charts.lines($('rp-pace-chart'), {
+    points: p.days, height: 220, ariaLabel: 'Spending so far this month, next to a usual month',
+    series: [{ name: 'A usual month', className: 'c-usual', dashed: true, values: p.days.map((d) => d.usual_cents) },
+      { name: 'This month', className: 'c-spend', area: true, values: p.days.map((d) => d.spent_cents) }],
+  });
+}
+
 async function renderReports(params) {
   const seq = ++reportRenderSeq;
   const s = reportState(params);
   setupReportControls(s);
   reportOffset = 0;
-  const r = await api(`/api/report?${reportQuery(s, { limit: 100 })}`);
+  const [r, pace] = await Promise.all([api(`/api/report?${reportQuery(s, { limit: 100 })}`), loadPace(s)]);
   if (seq !== reportRenderSeq) return;
   setViewCurrency(r.currency);
   Welcome.renderLeftOut($('rp-currency'), r);
@@ -1997,6 +2023,7 @@ async function renderReports(params) {
       sum.first_date ? `${shortDate(sum.first_date)} – ${shortDate(sum.last_date)}` : 'None match', '', (n) => n.toLocaleString()),
   ].filter(Boolean));
 
+  drawPace(pace);
   Charts.bars($('rp-months'), {
     labels: r.by_month.map((m) => monthLabel(m.month) + (r.by_month.length > 12 ? ` ’${m.month.slice(2, 4)}` : '')),
     ariaLabel: 'Spending, interest and income by month',

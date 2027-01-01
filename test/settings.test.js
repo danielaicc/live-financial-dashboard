@@ -1283,6 +1283,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
           'POST /api/credit-profile/factors/:id/delete': { params: { id: 999999 }, body: {} },
           'GET /api/balance-history': {},
+          'GET /api/spending-pace': {},
           'GET /api/properties': {},
           'GET /api/properties/address-suggest': {},
           'POST /api/properties': { body: { address_line1: '100 Main St', city: 'Austin', state: 'TX', postal_code: '78704' }, failBody: {} },
@@ -1348,7 +1349,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 156, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 157, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

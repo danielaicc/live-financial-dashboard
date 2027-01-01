@@ -281,6 +281,15 @@ test('Calendar page: add a payment, remove a found one and put it back', { timeo
   })()`);
   await cdp.waitFor(listed('Tuition'));
 
+  // The bar above the month adds up every bill once, and leaves out what a card was charged.
+  const bar = await cdp.evalJs(`api('/api/upcoming?month=' + today().slice(0, 7)).then((u) => ({
+    counted: [...document.querySelectorAll('#cal-bills small')].reduce((n, e) => n + parseInt(e.textContent, 10), 0),
+    bills: u.items.filter((p) => p.direction === 'out' && !p.on_card).length,
+    labels: [...document.querySelectorAll('#cal-bills .sheet-legend div > span')].map((e) => e.textContent),
+  }))`);
+  assert.ok(bar.bills > 0 && bar.counted === bar.bills, JSON.stringify(bar));
+  assert.ok(bar.labels.every((l) => ['Paid', 'Still to pay', 'Overdue', 'Not seen yet'].includes(l)), JSON.stringify(bar));
+
   // A day button narrows the list to that day.
   const day = await cdp.evalJs(`(() => {
     document.querySelector('#cal-days button.today').click();

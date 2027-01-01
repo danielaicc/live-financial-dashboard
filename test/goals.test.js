@@ -201,6 +201,16 @@ test('Simple view: add a goal, add money, undo, finish it and change the aim', {
   await row('/Boat\\$100 of \\$500/');
   assert.equal(await cdp.evalJs(`document.documentElement.scrollWidth > window.innerWidth`), false);
 
+  // Planning: a larger amount gets there sooner, and its day becomes the goal's date.
+  await click('#gl-lines [aria-label="Plan Boat"]');
+  const slide = (v) => cdp.evalJs(`(() => { const s = document.querySelector('.gl-plan input[type=range]'); s.value = ${v}; s.dispatchEvent(new Event('input')); return { text: document.querySelector('.gl-plan .bg-lead').textContent, chart: document.querySelector('.gl-plan svg') != null, wide: document.querySelector('.fix-dlg').scrollWidth <= document.querySelector('.fix-dlg').clientWidth }; })()`);
+  const slow = await slide(5);
+  const fast = await slide(40);
+  assert.ok(slow.chart && fast.wide && slow.text !== fast.text, JSON.stringify({ slow, fast }));
+  assert.deepEqual(await cdp.evalJs(`(() => { const p = goalPath(10000, 50000, 4000, '2027-01-01'); return [p.date, p.points.length, p.points.at(-1).cents, goalPath(0, 1e8, 500, '2027-01-01'), goalPath(0, 500, 0, '2027-01-01')]; })()`), ['2027-03-12', 11, 50000, null, null]);
+  await click('.fix-dlg button[type=submit]');
+  await row('/\\$40 a week gets there by/');
+
   await click('#gl-lines [aria-label="Add money to Boat"]');
   await type('amount', '400');
   await click('.fix-dlg button[type=submit]');

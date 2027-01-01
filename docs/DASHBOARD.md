@@ -117,7 +117,9 @@ Approve.
   **Add payment**.
 
 Payments that went through are ticked off when the matching transaction
-arrives. The top of the page shows the next 30 days of bills next to the money
+arrives. A bar above the month shows how much of its bills is **paid**, **still to
+pay**, **overdue**, or **not seen yet** (the day passed without a matching
+payment). The top of the page shows the next 30 days of bills next to the money
 in your bank accounts. Under **Your regular bills and income**, press **Change** to correct one, or
 **Remove** if it isn't a regular bill; you can put it back at any time.
 Bills charged to a card are counted apart, because you pay them later
@@ -203,6 +205,15 @@ page: the balance now and over time, what matters for that kind of account
 account), and its latest transactions. **Edit** there changes its short name,
 who it belongs to, or hides it. On a laptop the same list stays in the menu, so
 any account is one press away from any page.
+
+**Plan a goal.** Under Plan, Goals, press **Plan** on a goal and slide how much you put
+aside each week. It draws the way there and names the day; **Use this date** makes
+that day the goal's date.
+
+**This month so far.** Reports opens on this month, with its spending drawn day
+by day next to a usual month: the average of the three full months before it.
+It says how much more or less you spent than usual by this day. Pick other
+dates, or a category or shop, and the chart by month is back.
 
 **Names & groups.** Give each card or account a short name ("Travel card",
 "Joint checking"); it is used everywhere, including your AI apps. Make groups

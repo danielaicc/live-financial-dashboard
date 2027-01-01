@@ -341,6 +341,7 @@
             <button type="button" id="cal-next" class="icon-btn" aria-label="Next month"><svg class="icon"><use href="#i-right"/></svg></button>
             <button type="button" id="cal-today" class="small ghost">Today</button>
           </div>
+          <div id="cal-bills" class="cal-bills" hidden></div>
           <div class="cal-grid cal-weekdays" aria-hidden="true"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
           <div id="cal-days" class="cal-grid"></div>
           <div class="legend cal-legend"><span><span class="sw cal-out"></span>Going out</span><span><span class="sw cal-in"></span>Coming in</span><span><span class="sw cal-paid"></span>Already paid</span></div>
@@ -556,7 +557,13 @@
           </div>
         </section>
         <div id="rp-tiles" class="stats panel"></div>
-        <section class="panel">
+        <section class="panel" id="rp-pace" hidden>
+          <h2>This month so far</h2>
+          <p id="rp-pace-text" class="pace-text"></p>
+          <div id="rp-pace-chart" class="chart"></div>
+          <div class="legend"><span><span class="sw c-spend"></span>This month</span><span><span class="sw c-usual"></span>A usual month</span></div>
+        </section>
+        <section class="panel" id="rp-by-month">
           <h2>By month</h2>
           <div id="rp-months" class="chart"></div>
           <div class="legend"><span><span class="sw c-spend"></span>Spending</span><span><span class="sw c-interest"></span>Interest &amp; fees</span><span><span class="sw c-income"></span>Income</span></div>
