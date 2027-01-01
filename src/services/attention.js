@@ -183,13 +183,27 @@ function lowBalances(db, accounts, items, floor, today) {
 function banksBehind(connections, today) {
   const out = [];
   for (const c of connections) {
+    if (c.waiting_accounts) {
+      out.push({
+        key: `bank|new|${c.id}|${c.waiting_accounts}`, rank: 3.4, date: today, level: 'info',
+        title: `${c.waiting_accounts === 1 ? 'An account' : `${c.waiting_accounts} accounts`} from ${c.display_name} to look at`,
+        detail: 'Choose whether to add them to your dashboard', action: { kind: 'link', label: 'Choose', hash: '#/settings' },
+      });
+    }
+    if (c.provider !== 'plaid' && !c.account_count) continue;
     const last = (c.last_synced_at ?? c.created_at)?.slice(0, 10);
     const late = last ? daysBetween(last, today) : 0;
     const name = c.display_name || 'A bank';
     const since = c.last_synced_at ? `Last updated ${shortDate(last)}` : 'Not updated yet';
     // The last good sync names the outage; a working sync ends it.
     const base = { key: `bank|${c.id}|${c.last_synced_at ?? ''}`, rank: 1.5, date: last ?? today, level: 'warning' };
-    if (c.status === 'needs_reauth') {
+    if (c.provider !== 'plaid' && c.status === 'needs_reauth') {
+      // One bank behind a feed can stop while the rest go on, so the last sync does not name the outage.
+      out.push({
+        ...base, key: `bank|${c.id}|${c.last_error_code}|${c.last_error_message}`.slice(0, MAX_KEY),
+        title: c.error_help?.title ?? `${name} needs you to sign in again`, detail: since, action: { kind: 'link', label: 'See how', hash: '#/settings' },
+      });
+    } else if (c.status === 'needs_reauth') {
       out.push({ ...base, title: `${name} needs you to sign in again`, detail: since, action: { kind: 'link', label: 'Reconnect', hash: '#/settings' } });
     } else if (c.status !== 'active' && late >= 2) {
       out.push({ ...base, title: `${name} stopped updating`, detail: since, action: { kind: 'link', label: 'See why', hash: '#/settings' } });

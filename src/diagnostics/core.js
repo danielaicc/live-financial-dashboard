@@ -29,6 +29,13 @@ const VALID_SYNC_RESULTS = new Set(['ok', 'error', 'running', 'never']);
  */
 export const KNOWN_ERROR_CODES = Object.freeze(
   new Set([
+    // Bank feeds such as SimpleFIN (src/providers, src/services/bankFeeds.js)
+    'FEED_ACCESS',
+    'FEED_BANK_SIGN_IN',
+    'FEED_PARTIAL',
+    'FEED_PAYMENT',
+    'FEED_UNAVAILABLE',
+    'SYNC_FAILED',
     // Plaid error codes handled by the app
     'INVALID_API_KEYS',
     'UNAUTHORIZED_ENVIRONMENT',
