@@ -42,7 +42,9 @@ No subscription, no tracking, and nobody else ever sees your data.
 **[Try the live demo](https://danielaicc.github.io/live-financial-dashboard/)** in your browser. It is filled with
 made-up data, nothing to install, and nothing you change is saved.
 
-[![A tour of the dashboard: overview, reports, interest and fees, cards, import and settings](docs/screenshots/tour.gif)](https://danielaicc.github.io/live-financial-dashboard/)
+[![A tour of the dashboard. Click to watch the video](https://danielaicc.github.io/live-financial-dashboard/tour/tour.gif)](https://danielaicc.github.io/live-financial-dashboard/tour/)
+
+**[Watch the one-minute tour](https://danielaicc.github.io/live-financial-dashboard/tour/)**
 
 <details>
 <summary><b>See each screen</b> (click a picture to enlarge)</summary>
@@ -50,14 +52,20 @@ made-up data, nothing to install, and nothing you change is saved.
 
 | | | |
 | :---: | :---: | :---: |
-| [<img src="docs/screenshots/overview.png" width="260" alt="Overview">](docs/screenshots/overview.png) | [<img src="docs/screenshots/reports.png" width="260" alt="Reports">](docs/screenshots/reports.png) | [<img src="docs/screenshots/interest.png" width="260" alt="Interest and fees">](docs/screenshots/interest.png) |
-| **Overview:** net worth, cash, card balances, this month against last | **Reports:** any dates, filtered by account, category, merchant or amount, with a CSV download | **Interest & fees:** what each card costs you, month by month |
-| [<img src="docs/screenshots/cards.png" width="260" alt="Cards and groups">](docs/screenshots/cards.png) | [<img src="docs/screenshots/import.png" width="260" alt="Import">](docs/screenshots/import.png) | [<img src="docs/screenshots/settings.png" width="260" alt="Banks and sync">](docs/screenshots/settings.png) |
-| **Cards & groups:** your own short names and groups of accounts | **Import:** drop in bank files and preview them before anything is saved | **Banks & sync:** bank connections and card interest rates |
+| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/overview.png" width="260" alt="Overview">](https://danielaicc.github.io/live-financial-dashboard/tour/overview.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/calendar.png" width="260" alt="Calendar">](https://danielaicc.github.io/live-financial-dashboard/tour/calendar.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/payday.png" width="260" alt="Until payday">](https://danielaicc.github.io/live-financial-dashboard/tour/payday.png) |
+| **Overview:** what needs attention, net worth and spending | **Calendar:** upcoming bills and paydays, found in your transactions | **Until payday:** what is OK to spend after your bills |
+| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/reports.png" width="260" alt="Reports">](https://danielaicc.github.io/live-financial-dashboard/tour/reports.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/cards.png" width="260" alt="Accounts and groups">](https://danielaicc.github.io/live-financial-dashboard/tour/cards.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/assets.png" width="260" alt="Assets and home">](https://danielaicc.github.io/live-financial-dashboard/tour/assets.png) |
+| **Reports:** any dates, filtered by account, category, merchant or amount, with a CSV download | **Accounts & groups:** your own short names and groups, plus a card payoff plan | **Assets & home:** what your home is worth, the mortgage, and your share |
+| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/settings.png" width="260" alt="Banks and sync">](https://danielaicc.github.io/live-financial-dashboard/tour/settings.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/import.png" width="260" alt="Import">](https://danielaicc.github.io/live-financial-dashboard/tour/import.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/categories.png" width="260" alt="Categories">](https://danielaicc.github.io/live-financial-dashboard/tour/categories.png) |
+| **Banks & sync:** connect your banks, then pick the accounts to add | **Import:** drop in bank files and check every line before anything is saved | **Categories:** fix one once and it stays fixed, for past and future transactions |
+| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/loans.png" width="260" alt="Loans and gifts">](https://danielaicc.github.io/live-financial-dashboard/tour/loans.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/budget.png" width="260" alt="Budget">](https://danielaicc.github.io/live-financial-dashboard/tour/budget.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/ai.png" width="260" alt="Suggestions from an AI app">](https://danielaicc.github.io/live-financial-dashboard/tour/ai.png) |
+| **Loans & gifts:** when each loan is paid off, and what paying extra saves | **Budget:** set in one press from what you usually spend | **AI suggestions:** your AI app suggests, and nothing changes until you approve |
+| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/investments.png" width="260" alt="Investments">](https://danielaicc.github.io/live-financial-dashboard/tour/investments.png) | | |
+| **Investments:** your mix, gains and what the funds cost you | | |
 
 It also fits a phone:
 
-<img src="docs/screenshots/phone.png" alt="Overview on a phone" width="240">
+<img src="https://danielaicc.github.io/live-financial-dashboard/tour/phone.png" alt="Overview on a phone" width="240">
 
 </details>
 
@@ -466,9 +474,9 @@ characters by hand.
 - `src/mcp/` is the MCP server.
 - `src/db/migrations/` holds numbered SQL files applied once each at startup.
 - `demo/` builds the live demo: the same front end and routes running in the
-  browser on made-up data (`npm run demo:build`, output in `demo/dist`). After
-  changing how a screen looks, run `npm run screenshots` to retake the README
-  pictures (needs Playwright, and ffmpeg for the animated tour).
+  browser on made-up data (`npm run demo:build`, output in `demo/dist`). `npm
+  run tour` also makes the tour video and the pictures above. Both run on
+  every change to `main`; see [demo/TOUR.md](demo/TOUR.md).
 
 ## Contributing
 

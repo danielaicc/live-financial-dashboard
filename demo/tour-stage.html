@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- The frame around the app in the tour video. demo/tour.mjs drives it one
+     picture at a time through window.stage. -->
+<html lang="en">
+<meta charset="utf-8">
+<title>Tour stage</title>
+<style>
+  @font-face { font-family: "Geist"; src: url("fonts/geist-latin.woff2") format("woff2"); font-weight: 100 900; }
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 1280px; height: 720px; overflow: hidden; position: relative; background: oklch(0.2 0.03 268); color: #fff; font-family: "Geist", system-ui, sans-serif; }
+  /* The app gets a 1440px wide window, shown at 8/9 size. */
+  #app { position: absolute; inset: 0 auto auto 0; width: 1440px; height: 684px; border: 0; transform: scale(calc(1280 / 1440)); transform-origin: 0 0; }
+  #caption { position: absolute; left: 0; right: 0; bottom: 0; height: 112px; padding: 0 40px; display: flex; align-items: center; gap: 32px; background: oklch(0.2 0.03 268); }
+  #caption h2 { font-size: 32px; font-weight: 650; letter-spacing: -.02em; white-space: nowrap; }
+  #caption p { font-size: 21px; line-height: 1.35; color: oklch(0.85 0.02 268); }
+  #card { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 110px; background: oklch(0.2 0.03 268); }
+  #card h1 { font-size: 78px; line-height: 1.05; font-weight: 700; letter-spacing: -.035em; max-width: 960px; text-wrap: balance; }
+  #card p { font-size: 30px; line-height: 1.4; margin-top: 28px; max-width: 860px; color: oklch(0.85 0.02 268); text-wrap: pretty; }
+  #card.end p { color: oklch(0.86 0.09 272); }
+  #pointer { position: absolute; left: 0; top: 0; width: 28px; height: 28px; filter: drop-shadow(0 2px 3px rgb(0 0 0 / .4)); }
+  #previous { position: absolute; inset: 0; width: 1280px; height: 720px; }
+  [hidden] { display: none !important; }
+</style>
+<iframe id="app" title="The dashboard"></iframe>
+<div id="caption"><h2></h2><p></p></div>
+<svg id="pointer" viewBox="0 0 24 24" hidden><path d="M4 2l15 11.5-7 .8 4 7.4-2.8 1.5-4-7.5L4 20.5z" fill="#111" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>
+<div id="card" hidden><h1></h1><p></p></div>
+<img id="previous" alt="" hidden>
+<script>
+  const $ = (s) => document.querySelector(s);
+  const words = (box, title, text) => {
+    box.firstElementChild.textContent = title;
+    box.lastElementChild.textContent = text;
+  };
+  window.stage = {
+    card(scene) {
+      words($('#card'), scene.title, scene.text);
+      $('#card').classList.toggle('end', Boolean(scene.end));
+      $('#card').hidden = false;
+    },
+    screen(scene) {
+      words($('#caption'), scene.title, scene.text);
+      $('#card').hidden = true;
+      $('#pointer').hidden = true;
+    },
+    pointer(x, y) {
+      $('#pointer').hidden = false;
+      $('#pointer').style.transform = `translate(${x}px, ${y}px)`;
+    },
+    // The last picture fades out over whatever comes next.
+    async fadeFrom(src) {
+      $('#previous').src = src;
+      $('#previous').style.opacity = 1;
+      $('#previous').hidden = false;
+      await $('#previous').decode();
+    },
+    fade(opacity) {
+      $('#previous').style.opacity = opacity;
+      $('#previous').hidden = opacity <= 0;
+    },
+  };
+</script>
+</html>
