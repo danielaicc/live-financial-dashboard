@@ -67,7 +67,10 @@ async function openPage(options) {
   // A scene's setup request goes in as soon as the demo exists, ahead of the
   // app's own first requests, so the app starts out knowing the result.
   await page.addInitScript(() => {
-    const setup = JSON.parse(new URLSearchParams(location.search).get('setup'));
+    const query = new URLSearchParams(location.search);
+    // What one scene picked, such as whose accounts to show, must not carry over.
+    if (query.has('scene')) sessionStorage.clear();
+    const setup = JSON.parse(query.get('setup'));
     if (!setup) return;
     let demo;
     Object.defineProperty(window, '__demo', {
