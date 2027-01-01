@@ -44,10 +44,11 @@ Everything is in [tour-scenes.mjs](tour-scenes.mjs). Copy a scene and edit it:
 | `{ choose: { from: '#some-id', option: 'Travel' } }` | Pick from a drop-down list |
 | `{ file: { name, content } }` | Choose a made-up file on the Import page |
 
-A scene stays on screen until its voiceover ends. Two extras: `stillFirst: true`
-takes the still picture before the steps instead of after, and `setup` sends one
-request to the demo first, for made-up data the scene needs. A scene with
-`card: true` is words only.
+A scene stays on screen until its voiceover ends. Three extras: `stillFirst: true`
+takes the still picture before the steps instead of after. `stillOnly: true` keeps
+the scene out of the video but still makes its picture for the website and README,
+for when the video gets too long. `setup` sends one request to the demo first, for
+made-up data the scene needs. A scene with `card: true` is words only.
 
 ## Keeping it good
 

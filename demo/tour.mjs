@@ -191,7 +191,7 @@ async function play(scene, frame, { shoot = async () => {}, glide = async (secon
 
 async function makeVideo() {
   const FPS = 30;
-  const filmed = only ? SCENES.filter((s) => s.id === only) : SCENES;
+  const filmed = only ? SCENES.filter((s) => s.id === only) : SCENES.filter((s) => !s.stillOnly);
   const voiceOf = (scene) => path.join(work, `voice${filmed.indexOf(scene)}.wav`);
   // Before the browser opens: reading aloud takes a while, and holds up everything else.
   readAloud(filmed.filter((s) => s.say).map((s) => ({ words: s.say, file: voiceOf(s) })));
