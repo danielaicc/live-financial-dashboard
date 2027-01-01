@@ -4292,11 +4292,11 @@ async function renderSettings() {
     }
   }
 
+  $('link-btn').hidden = !status.plaidEnabled; // before the wait, so it never shows by mistake
   await BankFeeds.refresh();
 
   const syncedText = (c) => `${plural(c.account_count, 'account')} · synced ${c.last_synced_at ? new Date(`${c.last_synced_at}Z`).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}`;
   $('plaid-off').hidden = status.plaidEnabled || Boolean(plaidSetupStatus);
-  $('link-btn').hidden = !status.plaidEnabled;
   $('sync-btn').hidden = !status.plaidEnabled && !status.connections.length;
   const plaidConnections = status.connections.filter((c) => c.provider === 'plaid');
   $('apr-section').hidden = !plaidConnections.length;
