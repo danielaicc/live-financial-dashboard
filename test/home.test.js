@@ -60,7 +60,7 @@ test('Home: four panels that fit about one screen, and money in adds up to where
   // A category opens its transactions.
   const name = await cdp.evalJs(`document.querySelector('.flow-to button .flow-name').textContent`);
   await cdp.evalJs(`document.querySelector('.flow-to button').click()`);
-  await cdp.waitFor(`location.hash.startsWith('#/reports') && location.hash.includes('category=')`);
+  await cdp.waitFor(`location.hash.startsWith('#/transactions') && location.hash.includes('category=') && document.querySelectorAll('.tr-row').length > 0`);
   assert.ok(name.length > 2);
 
   // One account: its history and activity show too.

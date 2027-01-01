@@ -11,6 +11,7 @@ const Nav = (() => {
   // `advanced`: only offered in Advanced view. `when`: only offered if true.
   const SECTIONS = {
     home: { label: 'Home', pages: [{ view: 'overview', label: 'Overview' }, { view: 'briefing', label: 'Weekly briefing' }] },
+    transactions: { label: 'Transactions', pages: [{ view: 'transactions', label: 'Transactions' }, { view: 'categories', label: 'Categories' }] },
     upcoming: { label: 'Upcoming', pages: [{ view: 'calendar', label: 'Calendar' }, { view: 'payday', label: 'Until payday' }] },
     plan: { label: 'Plan', pages: [{ view: 'budget', label: 'Budget' }, { view: 'goals', label: 'Goals' }] },
     accounts: {
@@ -18,14 +19,14 @@ const Nav = (() => {
       pages: [{ view: 'cards', label: 'Accounts & groups' }, { view: 'investments', label: 'Investments' }, { view: 'assets', label: 'Assets & home' },
         { view: 'loans', label: 'Loans & gifts' }, { view: 'credit', label: 'Credit', advanced: true }],
     },
-    reports: { label: 'Reports', pages: [{ view: 'reports', label: 'Reports' }, { view: 'categories', label: 'Categories' }, { view: 'interest', label: 'Interest & fees', advanced: true }] },
+    reports: { label: 'Reports', pages: [{ view: 'reports', label: 'Reports' }, { view: 'interest', label: 'Interest & fees', advanced: true }] },
     settings: {
       label: 'Settings',
       pages: [{ view: 'settings', label: 'Banks & sync' }, { view: 'import', label: 'Import' },
         { view: 'diagnostics', label: 'Diagnostics', when: () => Boolean(status?.capabilities?.diagnostics) }],
     },
   };
-  const ON_MORE_SHEET = new Set(['reports', 'settings']);
+  const ON_MORE_SHEET = new Set(['plan', 'reports', 'settings']);
 
   const sectionOf = (view) => Object.keys(SECTIONS).find((key) => SECTIONS[key].pages.some((p) => p.view === view)) ?? 'home';
 

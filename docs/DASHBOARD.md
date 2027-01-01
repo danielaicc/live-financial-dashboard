@@ -14,19 +14,20 @@ or taking screenshots.
 
 ## The pages
 
-The menu has six sections. Pages that belong together are tabs at the top of
+The menu has seven sections. Pages that belong together are tabs at the top of
 their section, and every page keeps its own address.
 
 | Section | Pages |
 | --- | --- |
 | **Home** | Overview, Weekly briefing |
+| **Transactions** | Transactions, Categories |
 | **Upcoming** | Calendar, Until payday |
 | **Plan** | Budget, Goals |
 | **Accounts** | Accounts & groups, Investments, Assets & home, Loans & gifts, and Credit in Advanced view |
-| **Reports** | Reports, Categories, and Interest & fees in Advanced view |
+| **Reports** | Reports, and Interest & fees in Advanced view |
 | **Settings** | Banks & sync, Import, and Diagnostics where available |
 
-On a phone, Reports and Settings are under **More**. The **Add** button
+On a phone, Plan, Reports and Settings are under **More**. The **Add** button
 connects a bank, imports a bank file, or adds a transaction you type in.
 
 **Overview.** The big picture on about one screen, for everything or for just
@@ -64,6 +65,13 @@ Hidden panels wait under "Add back". The layout is saved by the server, so your 
 and laptop share it, and Simple and Advanced view each have their own. **Reset** puts everything back.
 If you arranged the Overview before it fit one screen, yours stays as it was
 until you choose the new one from the note at the top.
+
+**Transactions.** Everything in one list, newest first, under the day it
+happened. The search box finds a shop, category, note, account or amount.
+**Filter** narrows by dates, account, category, amount and kind, or puts the
+largest first, and each filter that is on shows as a button that removes it. Tap a row for its details, or
+its category to change it. **Select** lets you pick several (up to 500) and
+change their category in one go, with one Undo.
 
 **Jump anywhere.** Press ⌘K (Ctrl K on Windows) or `/`, or tap the search
 icon on a phone, then type a card, group, month, report or action ("travel",

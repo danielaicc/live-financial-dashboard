@@ -24,6 +24,7 @@ function startServer(app) {
 }
 
 const SCREENS = [
+  { view: 'transactions', ready: `document.querySelectorAll('.tr-row').length > 0` },
   { view: 'overview', ready: `document.querySelectorAll('#ov-tiles .stat').length >= 3` },
   { view: 'reports', ready: `document.querySelectorAll('#rp-transactions tr').length > 0` },
   { view: 'calendar', ready: `document.querySelectorAll('#cal-days button').length > 0 && document.querySelectorAll('#cal-recurring li').length > 0` },
@@ -43,7 +44,7 @@ const SCREENS = [
 
 // Each page is reached the way a person would: its section in the menu, then its tab.
 const MENU = {
-  home: ['overview', 'briefing'], upcoming: ['calendar', 'payday'], plan: ['budget', 'goals'],
+  home: ['overview', 'briefing'], transactions: ['transactions', 'categories'], upcoming: ['calendar', 'payday'], plan: ['budget', 'goals'],
   accounts: ['cards', 'investments', 'assets', 'loans', 'credit'], reports: ['reports', 'interest'], settings: ['settings', 'import'],
 };
 async function openFromMenu(cdp, view) {

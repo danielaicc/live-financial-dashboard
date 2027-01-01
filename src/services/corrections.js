@@ -523,6 +523,20 @@ export function correctTransactions(db, environment, items, summary) {
   });
 }
 
+/** The most transactions one change can cover. */
+const MANY_MAX = 500;
+
+/** One category for several transactions, as one change with one undo. */
+export function correctMany(db, environment, transactionIds, categoryCode) {
+  const ids = Array.isArray(transactionIds) ? [...new Set(transactionIds.map(Number))] : [];
+  if (!ids.length || !ids.every(Number.isInteger)) throw new CorrectionError('Choose at least one transaction.');
+  if (ids.length > MANY_MAX) throw new CorrectionError(`Choose up to ${MANY_MAX} transactions at a time.`);
+  const { category } = parseCorrection(db, { category: categoryCode });
+  if (!category) throw new CorrectionError('Choose a category.');
+  const label = categoryLabel(category.detailed ?? category.primary);
+  return correctTransactions(db, environment, ids.map((id) => ({ id, category: categoryCode })), `${ids.length} transaction${ids.length === 1 ? '' : 's'}: ${label}`);
+}
+
 /**
  * Saves a correction. Leave out what should stay as it is: `category` (a
  * code), `merchant_name` ('' = the bank's name again), `note` ('' = none).

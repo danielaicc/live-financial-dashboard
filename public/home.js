@@ -73,8 +73,8 @@ const Home = (() => {
     const month = o.rolling_30d;
     const load = (path, draw) => api(path).then(draw).catch(() => null);
     const tiles = await Promise.all([load('/api/payday', paydayTile), ...(Household.person ? [
-      tile('#/reports?range=last_30&type=spending', 'Spent, last 30 days', money0(month.spending_cents), `${money0(month.prior_30d?.spending_cents ?? 0)} in the 30 days before`),
-      tile('#/reports?range=last_30&type=income', 'Money in, last 30 days', money0(month.income_cents), `${money0(month.prior_30d?.income_cents ?? 0)} in the 30 days before`),
+      tile('#/transactions?range=last_30&type=spending', 'Spent, last 30 days', money0(month.spending_cents), `${money0(month.prior_30d?.spending_cents ?? 0)} in the 30 days before`),
+      tile('#/transactions?range=last_30&type=income', 'Money in, last 30 days', money0(month.income_cents), `${money0(month.prior_30d?.income_cents ?? 0)} in the 30 days before`),
     ] : [load('/api/budget', budgetTile), load('/api/goals', cushionTile)])]);
     const shown = tiles.filter(Boolean);
     $('ov-keys').replaceChildren(...(shown.length ? shown : [h('p', { class: 'muted', text: 'These could not be loaded right now.' })]));
@@ -92,7 +92,7 @@ const Home = (() => {
     // One small leftover category is clearer by its own name than as "Everything else".
     const top = cats.slice(0, cats.length <= FLOW_ROWS + 1 ? FLOW_ROWS + 1 : FLOW_ROWS);
     const rest = spent - top.reduce((sum, c) => sum + c.spending_cents, 0);
-    const open = (params) => () => go('reports', { range: 'last_30', scope, type: 'spending', ...params });
+    const open = (params) => () => go('transactions', { range: 'last_30', scope, type: 'spending', ...params });
     const rows = top.map((c) => ({ label: c.label, value: c.spending_cents, color: c.category === 'CARD_INTEREST' ? 'var(--c-interest)' : catColor(c.category), onClick: open({ category: c.category }) }));
     if (rest > 0) rows.push({ label: 'Everything else', value: rest, color: 'var(--line-strong)', onClick: open() });
     const from = income ? [{ label: 'Money in', value: income, color: 'var(--c-income)' }] : [{ label: 'Spent', value: spent, color: 'var(--c-spend)' }];

@@ -1286,7 +1286,8 @@ test('PR-12 (Hardening & coverage): download strips auth & sends Content-Disposi
   assert.equal(confirmedCrossMode.status, 200);
 });
 
-test('portable backup (pfd-backup-json-v2): Node download, inspect, restore, validation errors, version/mode guards', { timeout: 30_000 }, async (t) => {
+// Many encryptions and restores in a row: 2 seconds on Linux, up to 40 on a busy Windows runner.
+test('portable backup (pfd-backup-json-v2): Node download, inspect, restore, validation errors, version/mode guards', { timeout: 120_000 }, async (t) => {
   const {
     PORTABLE_FORMAT,
     decryptBackupEnvelope,

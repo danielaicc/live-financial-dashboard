@@ -128,7 +128,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     assert.equal(initialDesktop.mode, 'simple');
     assert.equal(initialDesktop.simplePressed, 'true');
     assert.equal(initialDesktop.advPressed, 'false');
-    assert.deepEqual(initialDesktop.menu, ['Home', 'Upcoming', 'Plan', 'Accounts', 'Reports', 'Settings']);
+    assert.deepEqual(initialDesktop.menu, ['Home', 'Transactions', 'Upcoming', 'Plan', 'Accounts', 'Reports', 'Settings']);
     assert.equal(initialDesktop.firstWidget, 'balance');
     assert.equal(initialDesktop.balanceSize, 'full');
 

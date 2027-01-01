@@ -35,7 +35,7 @@ function budgetRow(line, month, { onChange = null } = {}) {
   const params = { range: 'custom', from: `${month}-01`, to: monthEnd(month), type: 'spending' };
   if (line.category !== ALL_SPENDING) params.category = line.category;
   return h('li', { class: 'bg-row', 'data-category': line.category },
-    h('a', { class: 'bg-name', href: `#/reports?${new URLSearchParams(params)}`, 'aria-label': `${name}: see transactions`, text: name }),
+    h('a', { class: 'bg-name', href: `#/transactions?${new URLSearchParams(params)}`, 'aria-label': `${name}: see transactions`, text: name }),
     h('span', { class: 'num bg-amount' }, h('strong', { text: money0(line.spent_cents) }), ` of ${money0(line.budget_cents)}`),
     budgetBar(line),
     h('span', { class: `bg-status ${tone}` }, tone ? icon('alert') : null, text),

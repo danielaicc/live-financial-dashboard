@@ -60,7 +60,7 @@ import {
   accountsForTyping,
   addTransaction,
   confirmCategories,
-  correctTransaction,
+  correctMany, correctTransaction,
   deleteRule,
   deleteTransaction,
   listChanges,
@@ -555,6 +555,10 @@ export function createApp({
 
   app.post('/api/transactions', (req, res) => {
     res.status(201).json({ transaction: addTransaction(db, env, req.body ?? {}) });
+  });
+
+  app.post('/api/transactions/correct', (req, res) => {
+    res.json(correctMany(db, env, req.body?.transaction_ids, req.body?.category));
   });
 
   app.get('/api/transactions/:id', (req, res) => {

@@ -31,6 +31,8 @@
       <symbol id="i-loans" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
       <symbol id="i-import" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
       <symbol id="i-settings" viewBox="0 0 24 24"><line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+      <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 7h16M7 12h10M10 17h4"/></symbol>
       <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
       <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
       <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
@@ -80,6 +82,7 @@
       </button>
       <nav id="nav" class="side-nav">
         <a href="#/overview" data-section="home"><svg class="icon"><use href="#i-overview"/></svg>Home</a>
+        <a href="#/transactions" data-section="transactions"><svg class="icon"><use href="#i-list"/></svg>Transactions</a>
         <a href="#/calendar" data-section="upcoming"><svg class="icon"><use href="#i-calendar"/></svg>Upcoming</a>
         <a href="#/budget" data-section="plan"><svg class="icon"><use href="#i-goal"/></svg>Plan</a>
         <a href="#/cards" data-section="accounts"><svg class="icon"><use href="#i-cards"/></svg>Accounts</a>
@@ -253,7 +256,7 @@
             <div id="ov-accounts" class="ov-accounts"></div>
           </section>
           <section class="widget" data-widget="recent" data-title="Recent activity">
-            <div class="section-head"><h2>Recent activity</h2><a id="ov-see-all" href="#/reports" class="link-arrow">All dates &amp; filters<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+            <div class="section-head"><h2>Recent activity</h2><a id="ov-see-all" href="#/transactions" class="link-arrow">All transactions<svg class="icon"><use href="#i-arrow"/></svg></a></div>
             <div class="table-wrap"><table class="tx">
               <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th class="num">Amount</th></tr></thead>
               <tbody id="ov-recent"></tbody>
@@ -587,7 +590,56 @@
         </section>
       </div>
 
-      <!-- CATEGORIES (opened from Reports and the home screen; see categories.js) -->
+      <!-- TRANSACTIONS (see transactions.js) -->
+      <div class="view" data-view="transactions" hidden>
+        <h1 class="sr-only">Transactions</h1>
+        <div class="tr-bar">
+          <label class="tr-search"><span class="sr-only">Search transactions</span><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="tr-text" placeholder="Search a shop, category, note or amount" autocomplete="off" enterkeyhint="search"></label>
+          <button type="button" id="tr-filter" aria-expanded="false" aria-controls="tr-filters"><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg>Filter<span id="tr-filter-count" class="filters-badge" hidden></span></button>
+          <button type="button" id="tr-select" class="ghost" aria-pressed="false" hidden>Select</button>
+        </div>
+        <section id="tr-filters" class="panel" aria-label="Filters" hidden>
+          <div class="filter-grid">
+            <label>Dates <select id="tr-range">
+              <option value="all">All time</option>
+              <option value="this_month">This month</option>
+              <option value="last_month">Last month</option>
+              <option value="last_30">Last 30 days</option>
+              <option value="last_90">Last 90 days</option>
+              <option value="ytd">This year</option>
+              <option value="last_year">Last year</option>
+              <option value="last_12m">Last 12 months</option>
+              <option value="custom">Choose dates…</option>
+            </select></label>
+            <label class="tr-custom" hidden>From <input type="date" id="tr-from"></label>
+            <label class="tr-custom" hidden>To <input type="date" id="tr-to"></label>
+            <label>Accounts <select id="tr-scope" class="scope-select"></select></label>
+            <label>Show <select id="tr-type"></select></label>
+            <label>Category <select id="tr-category"></select></label>
+            <label>From $ <input id="tr-min" inputmode="decimal" placeholder="Any" autocomplete="off"></label>
+            <label>To $ <input id="tr-max" inputmode="decimal" placeholder="Any" autocomplete="off"></label>
+            <label>Order <select id="tr-sort">
+              <option value="date_desc">Newest first</option>
+              <option value="date_asc">Oldest first</option>
+              <option value="amount_desc">Largest first</option>
+              <option value="amount_asc">Smallest first</option>
+            </select></label>
+          </div>
+        </section>
+        <div id="tr-chips" class="chips tr-chips" role="group" aria-label="Filters that are on" hidden></div>
+        <p id="tr-currency" class="note" hidden></p>
+        <p id="tr-summary" class="muted tr-summary" role="status"></p>
+        <div id="tr-list" class="tr-list"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
+        <div class="tr-foot"><span id="tr-shown" class="muted" hidden></span><button type="button" id="tr-more" class="ghost" hidden>Show more</button></div>
+        <div id="tr-bulk" class="tr-bulk" role="region" aria-label="Change several" hidden>
+          <strong id="tr-bulk-count" role="status"></strong>
+          <button type="button" id="tr-bulk-all" class="link-btn"></button>
+          <span id="tr-bulk-note" class="neg" hidden></span>
+          <button type="button" id="tr-bulk-change" class="primary" disabled>Change category</button>
+        </div>
+      </div>
+
+      <!-- CATEGORIES (opened from Transactions and the home screen; see categories.js) -->
       <div class="view" data-view="categories" hidden>
         <div class="page-head">
           <div><h1>Categories</h1><p class="muted hint">Fix a category once and it stays fixed, everywhere.</p></div>
@@ -1227,8 +1279,8 @@
     <!-- Tab bar (phone) -->
     <nav class="tabbar" aria-label="Main">
       <a href="#/overview" data-section="home"><svg class="icon"><use href="#i-overview"/></svg><span>Home</span></a>
+      <a href="#/transactions" data-section="transactions"><svg class="icon"><use href="#i-list"/></svg><span>Transactions</span></a>
       <a href="#/calendar" data-section="upcoming"><svg class="icon"><use href="#i-calendar"/></svg><span>Upcoming</span></a>
-      <a href="#/budget" data-section="plan"><svg class="icon"><use href="#i-goal"/></svg><span>Plan</span></a>
       <a href="#/cards" data-section="accounts"><svg class="icon"><use href="#i-cards"/></svg><span>Accounts</span></a>
       <button type="button" popovertarget="more-sheet" data-more><svg class="icon"><use href="#i-more"/></svg><span>More</span></button>
     </nav>
@@ -1247,6 +1299,7 @@
   <div id="more-sheet" class="sheet" popover>
     <div class="sheet-grip" aria-hidden="true"></div>
     <nav class="sheet-nav" aria-label="More">
+      <a href="#/budget" data-section="plan"><svg class="icon"><use href="#i-goal"/></svg>Plan</a>
       <a href="#/reports" data-section="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
       <a href="#/settings" data-section="settings"><svg class="icon"><use href="#i-settings"/></svg>Settings</a>
     </nav>
@@ -1395,6 +1448,7 @@
   <script src="/categories.js"></script>
   <script src="/suggestions.js"></script>
   <script src="/bank-feeds.js"></script>
+  <script src="/transactions.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

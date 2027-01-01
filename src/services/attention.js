@@ -57,7 +57,7 @@ const shortDate = (date) =>
 const inDays = (n) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
 const calendarLink = (date) => ({ kind: 'link', label: 'See calendar', hash: `#/calendar?month=${date.slice(0, 7)}` });
 const reportLink = (label, range, text, accountId) =>
-  ({ kind: 'link', label, hash: `#/reports?${new URLSearchParams({ range, scope: `acct:${accountId}`, text })}` });
+  ({ kind: 'link', label, hash: `#/transactions?${new URLSearchParams({ range, scope: `acct:${accountId}`, text })}` });
 // Names of found bills are tidied up, so only a whole word is sure to match.
 const longestWord = (name) => name.split(/\s+/).reduce((a, b) => (b.length > a.length ? b : a), '');
 
