@@ -44,7 +44,7 @@ reachable from the internet.
 Runs on Cloudflare's Workers Free plan with zero Docker, a steady
 `https://<your-worker>.workers.dev` URL, persistent SQLite storage in a single
 Durable Object (`FinanceDashboardDO`), automatic 6-hour Cron bank sync,
-phone-ready Plaid Hosted Link, optional Cloudflare Access, and read-only `/mcp`
+phone-ready Plaid Hosted Link, optional Cloudflare Access, and `/mcp`
 for Claude/ChatGPT.
 
 The setup page asks you to choose a password (`APP_PASSWORD`, 12 or more

@@ -40,7 +40,7 @@ const CODE_KEYS = new Set([
   'category', 'category_primary', 'category_detailed', 'currency', 'environment', 'estimate_strategy', 'group',
   'kind', 'level', 'mask', 'last4', 'property_type', 'source', 'status', 'strategy', 'subtype', 'symbol', 'type',
   'account_mask', 'apr_source', 'basis', 'band_key', 'bureau', 'cadence', 'direction', 'frequency', 'minimum_source', 'missing', 'model', 'payment_source', 'rate_source', 'sources_used',
-  'bank_trouble', 'holdings_from', 'strategy_requested', 'strategy_used', 'value', 'verdict',
+  'bank_trouble', 'category_codes', 'holdings_from', 'match_field', 'strategy_requested', 'strategy_used', 'value', 'verdict',
 ]);
 const CODE = /^[A-Za-z0-9_.+-]{1,80}$/;
 const DATE_OR_TIME = /^\d{4}-\d{2}(-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?Z?)?)?$/;

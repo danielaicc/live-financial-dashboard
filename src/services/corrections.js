@@ -240,7 +240,8 @@ function rulesWith(rules, rule, id = null) {
  */
 export function previewRule(db, environment, input, { id = null, sampleSize = 50 } = {}) {
   const rule = parseRule(db, input);
-  const { next } = rulesWith(ruleRows(db), rule, id == null ? null : Number(id));
+  const rules = ruleRows(db);
+  const { next } = rulesWith(rules, rule, id == null ? null : Number(id));
   // Compare against how the transaction looks today, by hand choices and all.
   const rows = db.prepare(`SELECT ${FIELDS}, t.rule_category_primary ${FROM} WHERE ${VISIBLE_SQL} ORDER BY t.date DESC, t.id DESC`).all({ environment });
   let matched = 0;
@@ -267,7 +268,12 @@ export function previewRule(db, environment, input, { id = null, sampleSize = 50
       after: { name: name ?? row.description, category: categoryLabel(detailed ?? primary) },
     });
   }
-  return { matched, will_change: changes.length, kept_by_hand: kept, changes: changes.slice(0, sampleSize) };
+  const replaced = id == null ? rules.find((r) => sameMatch(r, rule)) : null;
+  return {
+    summary: ruleSummary(rule),
+    replaces: replaced ? ruleSummary(replaced) : null,
+    matched, will_change: changes.length, kept_by_hand: kept, changes: changes.slice(0, sampleSize),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -481,6 +487,42 @@ function saveByHand(db, t, { category, merchantName, note }) {
   db.prepare(`UPDATE transactions SET ${columns.map((c) => `${c} = @${c}`).join(', ')}, updated_at = datetime('now') WHERE id = @id`).run(next);
 }
 
+/** Checks a correction. What was left out stays undefined, which means "leave it alone". */
+function parseCorrection(db, input) {
+  const category = input.category === undefined ? undefined : parseCategory(db, input.category);
+  const merchantName = input.merchant_name === undefined ? undefined : text(input.merchant_name, 80, 'name');
+  const note = input.note === undefined ? undefined : text(input.note, 500, 'note');
+  if (category === undefined && merchantName === undefined && note === undefined) throw new CorrectionError('Nothing to save.');
+  return { category, merchantName, note };
+}
+
+/** What a correction would do to one transaction, without saving: { transaction, before, after }, with only what it sets. */
+export function previewCorrection(db, environment, id, input) {
+  const t = requireTransaction(db, environment, id);
+  const { category, merchantName, note } = parseCorrection(db, input);
+  const now = currentValues(t);
+  const after = {};
+  if (category !== undefined) after.category = category.detailed ?? category.primary;
+  if (merchantName !== undefined) after.merchant_name = merchantName;
+  if (note !== undefined) after.note = note;
+  return { transaction: t, before: Object.fromEntries(Object.keys(after).map((k) => [k, now[k]])), after };
+}
+
+/** The three things a correction can set, as they are now. */
+export const currentValues = (t) => ({ category: t.category_detailed ?? t.category_primary, merchant_name: t.merchant_name, note: t.note });
+
+/** Corrects several transactions as one change, so one undo takes it all back. `items`: [{ id, category, merchant_name, note }]. */
+export function correctTransactions(db, environment, items, summary) {
+  const work = items.map(({ id, ...input }) => {
+    const t = requireTransaction(db, environment, id);
+    return { t, correction: parseCorrection(db, input) };
+  });
+  return recorded(db, { ids: work.map(({ t }) => t.id) }, () => {
+    for (const { t, correction } of work) saveByHand(db, t, correction);
+    return summary;
+  });
+}
+
 /**
  * Saves a correction. Leave out what should stay as it is: `category` (a
  * code), `merchant_name` ('' = the bank's name again), `note` ('' = none).
@@ -489,11 +531,8 @@ function saveByHand(db, t, { category, merchantName, note }) {
  */
 export function correctTransaction(db, environment, id, input = {}) {
   const t = requireTransaction(db, environment, id);
-  const category = input.category === undefined ? undefined : parseCategory(db, input.category);
-  let merchantName = input.merchant_name === undefined ? undefined : text(input.merchant_name, 80, 'name');
-  if (merchantName === t.bank_merchant_name) merchantName = null;
-  const note = input.note === undefined ? undefined : text(input.note, 500, 'note');
-  if (category === undefined && merchantName === undefined && note === undefined) throw new CorrectionError('Nothing to save.');
+  const { category, note, ...parsed } = parseCorrection(db, input);
+  const merchantName = parsed.merchantName === t.bank_merchant_name ? null : parsed.merchantName;
 
   const rule = input.rule
     ? parseRule(db, { ...input.rule, category: input.category, merchant_name: merchantName })

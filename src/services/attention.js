@@ -13,6 +13,7 @@ import { CORRECTED_TRANSACTIONS, IS_SPENDING, VISIBLE_SQL, addDays, assertDate }
 import { accountsDetailed, listConnectionsWithLiabilities } from './reports.js';
 import { formatMoney, mainCurrency } from './currency.js';
 import { upcomingPayments } from './upcoming.js';
+import { waitingSuggestions } from './suggestions.js';
 import { budgetOverview, hasBudget } from './budget.js';
 import { getUiSetting, setUiSetting } from './uiSettings.js';
 
@@ -27,6 +28,7 @@ export const ATTENTION_KINDS = {
   budget: { label: 'A budget is over, or heading over', snooze: 3 },
   card_limit: { label: 'A card is close to its limit', snooze: 7 },
   large_charge: { label: 'An unusually large charge', snooze: 3 },
+  suggestion: { label: 'An AI app suggested a change', snooze: 1 },
   backup: { label: 'The weekly backup stopped working', snooze: 3, folders: true },
   bank_files: { label: 'New bank files are ready to review', snooze: 3, folders: true },
 };
@@ -291,6 +293,19 @@ function largeCharges(db, environment, accounts, items, today) {
   }];
 }
 
+function suggestionsWaiting(db, today) {
+  const waiting = waitingSuggestions(db);
+  if (!waiting.length) return [];
+  const [newest] = waiting;
+  const apps = [...new Set(waiting.map((s) => s.app_name))];
+  return [{
+    key: `suggestion|${newest.id}`, rank: 2.5, date: today, level: 'info',
+    title: `${apps.length === 1 ? apps[0] : 'AI apps'} suggested ${waiting.length === 1 ? 'a change' : `${waiting.length} changes`}`,
+    detail: `${newest.title}${waiting.length > 1 ? `, and ${waiting.length - 1} more` : ''}. Nothing changes until you approve.`,
+    action: { kind: 'link', label: 'Review', hash: '#/categories' },
+  }];
+}
+
 function backupProblem(problem) {
   if (!problem) return [];
   return [{
@@ -360,6 +375,7 @@ export function needsAttention(db, environment, { today = localDate(), folders =
     budget: () => budgetsOver(db, environment, today),
     card_limit: () => cardsNearLimit(db, accounts, today),
     large_charge: () => largeCharges(db, environment, accounts, items, today),
+    suggestion: () => suggestionsWaiting(db, today),
     backup: () => backupProblem(folders.backup),
     bank_files: () => newBankFiles(folders.bank_files),
   };

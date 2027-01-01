@@ -31,7 +31,9 @@ all your accounts and transactions in one place.
 - **Short names and groups** for your accounts, and a place to note **loans
   and gifts** that never went through a bank.
 - **Ask your AI app** (Claude, ChatGPT and others) about your money through
-  the built-in, read-only AI connector (optional).
+  the built-in AI connector (optional). It can only read. If you allow it, your
+  AI app can also suggest categories and names, and **nothing changes until
+  you approve it** in the dashboard.
 
 No subscription, no tracking, and nobody else ever sees your data.
 
@@ -91,7 +93,7 @@ HTTPS URL, zero Docker, and **$0/month** on Cloudflare's Workers Free plan.
 - **Computer must stay on?** No — automatic bank sync runs every 6 hours via
   Cloudflare Cron Trigger.
 - **Works on a phone & AI apps?** Yes — steady HTTPS address, phone-ready Plaid
-  Hosted Link, and built-in read-only `/mcp` for Claude and ChatGPT.
+  Hosted Link, and built-in `/mcp` for Claude and ChatGPT.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/danielaicc/live-financial-dashboard)
 
@@ -367,8 +369,11 @@ the data folder. Do not expose the app to the internet unless I ask for it.
 - By default the app only answers on the computer it runs on (`localhost`).
   The moment it is reachable from other devices, every page needs your
   password, wrong tries are rate-limited, and sessions last 30 days.
-- The AI (MCP) server is off until you turn it on, is read-only, and each AI
-  app must be approved with your password.
+- The AI (MCP) server is off until you turn it on, and each AI app must be
+  approved with your password. AI apps can only read. If you allow suggestions
+  (off by default), they can propose categories, names, notes and rules, and
+  you approve or dismiss each one. They can never move money. See
+  [SECURITY.md](SECURITY.md#what-ai-apps-can-do).
 - Practice (Sandbox) test data and real data are kept in separate database
   files.
 - Besides your bank connections through Plaid, the app makes one outside

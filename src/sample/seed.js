@@ -4,6 +4,7 @@ import { addManualEntry, addRepayment } from '../services/manualEntries.js';
 import { saveGroup, setNickname } from '../services/accountSettings.js';
 import { addCreditFactors, addCreditScore } from '../services/creditProfile.js';
 import { addScheduledPayment } from '../services/upcoming.js';
+import { allowSuggestions, suggestChanges } from '../services/suggestions.js';
 import { saveBudget } from '../services/budget.js';
 import { addPropertyValuation, createProperty } from '../services/properties.js';
 
@@ -229,5 +230,16 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
     hard_inquiries_2y: 1,
     derogatory_marks: 0,
     notes: 'All accounts reported current',
+  });
+}
+
+/** One change from an AI app, waiting for approval, so visitors can try that. */
+export function seedSuggestion(db, { environment = 'production' } = {}) {
+  const ids = db.prepare("SELECT id FROM transactions WHERE description LIKE 'TST* HOLLOW OAK%' ORDER BY id").pluck().all();
+  allowSuggestions(db, true);
+  suggestChanges(db, environment, {
+    changes: ids.map((id) => ({ id, category: 'FOOD_AND_DRINK_RESTAURANT', merchant_name: 'Hollow Oak' })),
+    app: 'Your AI app',
+    reason: 'TST at the start usually means a restaurant that uses Toast to take payments.',
   });
 }

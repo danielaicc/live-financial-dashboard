@@ -26,6 +26,8 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 | `category_rules`    | "Always do this" rule                       | Matches a shop name or words in the description; sets a category, a name, or both. Lowest `position` wins. |
 | `budgets`           | Monthly amount per category, from a month on  | `category` is a main or detailed category, or `ALL` for all spending. No amount means the budget ended. |
 | `correction_history` | Change made by hand or to a rule             | What was there before, for undo. The last 50 are kept. |
+| `ai_suggestions`    | Change an AI app suggested                    | Has no effect until approved in the dashboard. `payload_json` holds the before and after and is never edited. `change_id` is the `correction_history` row once approved. |
+| `ai_permissions`    | Thing AI apps may do besides reading          | Empty = AI apps can only read. Left out of portable backups. |
 | `sync_runs`         | Sync attempt per connection                   | For troubleshooting. `requests` counts against SimpleFIN's daily limit. |
 | `manual_entries`    | Loan or gift entered by hand                  | `entry_type` is `loan` (to be repaid) or `gift` (not repaid). `counterparty` is who paid or gave it, `category` uses Plaid's style (e.g. `EDUCATION`). Amounts are positive cents. |
 | `manual_entry_repayments` | Repayment against a loan                | Outstanding on a loan = `amount_cents` − sum of its repayments (never below 0). Gifts are never outstanding. |
