@@ -173,14 +173,8 @@ function ruleEditor(match, { id = null, result }) {
 // ---------------------------------------------------------------------------
 // Fix one transaction
 
-async function openFixTransaction(id, { always = false } = {}) {
-  let info;
-  try {
-    info = await request(`/api/transactions/${id}`);
-  } catch (err) {
-    showMessage(err.message, true);
-    return;
-  }
+/** The fields to fix one transaction, for the panel and the dialog. `close` closes whichever holds them. */
+function fixFields(info, { always = false, close }) {
   const t = info.transaction;
   const current = t.category_detailed || t.category_primary || '';
   const shown = t.merchant_name || t.description;
@@ -205,11 +199,9 @@ async function openFixTransaction(id, { always = false } = {}) {
 
   const corrected = t.category_source !== 'bank' && !typed;
   const bankSays = t.bank_category_primary ? `The bank says ${categoryName(t.bank_category_detailed || t.bank_category_primary)}.` : 'The bank gave no category.';
-  const dlg = openFixDialog({
-    title: shown,
-    sub: `${money(t.amount_cents, t.currency)} · ${shortDate(t.date)} · ${t.account_name}`,
+  if (always) rule.update();
+  return {
     body: h('div', { class: 'fix-body' },
-      t.merchant_name && t.description !== t.merchant_name ? h('p', { class: 'muted fix-desc', text: t.description }) : null,
       h('label', {}, 'Category', cat),
       typed ? null : h('p', { class: 'muted fix-bank' }, corrected && t.category_source === 'rule' ? 'Set by one of your rules. ' : '', bankSays, ' ',
         corrected ? h('button', {
@@ -217,7 +209,7 @@ async function openFixTransaction(id, { always = false } = {}) {
           onclick: (e) => busy(e.currentTarget, async () => {
             try {
               const r = await api(`/api/transactions/${t.id}/reset-category`, {});
-              dlg.close();
+              close();
               await fixedMessage(r);
             } catch (err) { showMessage(err.message, true); }
           }),
@@ -226,8 +218,8 @@ async function openFixTransaction(id, { always = false } = {}) {
       rulePart,
       h('details', { open: Boolean(t.note || t.user_merchant_name) }, h('summary', { text: 'Rename it or add a note' }),
         h('div', { class: 'fix-fields' }, h('label', {}, 'Name to show', name), h('label', {}, 'Note', note)))),
-    extra: typed ? h('button', { type: 'button', class: 'ghost fix-extra', text: 'Edit or delete', onclick: () => { dlg.close(); openTypedTransaction(t); } }) : null,
-    onSave: async () => {
+    extra: typed ? h('button', { type: 'button', class: 'ghost fix-extra', text: 'Edit or delete', onclick: () => { close(); openTypedTransaction(t); } }) : null,
+    save: async () => {
       const body = {};
       if (cat.value && (every.checked || cat.value !== current)) body.category = cat.value;
       if (newName() !== (t.user_merchant_name || (t.merchant_name !== t.bank_merchant_name ? t.merchant_name : '') || '')
@@ -237,8 +229,26 @@ async function openFixTransaction(id, { always = false } = {}) {
       if (!Object.keys(body).length) return;
       await fixedMessage(await api(`/api/transactions/${t.id}/correct`, body));
     },
+  };
+}
+
+async function openFixTransaction(id, { always = false } = {}) {
+  let info;
+  try {
+    info = await request(`/api/transactions/${id}`);
+  } catch (err) {
+    showMessage(err.message, true);
+    return;
+  }
+  const t = info.transaction;
+  let dlg = null;
+  const fields = fixFields(info, { always, close: () => dlg.close() });
+  if (t.merchant_name && t.description !== t.merchant_name) fields.body.prepend(h('p', { class: 'muted fix-desc', text: t.description }));
+  dlg = openFixDialog({
+    title: t.merchant_name || t.description,
+    sub: `${money(t.amount_cents, t.currency)} · ${shortDate(t.date)} · ${t.account_name}`,
+    body: fields.body, extra: fields.extra, onSave: fields.save,
   });
-  if (always) rule.update();
 }
 
 /** Add or change a rule on its own. */
@@ -346,7 +356,7 @@ async function renderCategories() {
         h('span', { class: 'muted', text: `${plural(g.count, 'transaction')} · ${sum} · latest ${shortDate(g.latest.date)}` }),
         h('span', { class: 'muted', text: g.guess ? `The bank guessed ${g.guess}, but was not sure` : 'No category yet' })),
       h('div', { class: 'fix-row-actions' },
-        h('button', { type: 'button', class: 'small primary', text: 'Choose category', onclick: () => openFixTransaction(g.latest.id, { always: true }) }),
+        h('button', { type: 'button', class: 'small', text: 'Choose category', onclick: () => openFixTransaction(g.latest.id, { always: true }) }),
         h('button', { type: 'button', class: 'small ghost', text: g.guess ? 'Looks right' : 'Skip', 'aria-label': `${g.guess ? 'Looks right' : 'Skip'}: ${g.label}`,
           onclick: (e) => act(e.currentTarget, '/api/corrections/confirm', { transaction_ids: g.transaction_ids }) })));
   }) : [h('li', { class: 'muted', text: 'Nothing to check. Transactions with no category, or one the bank is unsure about, show up here.' })]));
