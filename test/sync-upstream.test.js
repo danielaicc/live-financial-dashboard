@@ -86,8 +86,8 @@ done
   return { copy, origin, run, at, log };
 }
 
-const gitVersion = execFileSync('git', ['--version'], { encoding: 'utf8' }).match(/(\d+)\.(\d+)/);
-const oldGit = Number(gitVersion[1]) === 2 && Number(gitVersion[2]) < 40 ? 'needs git 2.40, which GitHub has' : false;
+const [, major, minor] = spawnSync('git', ['--version'], { encoding: 'utf8' }).stdout?.match(/(\d+)\.(\d+)/) ?? [];
+const oldGit = Number(major) > 2 || (Number(major) === 2 && Number(minor) >= 40) ? false : 'needs git 2.40, which GitHub has';
 
 for (const sharedHistory of [false, true]) {
   test(`a copy ${sharedHistory ? 'with' : 'without'} our history gets the newest release and keeps its own files`, { skip: skip || oldGit }, (t) => {
