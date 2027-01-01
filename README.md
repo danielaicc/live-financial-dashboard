@@ -19,6 +19,8 @@ all your accounts and transactions in one place.
 - **Reports** over any dates with filters and a CSV download.
 - **Categories you can fix.** Tap a wrong category, change it, and choose
   "always do this" for that shop. Syncs never undo it, and you can.
+- **A weekly briefing.** What changed, what is due and one thing to do, in
+  plain sentences. An AI app you connect can read it to you every week.
 - **A simple budget.** Start with amounts taken from what you usually spend,
   then see one bar per category: on pace, running ahead or over.
 - **Cards:** how much of each limit is used, APR, minimum payment and due

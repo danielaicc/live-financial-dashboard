@@ -111,6 +111,24 @@ be switched off. Card payments use the whole statement if you usually pay in
 full, otherwise about what you paid last time. If a balance is more than a week
 old, there is no answer until you sync or import a newer file.
 
+**Weekly briefing.** One page to read once a week, also in short on the
+Overview. Fixed rules write it, so it works without AI.
+
+- **One thing to do**: the most pressing item under Needs attention, or
+  something useful such as sorting a few transactions. What you dismissed there
+  stays away here too.
+- **What changed** in the last 7 full days. Regular bills are kept apart, so a
+  week with rent in it does not look expensive. The rest is compared with a
+  usual week: the middle one of up to eight weeks before. It also names a
+  category well above its usual, money that came in, price rises, net worth and
+  the budget so far. Each line opens the figures behind it.
+- **Due in the next 7 days**, and about how much is free until payday.
+
+If a bank or file has not caught up, it says which account is missing days
+instead of showing too little spending. To have it read to you every week, copy
+the request at the bottom of the page into a connected AI app that can run
+things on a schedule.
+
 **Budget.** A monthly amount per category, compared with what you spent.
 
 - **Setting it up** takes one press. The amounts are already filled in with
@@ -238,6 +256,8 @@ recognized, and how duplicates are avoided.
   among identical rows in the file. Rows dated 3+ days into Plaid's history
   for that account are skipped; within 3 days of its start they are matched
   by amount.
+- Weekly briefing: `src/services/briefing.js` (the rules and the wording),
+  `public/briefing.js`, tests in `test/briefing.test.js`.
 - Budget: `src/services/budget.js`, `public/budget.js`, tests in
   `test/budget.test.js`.
 - Corrections and rules: `src/services/corrections.js`, `public/categories.js`,

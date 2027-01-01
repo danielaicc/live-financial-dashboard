@@ -79,6 +79,7 @@
       </button>
       <nav id="nav" class="side-nav">
         <a href="#/overview" data-view="overview"><svg class="icon"><use href="#i-overview"/></svg>Overview</a>
+        <a href="#/briefing" data-view="briefing"><svg class="icon"><use href="#i-file"/></svg>Weekly briefing</a>
         <a href="#/reports" data-view="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
         <a href="#/calendar" data-view="calendar"><svg class="icon"><use href="#i-calendar"/></svg>Calendar</a>
         <a href="#/payday" data-view="payday"><svg class="icon"><use href="#i-check"/></svg>Until payday</a>
@@ -274,6 +275,10 @@
             <div class="section-head"><h2>Credit</h2><a href="#/credit" class="link-arrow">Details<svg class="icon"><use href="#i-arrow"/></svg></a></div>
             <div id="ov-credit" class="ov-credit-body"><div class="skel"></div></div>
           </section>
+          <section class="widget" data-widget="briefing" data-title="Weekly briefing">
+            <div class="section-head"><h2>Your week</h2><a href="#/briefing" class="link-arrow">Weekly briefing<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+            <div id="ov-briefing"><div class="skel"></div></div>
+          </section>
           <section class="widget" data-widget="payday" data-title="OK until payday">
             <div class="section-head"><h2>OK until payday</h2><a href="#/payday" class="link-arrow">See the working<svg class="icon"><use href="#i-arrow"/></svg></a></div>
             <div id="ov-payday"><div class="skel"></div></div>
@@ -363,6 +368,36 @@
           <h2>Accounts to count</h2>
           <p class="muted lead">Choose the accounts your bills and shopping are paid from.</p>
           <div id="pd-accounts" class="check-list"></div>
+        </section>
+      </div>
+
+      <!-- WEEKLY BRIEFING (see briefing.js) -->
+      <div class="view" data-view="briefing" hidden>
+        <div class="page-head"><h1>Weekly briefing</h1></div>
+        <p id="wb-currency" class="note" hidden></p>
+        <section class="panel" id="wb-empty" hidden>
+          <h2>Nothing to report yet</h2>
+          <p class="muted">Add a bank file or connect a bank, and your first briefing is ready right away.</p>
+          <div class="actions"><a class="button primary" href="#/import">Add a bank file</a><a class="button" href="#/settings">Connect a bank</a></div>
+        </section>
+        <section class="panel" id="wb-step" hidden></section>
+        <section class="panel" id="wb-changes-panel" hidden>
+          <div class="section-head"><h2>What changed</h2><span id="wb-dates" class="muted"></span></div>
+          <p id="wb-behind" class="note" hidden></p>
+          <ul id="wb-changes" class="wb-changes"></ul>
+          <p id="wb-usual" class="muted hint"></p>
+        </section>
+        <section class="panel" id="wb-due-panel" hidden>
+          <div class="section-head"><h2>Due in the next 7 days</h2><a href="#/calendar" class="link-arrow">Calendar<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+          <p id="wb-due-text" class="lead"></p>
+          <ul id="wb-due" class="upcoming"></ul>
+          <p id="wb-free" class="wb-free" hidden></p>
+        </section>
+        <section class="panel" id="wb-aloud" hidden>
+          <h2>Have it read to you</h2>
+          <p class="muted">This page is always up to date, and works without AI. If an AI app is connected to your dashboard and can run things on a schedule, paste this into it to get the same briefing every week.</p>
+          <blockquote id="wb-ask" class="wb-ask"></blockquote>
+          <div class="actions"><button type="button" id="wb-copy" class="small">Copy</button><a class="button small ghost" href="#/settings">Connect an AI app</a></div>
         </section>
       </div>
 
@@ -1122,6 +1157,7 @@
   <div id="more-sheet" class="sheet" popover>
     <div class="sheet-grip" aria-hidden="true"></div>
     <nav class="sheet-nav" aria-label="More">
+      <a href="#/briefing" data-view="briefing"><svg class="icon"><use href="#i-file"/></svg>Weekly briefing</a>
       <a href="#/calendar" data-view="calendar" class="advanced-only"><svg class="icon"><use href="#i-calendar"/></svg>Calendar</a>
       <a href="#/payday" data-view="payday"><svg class="icon"><use href="#i-check"/></svg>Until payday</a>
       <a href="#/budget" data-view="budget"><svg class="icon"><use href="#i-budget"/></svg>Budget</a>
@@ -1264,6 +1300,7 @@
   <script src="/loans.js"></script>
   <script src="/payday.js"></script>
   <script src="/budget.js"></script>
+  <script src="/briefing.js"></script>
   <script src="/attention.js"></script>
   <script src="/look-after.js"></script>
   <script src="/categories.js"></script>

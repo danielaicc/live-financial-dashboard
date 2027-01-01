@@ -150,7 +150,7 @@ test('both servers describe and answer everything identically', async () => {
       `${name} ${JSON.stringify(args)}`
     );
   }
-  for (const name of ['monthly_review', 'find_waste', 'prepare_for_taxes']) {
+  for (const name of ['weekly_briefing', 'monthly_review', 'find_waste', 'prepare_for_taxes']) {
     assert.deepEqual(await worker.getPrompt({ name }), await node.getPrompt({ name }), name);
   }
 });
@@ -302,7 +302,7 @@ onBoth('names sent back with their labels still match', async (client) => {
 
 onBoth('ready-made prompts: defaults, inputs and bad input', async (client) => {
   const { prompts } = await client.listPrompts();
-  assert.deepEqual(prompts.map((p) => p.name), ['monthly_review', 'find_waste', 'prepare_for_taxes']);
+  assert.deepEqual(prompts.map((p) => p.name), ['weekly_briefing', 'monthly_review', 'find_waste', 'prepare_for_taxes']);
   const text = async (name, args) => (await client.getPrompt({ name, arguments: args })).messages[0].content.text;
   assert.match(await text('monthly_review'), /for 2026-10\./, 'last complete month');
   assert.match(await text('monthly_review', { month: '2026-08' }), /for 2026-08\./);

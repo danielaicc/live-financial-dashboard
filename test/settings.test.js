@@ -1199,6 +1199,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
         ],
         routeCases: {
           'GET /api/budget': { expectedStatus: 200 },
+          'GET /api/briefing': { expectedStatus: 200 },
           'POST /api/budget': { expectedStatus: 200, body: { changes: [{ category: 'FOOD_AND_DRINK', amount: '400' }] }, failBody: { changes: [] } },
           ...correctionRouteCases(runtime.current.db),
           ...folderRouteCases(),
@@ -1343,7 +1344,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 138, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 139, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

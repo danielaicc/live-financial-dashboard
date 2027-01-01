@@ -146,6 +146,7 @@ test('lists tools, all read-only, and the dashboard links its visual UI', async 
     'show_dashboard',
     'spending_by_category',
     'upcoming_payments',
+    'weekly_briefing',
   ]);
   for (const t of tools) assert.equal(t.annotations?.readOnlyHint, true, `${t.name} must be read-only`);
   const dash = tools.find((t) => t.name === 'show_dashboard');
