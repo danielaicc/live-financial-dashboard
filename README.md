@@ -365,6 +365,8 @@ the data folder. Do not expose the app to the internet unless I ask for it.
 - All data is in one SQLite file under `data/` (or the Docker volume),
   readable only by your user. It contains bank access tokens, so treat
   backups of it like a password.
+- Turn on **Weekly backup** in Banks & sync and an encrypted copy goes into a
+  folder you pick, such as OneDrive or iCloud Drive, every week.
 - By default the app only answers on the computer it runs on (`localhost`).
   The moment it is reachable from other devices, every page needs your
   password, wrong tries are rate-limited, and sessions last 30 days.
