@@ -91,10 +91,16 @@ function showBanner() {
     #demo-banner .demo-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     #demo-banner .demo-more { opacity: .8; }
     #demo-banner a { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #f8fafc; color: #0f172a; font-weight: 600; text-decoration: none; white-space: nowrap; }
-    #demo-banner a:hover { background: #5eead4; }
-    @media (max-width: 700px) { #demo-banner .demo-more { display: none; } }
+    #demo-banner .demo-tour { background: none; color: inherit; box-shadow: inset 0 0 0 1px rgb(248 250 252 / .5); }
+    #demo-banner a:hover { color: #0f172a; background: #5eead4; }
+    #demo-banner .demo-narrow { display: none; }
+    @media (max-width: 700px) {
+      #demo-banner :is(.demo-more, .demo-wide) { display: none; }
+      #demo-banner .demo-narrow { display: inline; }
+    }
   </style>
-  <span class="demo-text"><b>Live demo</b> with made-up data.<span class="demo-more"> Try anything: nothing is saved, and reloading the page starts over.</span></span>
+  <span class="demo-text"><b>Live demo</b><span class="demo-more"> with made-up data. Try anything: nothing is saved, and reloading the page starts over.</span></span>
+  <a class="demo-tour" href="tour/" aria-label="Watch the tour"><span class="demo-wide">Watch the tour</span><span class="demo-narrow">Tour</span></a>
   <a href="${REPO_URL}" target="_blank" rel="noopener">${GITHUB_MARK}Get it on GitHub</a>`;
   document.body.prepend(bar);
 }
