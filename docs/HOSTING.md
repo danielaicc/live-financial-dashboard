@@ -242,12 +242,38 @@ save it in your password manager.
   copy. It still holds your bank access tokens, so it is only as safe as your
   passphrase — use a strong, unique passphrase stored in your password manager.
 - It contains your accounts, transactions, manual entries, and bank
-  connections — **never** your Plaid keys or sign-in password.
+  connections. Your Plaid keys and sign-in password are left out, unless you
+  tick **I'm moving to another copy** (see
+  [Moving to another copy](#moving-to-another-copy)).
 - To restore, open **Banks & sync → Backups & restore**, choose the backup file
   (or any automatic local copy in `data/backups/`), preview its contents, and
   confirm. The dashboard automatically saves a backup of your current database
   first, keeps any bank linked after the backup was taken (and re-syncs it),
   and keeps your current sign-in session.
+
+### Moving to another copy
+
+To go from Docker to the desktop app, from your computer to Cloudflare, or to a
+new computer, without setting anything up again:
+
+1. Update both copies to the same version.
+2. In the old copy, open **Banks & sync → Backups & restore**, tick **I'm moving
+   to another copy**, choose a passphrase and download the file.
+3. In the new copy, open the same section, choose the file, enter the
+   passphrase, check the preview and restore.
+4. Look around in the new copy. Once it looks right, delete the file and stop
+   the old copy, so two copies do not both ask your banks for updates.
+
+| Moves with you | Set up again in the new copy |
+|---|---|
+| Accounts, transactions, budgets, goals and everything else you see | AI apps (each copy has its own address) |
+| Plaid keys, SimpleFIN connection and home value key, also when they are in `.env` | Weekly backup and watched folder (they are folders on that computer) |
+| Sign-in password, if the new copy has none | The web address, and any other lines in `.env` |
+
+The new copy keeps its own password and any keys set in its `.env` or by its
+host. Cloudflare always uses its own `APP_PASSWORD`, and that password is not in
+a file made there. This file holds the keys **and** the bank access tokens, so
+treat it like the key to your house and do not keep it as a backup.
 
 > **Important warning about raw folder copies and disk snapshots:** a raw copy
 > of the `data/` folder (or a host's disk snapshot) holds **both** your bank

@@ -56,6 +56,7 @@ import { createLoginRateLimiter, createWebLogin, purgeOlderWebSessions } from '.
 import { createUpdateChecker, readPackageInfo } from './updates.js';
 import { clientFingerprint, createSettingsStore } from './settings/store.js';
 import { resolveConfig } from './settings/resolve.js';
+import { applyMoveSetup, collectMoveSetup, planMoveSetup } from './services/moveSetup.js';
 import { createPasswordVerifier, hashPassword, validatePassword } from './settings/password.js';
 import { createPasswordRoutes, createPasswordService } from './services/password.js';
 import { createMcpSetupRoutes, createMcpSetupService } from './services/mcpSetup.js';
@@ -756,6 +757,68 @@ export function createRuntime({
       () => doMutatePasswordAndReload(record),
       () => doMutatePasswordAndReload(record)
     );
+    settingsMutationQueue = run.catch(() => {});
+    return run;
+  }
+
+  /** Everything besides the data that a move to another copy takes along. */
+  async function collectSetupToMove() {
+    const cfg = current ? current.config : resolveCurrentConfig();
+    const settings = store.read();
+    return collectMoveSetup(settings, {
+      plaidFromEnv:
+        cfg.sources.plaid === 'environment'
+          ? {
+              clientId: cfg.plaid.clientId,
+              secret: cfg.plaid.secret,
+              env: cfg.plaid.env,
+              unlimited: cfg.plaid.connectionLimit === 0,
+            }
+          : null,
+      password: cfg.web.password ? await hashPassword(cfg.web.password) : settings.password,
+      nowIso: new Date(now()).toISOString(),
+    });
+  }
+
+  function planSetupHere(setup) {
+    const cfg = current ? current.config : resolveCurrentConfig();
+    return planMoveSetup(setup, {
+      plaidLocked: cfg.sources.plaid === 'environment',
+      passwordKept: Boolean(cfg.web.hasPassword),
+    });
+  }
+
+  /** Restores a backup and, when it came from a move, the keys and password in it. All or nothing. */
+  function restoreAndReload({ sqliteBytes, setup = null }) {
+    const work = async () => {
+      const plan = planSetupHere(setup);
+      const existedBefore = fs.existsSync(store.path);
+      const before = store.read();
+      if (plan?.take.length) store.update((s) => applyMoveSetup(s, setup, plan));
+      try {
+        const result = await reload({
+          force: true,
+          restoringBackup: true,
+          restoreSqliteBytes: sqliteBytes,
+        });
+        return { ...result, setup: plan };
+      } catch (err) {
+        if (plan?.take.length) {
+          try {
+            if (!existedBefore) fs.rmSync(store.path, { force: true });
+            else {
+              store.update((s) => {
+                for (const part of ['plaid', 'simplefin', 'rentcast', 'password']) s[part] = before[part];
+              });
+            }
+          } catch (rbErr) {
+            error('[reload] restoring the previous settings failed:', rbErr instanceof Error ? rbErr.name : 'Error');
+          }
+        }
+        throw err;
+      }
+    };
+    const run = settingsMutationQueue.then(work, work);
     settingsMutationQueue = run.catch(() => {});
     return run;
   }
@@ -1681,12 +1744,9 @@ export function createRuntime({
           };
         },
         getCurrentVersion: () => pkg.version,
-        executeRestore: ({ sqliteBytes }) =>
-          reload({
-            force: true,
-            restoringBackup: true,
-            restoreSqliteBytes: sqliteBytes,
-          }),
+        executeRestore: restoreAndReload,
+        getMoveSetup: collectSetupToMove,
+        planSetup: planSetupHere,
         waitForIdle: () => reloadQueue.catch(() => {}),
         isRemoteRequest: (req) => Boolean(webLogin?.isRemote?.(req)),
         isRecentSignIn: (req) => {
