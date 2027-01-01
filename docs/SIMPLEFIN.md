@@ -49,7 +49,9 @@ as **Leave it out**, so it isn't counted twice.
   Many give three. **Pull history** tries for a year.
 - **Cards:** SimpleFIN doesn't send interest rates, credit limits or due dates.
   You can add due dates yourself on the Calendar.
-- **Investments:** you get each account's total value, not what is in it.
+- **Investments:** you get each account's total value, and what it holds when
+  the bank shares that. If yours doesn't, add a file or type it in on the
+  Investments page.
 - **Points and miles** are left out, because they aren't money.
 - **A card shows what you owe as money you have?** Open **Choose accounts** and
   tick "is what I owe".
@@ -84,5 +86,5 @@ service like it needs one file with the same functions. Tests use
 
 SimpleFIN's server also sends an undocumented `holdings` list for some
 investment accounts (symbol, shares, cost basis and market value). It is not in
-the [protocol](https://www.simplefin.org/protocol.html), so it may change. The
-dashboard doesn't save it yet.
+the [protocol](https://www.simplefin.org/protocol.html), so it may change. `readHoldings`
+skips any row it can't read, and a missing list changes nothing.

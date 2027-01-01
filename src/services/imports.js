@@ -266,6 +266,9 @@ export function readCsv(text, { isCard = null } = {}) {
     return h.some((x) => /date/.test(x)) && h.some((x) => /description|payee|merchant|name|details/.test(x));
   });
   if (headerIndex < 0) {
+    if (table.some((r) => r.map(norm).includes('symbol') && r.some((c) => /quantity|qty|shares/i.test(c)))) {
+      throw new ImportError('This file lists what an investment account holds. Open the Investments page and use "Add from a file" there.');
+    }
     throw new ImportError('This file does not look like a bank CSV (expected comma- or semicolon-separated columns with Date, Description, and Amount or Debit/Credit).');
   }
   const header = table[headerIndex].map(norm);

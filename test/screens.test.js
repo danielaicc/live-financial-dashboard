@@ -34,6 +34,7 @@ const SCREENS = [
   { view: 'assets', ready: `document.querySelectorAll('#as-summary .stat').length > 0` },
   { view: 'credit', ready: `document.querySelectorAll('#cr-latest > *').length > 0 && document.querySelectorAll('#cr-live-stats .stat').length > 0` },
   { view: 'loans', ready: `document.querySelectorAll('#manual-entries tr').length > 0 && document.querySelectorAll('.loan-card').length === 2` },
+  { view: 'investments', ready: `document.querySelectorAll('#inv-accounts tbody tr').length === 5 && document.querySelectorAll('#inv-mix .hbar').length === 5` },
   { view: 'import', ready: `document.querySelectorAll('#im-account-kind option').length > 0` },
   { view: 'settings', ready: `document.querySelectorAll('#connections li').length > 0` },
 ];
