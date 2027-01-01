@@ -594,6 +594,31 @@ export async function decodePortablePayload(gzipBuf) {
   return validatePortableSnapshot(snapshot);
 }
 
+function cleanPassphrase(passphrase) {
+  const clean = typeof passphrase === 'string' ? passphrase.trim() : '';
+  if (clean.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
+    throw new BackupError(
+      'INVALID_PASSPHRASE',
+      400,
+      `Choose a passphrase of at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters.`
+    );
+  }
+  return clean;
+}
+
+const scryptKey = (passphrase, salt) =>
+  scryptAsync(passphrase, salt, KEY_BYTES, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, maxmem: SCRYPT_MAXMEM });
+
+/**
+ * Makes the key for `encryptEnvelope`'s `derived` option once, for backups that
+ * run with nobody there to type the passphrase. The files open with the
+ * passphrase like any other; each still gets its own random IV.
+ */
+export async function deriveBackupKey(passphrase) {
+  const salt = crypto.randomBytes(SALT_BYTES);
+  return { salt, key: await scryptKey(cleanPassphrase(passphrase), salt) };
+}
+
 /**
  * Encrypts a binary payload into the `PFDBKP01` envelope using either
  * `pbkdf2-sha256` (600,000 iterations, default for `pfd-backup-json-v2` and
@@ -612,18 +637,12 @@ export async function encryptEnvelope(
     appVersion = null,
     createdAt,
     mode = null,
+    derived = null,
   } = {}
 ) {
-  const cleanPass = typeof passphrase === 'string' ? passphrase.trim() : '';
-  if (cleanPass.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
-    throw new BackupError(
-      'INVALID_PASSPHRASE',
-      400,
-      `Choose a passphrase of at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters.`
-    );
-  }
-  const effectiveKdf = kdf || (format === PORTABLE_FORMAT ? 'pbkdf2-sha256' : 'scrypt');
-  const salt = crypto.randomBytes(SALT_BYTES);
+  const cleanPass = derived ? null : cleanPassphrase(passphrase);
+  const effectiveKdf = derived ? 'scrypt' : kdf || (format === PORTABLE_FORMAT ? 'pbkdf2-sha256' : 'scrypt');
+  const salt = derived ? derived.salt : crypto.randomBytes(SALT_BYTES);
   const iv = crypto.randomBytes(IV_BYTES);
 
   let key;
@@ -636,12 +655,7 @@ export async function encryptEnvelope(
     key = await pbkdf2Async(cleanPass, salt, iter, KEY_BYTES);
     kdfHeader = { kdf: 'pbkdf2-sha256', iterations: iter };
   } else if (effectiveKdf === 'scrypt') {
-    key = await scryptAsync(cleanPass, salt, KEY_BYTES, {
-      N: SCRYPT_N,
-      r: SCRYPT_R,
-      p: SCRYPT_P,
-      maxmem: SCRYPT_MAXMEM,
-    });
+    key = derived ? derived.key : await scryptKey(cleanPass, salt);
     kdfHeader = { kdf: 'scrypt', N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P };
   } else {
     throw new BackupError('CORRUPT_BACKUP', 400, 'Unsupported backup key derivation algorithm.');

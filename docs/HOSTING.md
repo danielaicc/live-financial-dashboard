@@ -207,7 +207,33 @@ for details and optional advanced settings.
 
 ## Backups
 
-**Recommended:** open **Banks & sync → Backups & restore** and click
+**Hands-off:** open **Banks & sync → Weekly backup**, pick a folder and choose
+a passphrase. Once a week the dashboard saves an encrypted backup in a
+`Finance Dashboard backups` folder there.
+
+- Pick a folder a cloud drive looks after (OneDrive, iCloud Drive, Dropbox) or
+  a USB drive, so a lost computer does not take the backups with it.
+- The newest 8 are kept. Only files the dashboard saved itself are removed.
+- If the computer was off or the drive unplugged, it backs up as soon as it
+  can, and **Needs attention** tells you if none has worked for 9 days.
+- The passphrase is never stored. The key made from it is kept in the private
+  `data/settings.json`, because nobody is there to type it each week. Save the
+  passphrase in your password manager: without it the files cannot be opened.
+- The files are restored like any other backup (below).
+- It needs a computer with folders: Cloudflare and cloud hosts such as Render
+  have none, so use the download below there.
+
+### Folders in Docker
+
+A container only sees folders shared with it. `docker-compose.yml` shares two
+that sit next to it: `backups` (for the weekly backup) and `bank-files` (for
+the watched folder on the Import page). To use others, change the part before
+the colon, for example `"/Users/me/Dropbox:/backups"`, and run
+`docker compose up -d` again.
+
+### Downloading one yourself
+
+Open **Banks & sync → Backups & restore** and click
 **Download encrypted backup**. Choose a passphrase (at least 12 characters) and
 save it in your password manager.
 

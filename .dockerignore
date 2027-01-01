@@ -4,6 +4,8 @@ node_modules
 .env.*
 data
 logs
+backups
+bank-files
 *.db
 *.db-wal
 *.db-shm

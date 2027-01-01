@@ -1523,6 +1523,36 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .setup-list .done .icon { color: var(--pos); }
 .todo-dot { flex: none; width: 18px; height: 18px; border: 1.75px solid var(--line-strong); border-radius: 50%; }
 
+/* ---------- Weekly backup, watched folder and folder picker (look-after.js) ---------- */
+.auto-backup { display: grid; gap: 12px; }
+.auto-backup p, .auto-backup .section-head { margin: 0; }
+#auto-backup-section { scroll-margin-top: 72px; }
+.badge.off { background: var(--surface-3); color: var(--muted); }
+.auto-backup h2:focus { outline: none; }
+.ab-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 14px; }
+.ab-facts dt { color: var(--muted); }
+.ab-facts dd { margin: 0; }
+.ab-path { overflow-wrap: anywhere; font-size: 13.5px; }
+.ab-folder { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.watch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; font-size: 14px; }
+.watch-row[hidden] { display: none; }
+.watch-row p { flex: 1 1 260px; margin: 0; min-width: 0; }
+.ready-list { list-style: none; margin: 0; padding: 0; }
+.ready-list li { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 0; }
+.ready-list li + li { border-top: 1px solid var(--line); }
+.ready-list li > .icon { color: var(--accent-text); }
+.ready-actions { display: flex; gap: 4px; }
+@media (max-width: 560px) { .ready-actions { grid-column: 2 / -1; } }
+.folder-dlg { width: min(480px, calc(100vw - 32px)); }
+.fd-wrap { padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.fd-wrap p { margin: 0; }
+.fd-here { display: flex; align-items: center; gap: 8px; min-height: 36px; color: var(--muted); }
+#fd-list { list-style: none; margin: 0; padding: 4px; height: min(320px, 40vh); overflow-y: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.fd-item { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; min-height: 44px; border: 0; background: transparent; box-shadow: none; text-align: left; }
+.fd-item span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fd-item .icon { color: var(--muted); }
+.fd-item:hover { background: var(--accent-soft); }
+.fd-none { padding: 12px; font-size: 14px; }
 /* ---------- Fixing categories (categories.js) ---------- */
 button.row-link.cat, table.tx button.row-link.cat { display: inline-flex; font-weight: inherit; color: var(--muted); }
 button.row-link.cat:hover { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }

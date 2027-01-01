@@ -23,6 +23,7 @@ import {
   runFullCanarySweep,
 } from './canary.js';
 import { correctionRouteCases } from './corrections-canary.js';
+import { CANARY_BACKUP_PASSPHRASE, folderRouteCases } from './folders-canary.js';
 import { bankFeedRouteCases, createCanaryBankFeed, FEED_SECRET } from './bank-feeds-canary.js';
 
 function mkTmpDir(prefix = 'pfd-canary-ok-') {
@@ -172,6 +173,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         SYNC_INTERVAL_HOURS: '0',
         UPDATE_CHECK: 'false',
       },
+      inDocker: false,
       loadDotenv: false,
       dataDir: dir,
       bankFeedProvider: createCanaryBankFeed(),
@@ -331,6 +333,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         CANARIES.githubUpdateToken,
         FEED_SECRET,
         'CANARY_MCP_TOKEN_HASH_77441122',
+        CANARY_BACKUP_PASSPHRASE,
       ];
 
       // Every single registered route is given valid inputs and its exact expected 2xx status.
@@ -344,6 +347,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
           'GET /api/budget': { expectedStatus: 200 },
           'POST /api/budget': { expectedStatus: 200, body: { changes: [{ category: 'FOOD_AND_DRINK', amount: '400' }] }, failBody: { changes: [] } },
           ...correctionRouteCases(db),
+          ...folderRouteCases(),
           ...bankFeedRouteCases(() => runtime.current.db),
           'GET /healthz': { expectedStatus: 200 },
           'GET /api/session': { expectedStatus: 200 },
@@ -792,7 +796,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 134, `expected all 134 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 143, `expected all 143 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

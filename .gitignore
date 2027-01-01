@@ -11,6 +11,9 @@ data/
 .DS_Store
 # App logs from the background service
 logs/
+# Folders shared with Docker (docker-compose.yml)
+/backups/
+/bank-files/
 # Bank files you downloaded: keep them out of git
 *.csv
 *.CSV
