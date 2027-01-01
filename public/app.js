@@ -5800,6 +5800,25 @@ async function fetchBinaryWithStepUp(path, body, { actionPhrase = 'to download t
   }
 }
 
+const MOVE_PARTS = {
+  plaid: 'Plaid keys',
+  simplefin: 'SimpleFIN connection',
+  rentcast: 'home value key',
+  password: 'sign-in password',
+};
+const listWords = (items) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
+
+/** Says which keys a backup from a move brings, and which stay as they are here. */
+function moveSetupLines(setup, done = false) {
+  if (!setup) return [];
+  const names = (parts) => listWords(parts.map((p) => MOVE_PARTS[p]).filter(Boolean));
+  const lines = [];
+  if (setup.take.length) lines.push(`${done ? 'Also moved' : 'Also brings'} your ${names(setup.take)}.`);
+  if (setup.keep.length) lines.push(`This copy ${done ? 'kept' : 'keeps'} its own ${names(setup.keep)}.`);
+  if (done && setup.take.length) lines.push('Delete the file, and stop the old copy once everything looks right.');
+  return lines;
+}
+
 function renderBackupsSection(data) {
   const host = $('backups-panel');
   if (!host) return;
@@ -5809,7 +5828,7 @@ function renderBackupsSection(data) {
     h('h2', { text: 'Backups & restore' }),
     h('p', {
       class: 'muted lead',
-      text: 'Download an encrypted backup of your accounts, transactions and bank connections, or restore from a backup file or local copy. Bank keys and your sign-in password are never included in downloaded backups.',
+      text: 'Download an encrypted backup of your accounts, transactions and bank connections, or restore from a backup file or local copy. Bank keys and your sign-in password are left out, unless you are moving to another copy.',
     })
   );
 
@@ -5891,6 +5910,36 @@ function renderBackupsSection(data) {
         }),
         h('span', { text: 'Portable format (for Cloudflare Workers & moving between devices)' })
       )
+    );
+  }
+  if (data.canMove) {
+    dlForm.append(
+      h(
+        'label',
+        { class: 'wizard-checkbox' },
+        h('input', {
+          id: 'bkp-dl-move',
+          type: 'checkbox',
+          'aria-describedby': 'bkp-dl-move-note',
+          checked: Boolean(backupsUi.moving),
+          disabled: backupsUi.busy ? '' : null,
+          onchange: (e) => {
+            backupsUi.moving = Boolean(e.target.checked);
+            $('bkp-dl-move-note').hidden = !backupsUi.moving;
+          },
+        }),
+        h('span', {
+          text: data.portableOnly
+            ? 'I’m moving to another copy: include my bank keys'
+            : 'I’m moving to another copy: include my bank keys and password',
+        })
+      ),
+      h('p', {
+        id: 'bkp-dl-move-note',
+        class: 'note',
+        hidden: backupsUi.moving ? null : '',
+        text: 'Restore this file in the other copy and your banks keep working there, with no keys to enter again. Anyone with the file and its passphrase could read your bank data, so delete the file once you have moved. Then stop this copy, so two copies don’t both ask your banks for updates.',
+      })
     );
   }
   dlForm.append(
@@ -6074,11 +6123,12 @@ function renderBackupsSection(data) {
       p.preservedConnectionsCount > 0
         ? h('p', { text: `Banks linked since this backup (${p.preservedConnectionsCount}: ${p.preservedConnectionNames.join(', ')}) will be kept and re-synced automatically.` })
         : null,
+      ...moveSetupLines(p.setup).map((text) => h('p', { class: 'bkp-setup', text })),
       mismatchBlock,
       h('p', {
         class: 'muted',
         text: data.portableOnly
-          ? 'Your current sign-in session and settings stay intact.'
+          ? 'You stay signed in, and the password here stays the same.'
           : 'An automatic backup of your current database will be saved first. Your current sign-in session stays signed in.',
       }),
       h(
@@ -6181,7 +6231,8 @@ async function submitEncryptedDownload(data) {
   const portableEl = $('bkp-dl-portable');
   const passphrase = passEl ? passEl.value : '';
   const confirmPass = confirmEl ? confirmEl.value : '';
-  const wantPortable = Boolean(data.portableOnly || portableEl?.checked || backupsUi.portable);
+  const moving = Boolean(data.canMove && backupsUi.moving);
+  const wantPortable = Boolean(moving || data.portableOnly || portableEl?.checked || backupsUi.portable);
   backupsUi.error = null;
   backupsUi.notice = null;
 
@@ -6207,7 +6258,7 @@ async function submitEncryptedDownload(data) {
     let dlBlob;
     let filename;
     if (useClientCrypto) {
-      const res = await fetchBinaryWithStepUp('/api/backups/download', { clientEncrypt: true });
+      const res = await fetchBinaryWithStepUp('/api/backups/download', { clientEncrypt: true, ...(moving ? { includeSetup: true } : {}) });
       filename = res.filename;
       if (res.headers?.get('x-backup-client-encrypt') === 'true') {
         const rawGzip = new Uint8Array(await res.blob.arrayBuffer());
@@ -6221,14 +6272,17 @@ async function submitEncryptedDownload(data) {
         dlBlob = res.blob;
       }
     } else {
-      const payload = { passphrase, ...(wantPortable && !data.portableOnly ? { format: 'portable' } : {}) };
+      const payload = { passphrase, ...(wantPortable && !data.portableOnly ? { format: 'portable' } : {}), ...(moving ? { includeSetup: true } : {}) };
       const res = await fetchBinaryWithStepUp('/api/backups/download', payload);
       dlBlob = res.blob;
       filename = res.filename;
     }
     triggerBlobDownload(dlBlob, filename);
     backupsUi.busy = false;
-    backupsUi.notice = `Encrypted backup downloaded (${filename}). Keep your passphrase in your password manager.`;
+    backupsUi.moving = false;
+    backupsUi.notice = moving
+      ? `Ready to move (${filename}). In the other copy, open Banks & sync, go to “Restore from a backup file” and choose this file.`
+      : `Encrypted backup downloaded (${filename}). Keep your passphrase in your password manager.`;
     backupsUi.focusTargetId = 'bkp-notice';
     renderBackupsSection(data);
     showMessage('Encrypted backup downloaded.');
@@ -6376,7 +6430,7 @@ async function confirmBackupRestore() {
       ? ` Kept ${kc} bank ${kc === 1 ? 'connection' : 'connections'} added since that backup.`
       : '';
     const safetyText = res.safetyBackupFilename ? ` Previous database saved as ${res.safetyBackupFilename}.` : '';
-    backupsUi.notice = `Backup restored (${ac} ${ac === 1 ? 'account' : 'accounts'}, ${tc} ${tc === 1 ? 'transaction' : 'transactions'}).${keptText}${safetyText}`;
+    backupsUi.notice = `Backup restored (${ac} ${ac === 1 ? 'account' : 'accounts'}, ${tc} ${tc === 1 ? 'transaction' : 'transactions'}).${keptText}${safetyText}${moveSetupLines(res.setup, true).map((line) => ` ${line}`).join('')}`;
     backupsUi.focusTargetId = 'bkp-notice';
     cache.clear();
     await loadStatus();

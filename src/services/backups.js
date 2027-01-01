@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
+import { readMoveSetup } from './moveSetup.js';
 import { migrate } from '../db/index.js';
 import { compareVersions } from '../updates.js';
 import {
@@ -549,6 +550,8 @@ export function createBackupsService({
   getActiveDbInfo,
   getCurrentVersion,
   executeRestore,
+  getMoveSetup = null,
+  planSetup = () => null,
   waitForIdle,
   isRemoteRequest,
   isRecentSignIn,
@@ -592,6 +595,7 @@ export function createBackupsService({
       canBackup: Boolean(info.databasePath && info.databasePath !== ':memory:'),
       portableOnly: false,
       supportsPortable: true,
+      canMove: typeof getMoveSetup === 'function',
       backups: listLocalBackups(info.databasePath),
     };
   }
@@ -603,7 +607,8 @@ export function createBackupsService({
     if (!info.db || !info.databasePath || info.databasePath === ':memory:') {
       throw new BackupError('IN_MEMORY_DB', 400, 'Cannot download a backup of an in-memory database.');
     }
-    const wantPortable = body?.format === 'portable';
+    const moving = body?.includeSetup === true && typeof getMoveSetup === 'function';
+    const wantPortable = moving || body?.format === 'portable';
     const wantUnencrypted = body?.unencrypted === true;
     if (wantPortable && wantUnencrypted) {
       throw new BackupError(
@@ -641,6 +646,7 @@ export function createBackupsService({
         mode: info.mode,
         createdAt,
       });
+      if (moving) snapshot.setup = await getMoveSetup();
       const encryptedBytes = await encryptPortableSnapshot(snapshot, body.passphrase, {
         appVersion: version,
         createdAt,
@@ -648,7 +654,7 @@ export function createBackupsService({
       });
       return {
         bytes: encryptedBytes,
-        filename: `${namePrefix}-portable-${dateStamp}.pfdbak`,
+        filename: moving ? `finance-move-${dateStamp}.pfdbak` : `${namePrefix}-portable-${dateStamp}.pfdbak`,
         encrypted: true,
         format: 'portable',
       };
@@ -738,6 +744,7 @@ export function createBackupsService({
         header: dec.header,
         fallbackCreatedAt,
       });
+      preview.setup = planSetup(readMoveSetup(dec.snapshot.setup));
       return { ok: true, preview };
     }
 
@@ -776,6 +783,7 @@ export function createBackupsService({
     const dec = await decryptBackupEnvelope(rawBuf, body?.passphrase);
 
     const tempDir = path.join(path.dirname(info.databasePath), 'backups');
+    const setup = dec.kind === 'portable' ? readMoveSetup(dec.snapshot.setup) : null;
     let preview;
     let sqliteBytes;
 
@@ -826,12 +834,13 @@ export function createBackupsService({
       sqliteBytes = materializePortableToSqliteBytes(dec.snapshot, tempDir);
     }
 
-    const result = await executeRestore({ sqliteBytes });
+    const result = await executeRestore({ sqliteBytes, setup });
     return {
       ok: true,
       mode: result.mode,
       safetyBackupFilename: result.safetyBackupFilename ?? null,
       restored: result.restored ?? null,
+      setup: result.setup ?? null,
     };
   }
 

@@ -2535,3 +2535,98 @@ test('Cloudflare Worker: GET /api/version?refresh=1 falls back to github.com web
   assert.equal(ver.checkError, null);
 });
 
+test('a move to and from Cloudflare takes the bank keys along, and each side keeps its own password', { timeout: 30_000 }, async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  const stores = [];
+  t.after(() => {
+    for (const s of stores) s.raw?.close();
+    cleanup();
+  });
+  const pass = 'moving-to-cloudflare-2027';
+  const start = async (env = {}) => {
+    const storage = createFakeDoStorage();
+    stores.push(storage);
+    const ctrl = createDashboardController(
+      { storage },
+      { ASSETS: createFakeAssets(), APP_PASSWORD: PASSWORD, ...env },
+      { migrations: loadMigrations(), fetchImpl: async () => new Response('{}'), now: () => Date.parse('2027-01-01T18:00:00Z') }
+    );
+    const login = await ctrl.fetch(makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { Origin: ORIGIN } }));
+    const cookie = extractCookie(login);
+    return { ctrl, post: (url, body) => ctrl.fetch(makeReq(url, { method: 'POST', cookie, body })) };
+  };
+
+  const from = await start({
+    PLAID_CLIENT_ID: '64moveclientid1234567890',
+    PLAID_SECRET: 'MOVE-PLAID-SECRET',
+    PLAID_ENV: 'production',
+    RENTCAST_API_KEY: 'MOVE-RENTCAST',
+  });
+  const usual = await from.post('/api/backups/download', { passphrase: pass });
+  const usualBackup = await decryptBackupEnvelope(Buffer.from(await usual.arrayBuffer()), pass);
+  assert.equal(usualBackup.snapshot.setup, undefined, 'an ordinary backup has no keys');
+
+  const res = await from.post('/api/backups/download', { passphrase: pass, includeSetup: true });
+  assert.equal(res.status, 200);
+  const file = Buffer.from(await res.arrayBuffer());
+  const { snapshot } = await decryptBackupEnvelope(file, pass);
+  assert.equal(snapshot.setup.plaid.secrets.production, 'MOVE-PLAID-SECRET');
+  assert.equal(snapshot.setup.password, null);
+  const source = { dataBase64: file.toString('base64'), passphrase: pass };
+
+  // To a fresh Cloudflare copy.
+  const to = await start();
+  const done = await to.post('/api/backups/restore', { ...source, confirm: true });
+  const text = await done.text();
+  assert.equal(done.status, 200, text);
+  assert.doesNotMatch(text, /MOVE-/);
+  assert.deepEqual(JSON.parse(text).setup, { take: ['plaid', 'rentcast'], keep: [] });
+  assert.equal(to.ctrl.store.read().plaid.secrets.production, 'MOVE-PLAID-SECRET');
+  assert.equal(to.ctrl.store.read().rentcast.apiKey, 'MOVE-RENTCAST');
+
+  // A copy whose host sets the keys keeps those.
+  const locked = await start({
+    PLAID_CLIENT_ID: '64otherclientid123456789',
+    PLAID_SECRET: 'other',
+    PLAID_ENV: 'production',
+    RENTCAST_API_KEY: 'other',
+  });
+  const seen = await (await locked.post('/api/backups/inspect', source)).json();
+  assert.deepEqual(seen.preview.setup, { take: [], keep: ['plaid', 'rentcast'] });
+
+  // To a computer, and from there back to Cloudflare with a password inside.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-cf-move-'));
+  const runtime = createRuntime({
+    env: { PORT: '0', HOST: '127.0.0.1', SYNC_INTERVAL_HOURS: '0', UPDATE_CHECK: 'false' },
+    loadDotenv: false,
+    dataDir: dir,
+    log: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+  t.after(async () => {
+    await runtime.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  await runtime.start();
+  const nodePost = (url, body) =>
+    fetch(`http://127.0.0.1:${runtime.addresses().main.port}${url}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await nodePost('/api/backups/restore', { ...source, confirm: true })).status, 200);
+  assert.equal(runtime.current.config.plaid.secret, 'MOVE-PLAID-SECRET');
+  assert.equal(runtime.current.config.web.hasPassword, false);
+
+  const store = createSettingsStore(dir);
+  store.update((s) => {
+    s.password = { algo: 'scrypt', N: 16384, r: 8, p: 1, salt: 'c2FsdA==', hash: 'aGFzaA==', changedAt: 1 };
+  });
+  await runtime.reload({ force: true });
+  const back = Buffer.from(await (await nodePost('/api/backups/download', { passphrase: pass, includeSetup: true })).arrayBuffer());
+  const again = await start();
+  const backRes = await again.post('/api/backups/restore', { dataBase64: back.toString('base64'), passphrase: pass, confirm: true });
+  assert.deepEqual((await backRes.json()).setup, { take: ['plaid', 'rentcast'], keep: ['password'] });
+  assert.equal(again.ctrl.store.read().password ?? null, null);
+});
