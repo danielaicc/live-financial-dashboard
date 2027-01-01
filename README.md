@@ -53,8 +53,8 @@ made-up data, nothing to install, and nothing you change is saved.
 | **Reports:** any dates, filtered by account, category, merchant or amount, with a CSV download | **Accounts & groups:** your own short names and groups, plus a card payoff plan | **Assets & home:** what your home is worth, the mortgage, and your share |
 | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/settings.png" width="260" alt="Banks and sync">](https://danielaicc.github.io/live-financial-dashboard/tour/settings.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/import.png" width="260" alt="Import">](https://danielaicc.github.io/live-financial-dashboard/tour/import.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/categories.png" width="260" alt="Categories">](https://danielaicc.github.io/live-financial-dashboard/tour/categories.png) |
 | **Banks & sync:** connect your banks, then pick the accounts to add | **Import:** drop in bank files and check every line before anything is saved | **Categories:** fix one once and it stays fixed, for past and future transactions |
-| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/loans.png" width="260" alt="Loans and gifts">](https://danielaicc.github.io/live-financial-dashboard/tour/loans.png) | | |
-| **Loans & gifts:** when each loan is paid off, and what paying extra saves | | |
+| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/loans.png" width="260" alt="Loans and gifts">](https://danielaicc.github.io/live-financial-dashboard/tour/loans.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/budget.png" width="260" alt="Budget">](https://danielaicc.github.io/live-financial-dashboard/tour/budget.png) | |
+| **Loans & gifts:** when each loan is paid off, and what paying extra saves | **Budget:** set in one press from what you usually spend | |
 
 It also fits a phone:
 

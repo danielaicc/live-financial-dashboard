@@ -1,10 +1,10 @@
 # The tour video
 
 A short video that shows what the app does. A script opens the live demo in a
-browser, scrolls and clicks through it, and films that. A small speech program
-(Pico) reads the voiceover. There is no generative AI in it, no editing by hand
-and nothing to upload: the website, the video and the README pictures are
-remade each time `main` changes.
+browser, scrolls and clicks through it, and films that: no AI-made pictures, no
+editing by hand and nothing to upload. Kokoro, a small free voice model, reads
+the voiceover on the same computer, with no account or key. The website, the
+video and the README pictures are remade each time `main` changes.
 
 **It never holds up a feature.** It is not part of `npm test` or the pull
 request checks. If a scene stops working, that part is skipped with a warning.
@@ -67,6 +67,11 @@ npm run tour -- calendar   # one scene, a few seconds
 npm run tour               # everything, about a minute
 ```
 
-Then open `demo/dist/tour/tour.mp4`. This needs `ffmpeg`, Playwright
-(`npm install --no-save playwright && npx playwright install chromium`) and, on
-Linux, `libttspico-utils` for the voice. A Mac uses its own voice.
+Then open `demo/dist/tour/tour.mp4`. This needs `ffmpeg` and Playwright
+(`npm install --no-save playwright && npx playwright install chromium`).
+
+For the good voice, run `pip install kokoro-onnx==0.7.0 soundfile==0.14.0`; the
+first run downloads 115 MB. Without it you hear a plain computer voice (`say` on
+a Mac, `libttspico-utils` on Linux), or nothing. To use another voice, change
+`VOICE` in [tour-voice.py](tour-voice.py) to
+[one of these](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md).

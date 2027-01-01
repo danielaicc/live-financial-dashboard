@@ -105,20 +105,28 @@ function warn(message) {
 }
 
 /**
- * Reads a line aloud into a sound file with the computer's own voice: Pico (a
- * small, old-style speech program) on Linux, or `say` on a Mac. Returns how
- * many seconds it lasts, or 0 when there is no voice here.
+ * Reads every sentence aloud up front, into one sound file each. The good voice
+ * is Kokoro (tour-voice.py). Without it, the computer's own plain voice is used,
+ * and without that the video is silent.
  */
-function speak(words, file) {
-  if (!words) return 0;
-  const made = process.platform === 'darwin'
-    ? spawnSync('say', ['-o', file, '--data-format=LEI16@22050', words])
-    : spawnSync('pico2wave', ['-l', 'en-US', '-w', file, words]);
-  if (made.status !== 0) {
-    if (!speak.warned) warn('No voice found, so the tour has no voiceover. On Linux: sudo apt-get install libttspico-utils');
-    speak.warned = true;
-    return 0;
+function readAloud(lines) {
+  const good = spawnSync('python3', [path.join(here, 'tour-voice.py')], { input: JSON.stringify(lines), encoding: 'utf8', timeout: 240_000 });
+  if (good.status === 0) return;
+  warn(`The good voice is not available, so a plain one is used (demo/TOUR.md says how to add it). ${(good.stderr || good.error?.message || '').trim().split('\n').at(-1)}`);
+  for (const { words, file } of lines) {
+    const made = process.platform === 'darwin'
+      ? spawnSync('say', ['-o', file, '--data-format=LEI16@22050', words])
+      : spawnSync('pico2wave', ['-l', 'en-US', '-w', file, words]);
+    if (made.status !== 0) {
+      fs.rmSync(file, { force: true });
+      return warn('No voice found, so the tour has no voiceover.');
+    }
   }
+}
+
+/** How long a sound file lasts, in seconds. 0 when there is none. */
+function lengthOf(file) {
+  if (!fs.existsSync(file)) return 0;
   return Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' }));
 }
 
@@ -180,6 +188,11 @@ async function play(scene, frame, { shoot = async () => {}, glide = async (secon
 
 async function makeVideo() {
   const FPS = 30;
+  const filmed = only ? SCENES.filter((s) => s.id === only) : SCENES;
+  const voiceOf = (scene) => path.join(work, `voice${filmed.indexOf(scene)}.wav`);
+  // Before the browser opens: reading aloud takes a while, and holds up everything else.
+  readAloud(filmed.filter((s) => s.say).map((s) => ({ words: s.say, file: voiceOf(s) })));
+  let missing = 0;
   const page = await openPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
   const shots = []; // { file, seconds }
   const voices = []; // { file, start }
@@ -210,7 +223,7 @@ async function makeVideo() {
   const point = (x, y) => stage('pointer', x * scale, y * scale);
   let poster;
 
-  for (const scene of only ? SCENES.filter((s) => s.id === only) : SCENES) {
+  for (const scene of filmed) {
     if (shots.length) await stage('fadeFrom', `data:image/jpeg;base64,${fs.readFileSync(shots.at(-1).file, 'base64')}`);
     const began = clock;
     const words = { title: scene.title, text: scene.text, end: scene.end };
@@ -221,6 +234,7 @@ async function makeVideo() {
       } catch (error) {
         warn(`Tour scene "${scene.id}" was left out: its page did not open (${error.message.split('\n')[0]}).`);
         await stage('fade', 0);
+        missing++;
         continue;
       }
       await stage('screen', words);
@@ -228,9 +242,8 @@ async function makeVideo() {
     if (shots.length) await glide(0.35, (t) => stage('fade', 1 - t));
     poster ??= scene.card ? undefined : shots.length;
     const first = shots.length;
-    const voice = path.join(work, `voice${voices.length}.wav`);
-    const spoken = speak(scene.say, voice);
-    if (spoken) voices.push({ file: voice, start: began + 0.4 });
+    const spoken = lengthOf(voiceOf(scene));
+    if (spoken) voices.push({ file: voiceOf(scene), start: began + 0.4 });
     if (scene.card) await shoot(2.5);
     else await play(scene, frame, { shoot, glide, point });
     // Stay on the last picture until the sentence is finished.
@@ -238,6 +251,9 @@ async function makeVideo() {
     if (spoken && left > 0) await shoot(left);
     stills.push((scene.stillFirst ? shots[first] : shots.at(-1)).file);
   }
+
+  // The website then keeps the last good video.
+  if (missing > filmed.length / 3) throw new Error(`${missing} scenes did not open, so no video was made.`);
 
   const list = (items) => {
     const file = path.join(work, 'list.txt');

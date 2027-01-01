@@ -31,13 +31,22 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Keep the tour's voice between runs
+        continue-on-error: true
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/tour-voice
+          key: tour-voice-kokoro-v1.0-int8
       - name: Make the tour video
         id: tour
         continue-on-error: true
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg libttspico-utils
+          # The good voice. Without it, the plain one above is used.
+          python3 -m venv "$RUNNER_TEMP/voice" && "$RUNNER_TEMP/voice/bin/pip" install -q kokoro-onnx==0.7.0 soundfile==0.14.0 || true
+          export PATH="$RUNNER_TEMP/voice/bin:$PATH"
           npm install --no-save playwright@1.63.0
           npx playwright install --with-deps chromium
           npm run tour

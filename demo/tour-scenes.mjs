@@ -52,6 +52,15 @@ export const SCENES = [
     picture: 'What is OK to spend until payday, and whether you can afford something',
   },
   {
+    id: 'budget', view: 'budget',
+    title: 'Keep to a simple budget',
+    text: 'One bar for each category, and how the month is going.',
+    say: 'Set a budget in one press, from what you usually spend, and see how each month is going.',
+    // The month before, because this one is nearly empty on its first days.
+    steps: [{ hold: 1 }, { click: '#bg-prev' }, { scrollTo: '#bg-month' }, { hold: 3 }],
+    picture: 'A monthly budget, with one bar for each category',
+  },
+  {
     id: 'reports', view: 'reports',
     title: 'See where it goes',
     text: 'Spending by category, account and store, over any dates.',
