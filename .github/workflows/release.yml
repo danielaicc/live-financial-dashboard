@@ -29,6 +29,8 @@ concurrency:
 jobs:
   check:
     name: Is this version new?
+    # Copies get their versions from us and must not publish releases of their own.
+    if: github.repository == 'danielaicc/live-financial-dashboard'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
