@@ -44,6 +44,17 @@ import { mainCurrency } from './services/currency.js';
 import { cardPayoffPlan } from './services/payoff.js';
 import { LoanError, addLoan, loansOverview, updateLoan } from './services/loans.js';
 import {
+  InvestmentError,
+  addHolding,
+  investmentsOverview,
+  previewHoldingsFile,
+  removeHolding,
+  saveHoldingsFile,
+  updateHolding,
+  updatePrices,
+  useHoldingsAsBalance,
+} from './services/investments.js';
+import {
   CorrectionError,
   accountsForTyping,
   addTransaction,
@@ -740,6 +751,44 @@ export function createApp({
     res.json({ updated: true });
   });
 
+  // --- Investments: what each account holds ------------------------------------
+  app.get('/api/investments', (req, res) => {
+    res.json(investmentsOverview(db, env, { accountIds: resolveAccountIds(db, { person: req.query.person }) }));
+  });
+
+  app.post('/api/investments/holdings', (req, res) => {
+    res.status(201).json({ id: addHolding(db, env, req.body ?? {}) });
+  });
+
+  app.post('/api/investments/holdings/:id/update', (req, res) => {
+    if (!updateHolding(db, env, req.params.id, req.body ?? {})) return res.status(404).json({ error: 'Holding not found.' });
+    res.json({ updated: true });
+  });
+
+  app.post('/api/investments/holdings/:id/delete', (req, res) => {
+    if (!removeHolding(db, env, req.params.id)) return res.status(404).json({ error: 'Holding not found.' });
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/investments/accounts/:id/prices', (req, res) => {
+    updatePrices(db, env, req.params.id, req.body ?? {});
+    res.json({ updated: true });
+  });
+
+  app.post('/api/investments/accounts/:id/use-total', (req, res) => {
+    useHoldingsAsBalance(db, env, req.params.id);
+    res.json({ updated: true });
+  });
+
+  // Under /api/import so that files get the larger size limit.
+  app.post('/api/import/holdings/preview', (req, res) => {
+    res.json(previewHoldingsFile(db, env, req.body ?? {}));
+  });
+
+  app.post('/api/import/holdings/save', (req, res) => {
+    res.json(saveHoldingsFile(db, env, req.body ?? {}));
+  });
+
   app.get('/api/ui-settings/:key', (req, res) => {
     res.json({ value: getUiSetting(db, req.params.key) });
   });
@@ -1101,7 +1150,7 @@ export function createApp({
       return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError || err instanceof BudgetError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError || err instanceof BudgetError || err instanceof InvestmentError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {

@@ -633,7 +633,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 
 const VIEW_TITLES = {
   overview: 'Overview', reports: 'Reports', calendar: 'Calendar', payday: 'Until payday', budget: 'Budget', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
-  assets: 'Assets & home', credit: 'Credit profile', loans: 'Loans & gifts', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
+  assets: 'Assets & home', credit: 'Credit profile', loans: 'Loans & gifts', investments: 'Investments', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
 function parseHash() {
@@ -670,6 +670,7 @@ const VIEWS = {
   assets: renderAssets,
   credit: renderCredit,
   loans: renderLoans,
+  investments: renderInvestments,
   import: renderImport,
   settings: renderSettings,
   diagnostics: renderDiagnostics,
@@ -693,7 +694,7 @@ async function route() {
       if (a.dataset.view === navActive) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
-    document.querySelector('[data-more]').classList.toggle('active', ['payday', 'budget', 'assets', 'credit', 'loans', 'import', 'settings', 'diagnostics'].includes(name)
+    document.querySelector('[data-more]').classList.toggle('active', ['payday', 'budget', 'assets', 'credit', 'loans', 'investments', 'import', 'settings', 'diagnostics'].includes(name)
       || (name === 'calendar' && experienceMode === 'advanced'));
     $('topbar-title').textContent = VIEW_TITLES[name];
     document.title = `${VIEW_TITLES[name]} · Finances`;
@@ -756,7 +757,7 @@ const WIDGETS = {
   accounts: 'Accounts', recent: 'Recent activity', trend: '12-month cash flow',
   categories: 'Spending by category (30d)', merchants: 'Top merchants (30d)', cards: 'Cards',
   credit: 'Credit', upcoming: 'Upcoming payments', loans: 'Loans & gifts',
-  payday: 'OK until payday', budget: 'Budget',
+  payday: 'OK until payday', budget: 'Budget', investments: 'Investments',
 };
 const DEFAULT_LAYOUT = [
   { id: 'balance', size: 'two-thirds' },
@@ -774,6 +775,7 @@ const DEFAULT_LAYOUT = [
   { id: 'upcoming', size: 'half' },
   { id: 'cards', size: 'full', hidden: true },
   { id: 'loans', size: 'half' },
+  { id: 'investments', size: 'half' },
 ];
 const SIZES = [['third', '⅓'], ['half', '½'], ['two-thirds', '⅔'], ['full', 'Full']];
 let layout = structuredClone(DEFAULT_LAYOUT);
@@ -845,7 +847,7 @@ function applyLayout() {
     const el = widgetEl(w.id);
     if (!el) continue;
     el.dataset.size = w.size;
-    el.hidden = w.hidden || ((w.id === 'cards' || w.id === 'upcoming' || w.id === 'accounts' || w.id === 'loans') && el.dataset.empty === 'true' && !editing);
+    el.hidden = w.hidden || ((w.id === 'cards' || w.id === 'upcoming' || w.id === 'accounts' || w.id === 'loans' || w.id === 'investments') && el.dataset.empty === 'true' && !editing);
     grid.append(el);
   }
   renderTray();
@@ -1426,6 +1428,14 @@ async function renderOverview(params) {
       const box = $('ov-credit');
       if (box) box.replaceChildren(h('span', { class: 'muted', text: 'Credit details unavailable.' }));
     });
+  }
+
+  if (!layout.find((w) => w.id === 'investments')?.hidden) {
+    renderInvestmentsPanel($('ov-investments')).then((empty) => {
+      const el = widgetEl('investments');
+      el.dataset.empty = String(empty);
+      if (!editing) el.hidden = empty || Boolean(layout.find((w) => w.id === 'investments')?.hidden);
+    }).catch(() => {});
   }
 
   // Loans & gifts (only fetched when the panel is showing)
@@ -7449,6 +7459,7 @@ const VIEW_KEYWORDS = {
   assets: 'home real estate house property equity valuation',
   credit: 'score fico utilization bureau report',
   loans: 'mortgage car student loan payoff interest gifts debt owed family repayments',
+  investments: 'stocks funds bonds etf holdings portfolio shares retirement 401k ira brokerage gain fees expense ratio',
   import: 'csv qfx ofx upload file statement',
   settings: 'settings banks sync plaid password backup restore mcp ai connect',
   diagnostics: 'health logs support debug',
@@ -7469,7 +7480,7 @@ function paletteSource() {
   const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
     if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
-    add('Go to', title, { overview: 'overview', reports: 'reports', calendar: 'calendar', payday: 'check', budget: 'budget', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
+    add('Go to', title, { overview: 'overview', reports: 'reports', calendar: 'calendar', payday: 'check', budget: 'budget', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', investments: 'mark', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
       () => go(view), { keywords: VIEW_KEYWORDS[view] || '', warm: view === 'overview' ? overviewUrl('all') : view === 'credit' ? '/api/credit-profile' : null });
   }
   for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`) });
@@ -7513,6 +7524,7 @@ function paletteSource() {
   add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });
   add('Actions', 'Add a bill or payment', 'calendar', () => { go('calendar'); setTimeout(() => editScheduled(), 50); }, { keywords: 'upcoming due recurring subscription' });
   add('Actions', 'Add a mortgage, car or student loan', 'loans', () => { go('loans'); setTimeout(() => addLoanDialog(), 50); }, { keywords: 'payoff debt' });
+  add('Actions', 'Add an investment', 'mark', () => { go('investments'); setTimeout(() => $('inv-add').click(), 400); }, { keywords: 'holding stock fund shares' });
   add('Actions', 'Add a loan or gift', 'loans', () => { go('loans'); setTimeout(() => { $('me-form-wrap').open = true; }, 50); });
   add('Actions', 'Customize the overview', 'edit', () => { go('overview'); setTimeout(() => setEditing(true), 50); });
   add('Actions', 'Switch to Simple view', 'overview', () => setExperienceMode('simple', { announce: true }),
@@ -7557,7 +7569,7 @@ function renderPalette({ skipFetch = false } = {}) {
     const hay = `${it.label} ${it.group} ${it.hint ?? ''} ${it.keywords ?? ''}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });
-  if (!q) paletteItems = paletteItems.filter((it) => it.group !== 'Months' || it.hint).slice(0, 30);
+  if (!q) paletteItems = paletteItems.filter((it) => it.group !== 'Months' || it.hint).slice(0, 40);
 
   if (q.length >= 2 && paletteTxResults.query === q) {
     for (const tx of paletteTxResults.transactions) {

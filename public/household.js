@@ -9,11 +9,11 @@
 const Household = (() => {
   const KEY = SampleData.active ? 'pfd-person-sample' : 'pfd-person';
   // The server routes that take `person`.
-  const FILTERED = new Set(['overview', 'report', 'report.csv', 'interest', 'upcoming', 'payday', 'attention', 'loans', 'properties', 'balance-history']
+  const FILTERED = new Set(['overview', 'report', 'report.csv', 'interest', 'upcoming', 'payday', 'attention', 'loans', 'investments', 'properties', 'balance-history']
     .map((name) => `/api/${name}`));
   // What a page leaves out of the filter, if anything; null = there is nothing to filter.
   const PAGES = {
-    overview: '', reports: '', interest: '', cards: '', assets: '',
+    overview: '', reports: '', interest: '', cards: '', assets: '', investments: '',
     calendar: 'Payments you typed in yourself are not on an account, so they only show under Everyone.',
     payday: '',
     loans: 'Money owed to people, and gifts, are shown for everyone.',

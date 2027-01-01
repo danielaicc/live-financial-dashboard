@@ -33,11 +33,12 @@ import { accountOwners } from '../services/people.js';
 import { REPORT_TYPES, accountsDetailed, interestReport, netWorthByPerson, overview, report } from '../services/reports.js';
 import { cardPayoffPlan } from '../services/payoff.js';
 import { loansOverview } from '../services/loans.js';
+import { investmentsOverview } from '../services/investments.js';
 import { getCreditProfile } from '../services/creditProfile.js';
 import { okUntilPayday } from '../services/payday.js';
 import { budgetOverview } from '../services/budget.js';
 import { upcomingPayments } from '../services/upcoming.js';
-import { budgetSummary, dashboardMarkdown, dollarsToCents, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
+import { budgetSummary, dashboardMarkdown, dollarsToCents, investmentsSummary, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).describe('A month, like 2026-11');
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -407,6 +408,19 @@ export const TOOLS = [
     run: ({ db, environment, today, pickAccounts }, { extra_monthly: extra, account, group, person }) => {
       const o = loansOverview(db, environment, { extra, accountIds: pickAccounts({ account, group, person }), today });
       return { data: o, summary: loansSummary(o), basis: { accountIds: o.loans.map((l) => l.id) } };
+    },
+  },
+  {
+    name: 'investments',
+    label: 'Investments',
+    summary: 'What each investment account holds, the mix, gains since purchase and yearly fund fees.',
+    title: 'Investments',
+    description:
+      'What each investment and retirement account holds: shares, price and the day it is from, value, what was paid and the gain. Also the mix by kind (stock funds, single companies, bonds, cash), yearly fund fees, and any single company that is a large part. Prices are the last ones saved, not live. Describe, do not advise on buying or selling.',
+    input: accountInput,
+    run: ({ db, environment, today, pickAccounts }, { account, group, person }) => {
+      const { kinds, ...o } = investmentsOverview(db, environment, { accountIds: pickAccounts({ account, group, person }), today });
+      return { data: o, summary: investmentsSummary(o), basis: { accountIds: o.accounts.map((a) => a.id) } };
     },
   },
   {

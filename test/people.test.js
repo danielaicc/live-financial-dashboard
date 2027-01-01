@@ -115,6 +115,9 @@ test('every page filters by person, and the parts add up to the whole', async (t
   assert.equal(sum(interest.parts.map((r) => r.totals.total_cents)), interest.all.totals.total_cents);
   const loans = await each('/api/loans');
   assert.equal(sum(loans.parts.map((l) => l.totals.owed_cents)), loans.all.totals.owed_cents);
+  const invested = await each('/api/investments');
+  assert.ok(invested.all.total_cents > 0);
+  assert.equal(sum(invested.parts.map((p) => p.total_cents)), invested.all.total_cents);
   const homes = await each('/api/properties');
   assert.deepEqual(homes.parts.map((h) => h.properties.length), [0, 0, 1, 0]);
   const history = await each('/api/balance-history');
@@ -148,6 +151,7 @@ test('AI apps can ask about one person', () => {
   assert.deepEqual(list.by_person.map((p) => p.name), ['Alex', 'Sam', 'Shared']);
   assert.deepEqual(call('card_details', { person: 'sam' }).cards.map((c) => c.name), ['Cash back card']);
   assert.deepEqual(call('loan_payoff', { person: 'Sam' }).loans.map((l) => l.kind), ['auto']);
+  assert.deepEqual(call('investments', { person: 'Sam' }).accounts, []);
   const totals = ['Alex', 'Sam', 'shared'].map((person) => call('report', { person }).summary.transaction_count);
   assert.equal(totals.reduce((a, b) => a + b), call('report').summary.transaction_count);
   db.close();

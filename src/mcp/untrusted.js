@@ -38,9 +38,9 @@ const APP_TEXT_KEYS = new Set([
 /** Fixed codes such as FOOD_AND_DRINK. Labelled anyway if they don't look like a code. */
 const CODE_KEYS = new Set([
   'category', 'category_primary', 'category_detailed', 'currency', 'environment', 'estimate_strategy', 'group',
-  'kind', 'level', 'mask', 'last4', 'property_type', 'source', 'status', 'strategy', 'subtype', 'type',
+  'kind', 'level', 'mask', 'last4', 'property_type', 'source', 'status', 'strategy', 'subtype', 'symbol', 'type',
   'account_mask', 'apr_source', 'basis', 'band_key', 'bureau', 'cadence', 'direction', 'frequency', 'minimum_source', 'missing', 'model', 'payment_source', 'rate_source', 'sources_used',
-  'category_codes', 'match_field', 'strategy_requested', 'strategy_used', 'value', 'verdict',
+  'bank_trouble', 'category_codes', 'holdings_from', 'match_field', 'strategy_requested', 'strategy_used', 'value', 'verdict',
 ]);
 const CODE = /^[A-Za-z0-9_.+-]{1,80}$/;
 const DATE_OR_TIME = /^\d{4}-\d{2}(-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?Z?)?)?$/;

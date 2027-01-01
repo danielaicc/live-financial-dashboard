@@ -9,6 +9,7 @@ import { createRuntime } from '../src/runtime.js';
 import { createPlaidClient } from '../src/plaid/client.js';
 import { createSettingsStore } from '../src/settings/store.js';
 import { addFileAccount } from '../src/services/accounts.js';
+import { addHolding } from '../src/services/investments.js';
 import { saveGroup } from '../src/services/accountSettings.js';
 import { addManualEntry, addRepayment } from '../src/services/manualEntries.js';
 import { commitImport, planImport, readFile } from '../src/services/imports.js';
@@ -286,6 +287,9 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       const seededLoanId = Number(
         db.prepare(`INSERT INTO accounts (name, type, subtype, kind) VALUES ('Seed loan', 'loan', 'auto', 'liability')`).run().lastInsertRowid
       );
+      const seededInvestmentId = addFileAccount(db, { name: 'Seed IRA', kind: 'investment' });
+      const seededHoldings = ['Seed fund', 'Seed fund to delete'].map((name) =>
+        addHolding(db, 'production', { account_id: seededInvestmentId, name, value: '100' }));
       const seededPaymentId = Number(
         db.prepare(`INSERT INTO scheduled_payments (name, amount_cents, frequency, first_date) VALUES ('Seed', 1000, 'monthly', '2026-12-05')`).run().lastInsertRowid
       );
@@ -679,6 +683,35 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
             failParams: { id: 999999 },
             failBody: { rate: 'x' },
           },
+          // Investments routes (8)
+          'GET /api/investments': { expectedStatus: 200 },
+          'POST /api/investments/holdings': {
+            expectedStatus: 201,
+            body: { new_account: 'Canary IRA', symbol: 'VTI', shares: '1', price: '100' },
+            failBody: { new_account: 'Canary IRA', symbol: 'VTI' },
+          },
+          'POST /api/investments/holdings/:id/update': {
+            expectedStatus: 200,
+            params: { id: seededHoldings[0] },
+            body: { name: 'Seed fund', value: '100' },
+            failParams: { id: 999999 },
+            failBody: { name: '' },
+          },
+          'POST /api/investments/holdings/:id/delete': { expectedStatus: 200, params: { id: seededHoldings[1] }, failParams: { id: 999999 }, body: {} },
+          'POST /api/investments/accounts/:id/prices': {
+            expectedStatus: 200,
+            params: { id: seededInvestmentId },
+            body: { prices: [{ id: seededHoldings[0], value: '120' }] },
+            failParams: { id: 999999 },
+            failBody: { prices: 'x' },
+          },
+          'POST /api/investments/accounts/:id/use-total': { expectedStatus: 200, params: { id: seededInvestmentId }, failParams: { id: 999999 }, body: {} },
+          'POST /api/import/holdings/preview': { expectedStatus: 200, body: { content: 'Symbol,Shares,Price\nVTI,1,100\n' }, failBody: { content: '' } },
+          'POST /api/import/holdings/save': {
+            expectedStatus: 200,
+            body: { content: 'Symbol,Shares,Price\nVTI,1,100\n', accounts: [{ key: '', account_id: 'new', name: 'Canary filed IRA' }] },
+            failBody: { content: '', accounts: [] },
+          },
           // Needs attention routes (4)
           'GET /api/attention': { expectedStatus: 200 },
           'POST /api/attention/put-away': { expectedStatus: 200, body: { key: 'bank|1|', snooze: true }, failBody: { key: 'nope' } },
@@ -765,7 +798,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 142, `expected all 142 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 150, `expected all 150 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

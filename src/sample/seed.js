@@ -24,6 +24,20 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
   const checking = acct(north, 'Everyday Checking', '4821', 'depository', 'checking', 'asset', 642318);
   const savings = acct(north, 'High-Yield Savings', '9034', 'depository', 'savings', 'asset', 1875000);
   const retirement = acct(summit, '401(k) Retirement', '7712', 'investment', '401k', 'asset', 4285000);
+  db.prepare(`UPDATE connections SET investments_status = 'ok' WHERE id = ?`).run(summit);
+  const holding = db.prepare(`INSERT INTO holdings (account_id, holding_key, source, name, bank_type, shares, price, value_cents, cost_cents, as_of_date) VALUES (?,?,'plaid',?,?,?,?,?,?,?)`);
+  const fundFee = db.prepare('INSERT INTO security_details (holding_key, fee_percent) VALUES (?, ?)');
+  // Adds up to the balance above.
+  for (const [name, type, dollars, paid, price, fee] of [
+    ['Cedar Target Retirement 2050 Fund', 'mutual fund', 16283, 12940, 48.2, 0.12],
+    ['Cedar US Stock Index Fund', 'mutual fund', 12855, 8910.4, 131.45, 0.03],
+    ['Cedar International Stock Index Fund', 'mutual fund', 5142, 4675.25, 33.9, 0.07],
+    ['Brightworks Inc', 'equity', 4713.5, 3150, 62.84, null],
+    ['Cedar Bond Index Fund', 'mutual fund', 3856.5, 3990.8, 9.71, 0.04],
+  ]) {
+    holding.run(retirement, name.toLowerCase(), name, type, Math.round((dollars / price) * 1000) / 1000, price, Math.round(dollars * 100), Math.round(paid * 100), iso(TODAY));
+    if (fee != null) fundFee.run(name.toLowerCase(), fee);
+  }
   const mortgage = acct(summit, 'Home Mortgage', '3308', 'loan', 'mortgage', 'liability', 31840000);
   const travel = acct(harbor, 'Voyager Rewards Visa', '1177', 'credit', 'credit card', 'liability', 184265, 800000);
   const cashback = acct(summit, 'Cash Back Mastercard', '5560', 'credit', 'credit card', 'liability', 312940, 450000);

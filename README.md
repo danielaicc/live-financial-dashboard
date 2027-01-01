@@ -25,6 +25,11 @@ all your accounts and transactions in one place.
   date (when your bank shares them), and what interest is costing you.
 - **Loans made plain:** when your mortgage, car loan or student loan is paid
   off, the interest still to come, and what an extra $100 a month saves.
+- **Yours, mine, ours.** Label each account as one person's or shared, then see
+  any page for one of you, or for everyone.
+- **Investments in full:** what your brokerage, IRA and 401(k) accounts hold,
+  the mix of stocks, bonds and cash, what you gained, and what the funds cost
+  you a year. From your bank, a broker's file, or typed in.
 - **Short names and groups** for your accounts, and a place to note **loans
   and gifts** that never went through a bank.
 - **Ask your AI app** (Claude, ChatGPT and others) about your money through
