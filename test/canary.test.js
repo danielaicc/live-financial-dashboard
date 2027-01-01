@@ -22,6 +22,7 @@ import {
   runFullCanarySweep,
 } from './canary.js';
 import { correctionRouteCases } from './corrections-canary.js';
+import { bankFeedRouteCases, createCanaryBankFeed, FEED_SECRET } from './bank-feeds-canary.js';
 
 function mkTmpDir(prefix = 'pfd-canary-ok-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -172,6 +173,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
       },
       loadDotenv: false,
       dataDir: dir,
+      bankFeedProvider: createCanaryBankFeed(),
       plaidFactory: (cfg) => createPlaidClient({ ...cfg, adapter }),
       propertyProvider: createFakePropertyProvider(),
       updateFetch,
@@ -323,6 +325,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         CANARIES.itemId,
         CANARIES.rentcastApiKey,
         CANARIES.githubUpdateToken,
+        FEED_SECRET,
         'CANARY_MCP_TOKEN_HASH_77441122',
       ];
 
@@ -335,6 +338,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         requireExpectedStatus: true,
         routeCases: {
           ...correctionRouteCases(db),
+          ...bankFeedRouteCases(() => runtime.current.db),
           'GET /healthz': { expectedStatus: 200 },
           'GET /api/session': { expectedStatus: 200 },
           'POST /login': {
@@ -753,7 +757,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 121, `expected all 121 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 124, `expected all 124 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

@@ -68,6 +68,8 @@ export function defaultSettings() {
       monthlyCap: DEFAULT_RENTCAST_MONTHLY_CAP,
       autoRefresh: false,
     },
+    // The address that opens the person's bank data at SimpleFIN. As secret as a password.
+    simplefin: { accessUrl: null },
     updates: {
       githubToken: null,
       deployRepo: null,
@@ -169,6 +171,7 @@ function normalizeSettings(raw, filePath) {
     throw damagedError(filePath, 'rentcast.autoRefresh must be true or false');
   }
 
+  const sfin = expectObjectOrAbsent(raw.simplefin, 'simplefin', filePath);
   const upd = expectObjectOrAbsent(raw.updates, 'updates', filePath);
 
   const mcp = expectObjectOrAbsent(raw.mcp, 'mcp', filePath);
@@ -255,6 +258,9 @@ function normalizeSettings(raw, filePath) {
       monthlyCap: rentcastMonthlyCap,
       autoRefresh: rentcastAutoRefresh,
     },
+    simplefin: {
+      accessUrl: expectStringOrAbsent(sfin.accessUrl, 'simplefin.accessUrl', filePath),
+    },
     updates: {
       githubToken: expectStringOrAbsent(upd.githubToken, 'updates.githubToken', filePath),
       deployRepo: expectStringOrAbsent(upd.deployRepo, 'updates.deployRepo', filePath),
@@ -337,6 +343,7 @@ export function buildPublicView(settings, { monthKey } = {}) {
       callsRemaining: Math.max(0, rcCap - rcUsed),
       autoRefresh: Boolean(s.rentcast?.autoRefresh),
     },
+    simplefin: { connected: Boolean(s.simplefin?.accessUrl) },
     updates: {
       githubTokenSaved: Boolean(s.updates?.githubToken),
       deployRepo: s.updates?.deployRepo ?? null,
