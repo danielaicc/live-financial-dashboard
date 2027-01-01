@@ -18,6 +18,7 @@ import { allowSuggestions, suggestionsAllowed } from '../src/services/suggestion
 import { createMcpSetupRoutes, createMcpSetupService } from '../src/services/mcpSetup.js';
 import { createBackupRoutes } from '../src/services/backupPortable.js';
 import { createCfBackupsService } from './backups.js';
+import { applyMoveSetup, collectMoveSetup, planMoveSetup } from '../src/services/moveSetup.js';
 import { createDiagnosticsRoutes, createDiagnosticsService } from '../src/diagnostics/core.js';
 import { createDoDatabase, applyDoMigrations } from './sqlite-do-adapter.js';
 import {
@@ -786,6 +787,14 @@ export function createDashboardController(
     });
 
     const knownMigrationSet = new Set(migrations.map((m) => m.name));
+    // The password here is always the APP_PASSWORD secret, so it is never replaced.
+    const hostRentcastKey = typeof env.RENTCAST_API_KEY === 'string' ? env.RENTCAST_API_KEY.trim() : '';
+    const planCfSetup = (setup) =>
+      planMoveSetup(setup, {
+        plaidLocked: resolvePlaidConfig(store.read()).envManaged,
+        rentcastLocked: Boolean(hostRentcastKey),
+        passwordKept: true,
+      });
     const backupsService = createCfBackupsService({
       db,
       getMode: () => resolvePlaidConfig(store.read()).mode,
@@ -803,7 +812,20 @@ export function createDashboardController(
           },
         };
       },
-      afterRestore: async (restored) => {
+      getMoveSetup: () => {
+        const settings = store.read();
+        const c = resolvePlaidConfig(settings);
+        return collectMoveSetup(settings, {
+          plaidFromEnv: c.envManaged
+            ? { clientId: c.clientId, secret: c.secret, env: c.plaidEnv, unlimited: c.connectionLimit === 0 }
+            : null,
+          rentcastFromEnv: hostRentcastKey || null,
+          nowIso: new Date(now()).toISOString(),
+        });
+      },
+      planSetup: planCfSetup,
+      afterRestore: async (restored, setup) => {
+        if (setup) store.update((s) => applyMoveSetup(s, setup, planCfSetup(setup)));
         const rows = Array.isArray(restored?.prodCountsByClient) ? restored.prodCountsByClient : [];
         if (rows.length > 0) {
           store.update((s) => {

@@ -187,7 +187,7 @@ New database migrations in `src/db/migrations/` run automatically on the first r
 You can move your entire dashboard — including live Plaid connections, sync cursors, accounts, nicknames, groups, balance history, credit card details, transactions, manual entries, real estate properties, credit scores, and display settings — to Cloudflare Workers **without spending any new Plaid Trial slots**.
 
 1. **Export a portable encrypted backup from your computer:**
-   - **From the browser UI:** open **Banks & sync → Backups & restore**, check **Portable format (for Cloudflare Workers & moving between devices)**, enter a passphrase (12+ characters), and click **Download encrypted backup**.
+   - **From the browser UI:** open **Banks & sync → Backups & restore**, tick **I'm moving to another copy** (this takes your Plaid keys, SimpleFIN connection and home value key along), enter a passphrase (12+ characters), and click **Download encrypted backup**.
    - **Or from the command line:**
      ```bash
      npm run backup:portable
@@ -196,12 +196,12 @@ You can move your entire dashboard — including live Plaid connections, sync cu
 2. **Import into Cloudflare Workers:**
    - Open your Cloudflare Worker URL → sign in → **Banks & sync → Backups & restore**.
    - Under **Restore from a backup file**, select your `.pfdbak` file, enter the same passphrase, click **Preview backup**, verify the counts, and click **Restore this backup**.
-   - Your Cloudflare sign-in session, `cf_settings` keys, and any bank connections already added on Cloudflare stay intact.
-3. **Enter your existing Plaid keys once on Cloudflare:**
+   - Your Cloudflare sign-in session, `APP_PASSWORD`, any keys set as Worker Secrets, and any bank connections already added on Cloudflare stay intact.
+3. **Only if you used the command line, or an ordinary backup, enter your existing Plaid keys once on Cloudflare:**
    - Open **Banks & sync** and enter the same Plaid `client_id` and secret you used locally (or set `PLAID_CLIENT_ID` / `PLAID_SECRET` as Worker Secrets).
    - Because the existing Plaid `access_token`s and `sync_cursor`s came across in the backup, **0 new Plaid Trial slots are used** and syncing picks up right where it left off.
 4. **Verify, then turn off the old local service:**
-   - Run a sync on Cloudflare and confirm balances and recent transactions match. Once satisfied, stop the old background service on your computer (`npm run service:uninstall`).
+   - Run a sync on Cloudflare and confirm balances and recent transactions match. Once satisfied, delete the backup file and stop the old background service on your computer (`npm run service:uninstall`).
 
 The same portable `.pfdbak` format works in reverse: download an encrypted backup from Cloudflare Workers and restore it back into a local Node, desktop, or Docker install anytime.
 

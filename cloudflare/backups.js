@@ -23,6 +23,7 @@ import {
   inspectPortableSnapshot,
   restorePortableSnapshot,
 } from '../src/services/backupPortable.js';
+import { readMoveSetup } from '../src/services/moveSetup.js';
 import { checkReloadAllowedForLinkSessions } from '../src/services/linkSessions.js';
 
 const SQLITE_FORMAT_ERROR =
@@ -103,6 +104,8 @@ export function createCfBackupsService({
   knownMigrations,
   getLinkGuardConfig,
   afterRestore,
+  getMoveSetup = null,
+  planSetup = () => null,
   isRemoteRequest,
   isRecentSignIn,
   now = () => Date.now(),
@@ -127,6 +130,7 @@ export function createCfBackupsService({
       canBackup: true,
       portableOnly: true,
       supportsPortable: true,
+      canMove: typeof getMoveSetup === 'function',
       backups: [],
     };
   }
@@ -145,7 +149,8 @@ export function createCfBackupsService({
     const version = getCurrentVersion();
     const createdAt = new Date(now()).toISOString();
     const dateStamp = createdAt.slice(0, 10);
-    const namePrefix = mode === 'sandbox' ? 'finance-practice-backup' : 'finance-backup';
+    const moving = body?.includeSetup === true && typeof getMoveSetup === 'function';
+    const namePrefix = moving ? 'finance-move' : mode === 'sandbox' ? 'finance-practice-backup' : 'finance-backup';
 
     // Free-plan fast path: return gzipped portable payload for browser-side WebCrypto PBKDF2-SHA256 + AES-GCM.
     if (body?.clientEncrypt === true) {
@@ -154,6 +159,7 @@ export function createCfBackupsService({
         mode,
         createdAt,
       });
+      if (moving) snapshot.setup = getMoveSetup();
       const bytes = await encodePortablePayload(snapshot);
       return {
         bytes,
@@ -181,6 +187,7 @@ export function createCfBackupsService({
       mode,
       createdAt,
     });
+    if (moving) snapshot.setup = getMoveSetup();
     const bytes = await encryptPortableSnapshot(snapshot, cleanPass, {
       appVersion: version,
       createdAt,
@@ -204,6 +211,7 @@ export function createCfBackupsService({
       encrypted,
       header,
     });
+    preview.setup = planSetup(readMoveSetup(snapshot.setup));
     return { ok: true, preview };
   }
 
@@ -215,6 +223,8 @@ export function createCfBackupsService({
     assertLinkIdle();
 
     const { snapshot, encrypted, header } = await resolveIncomingPortable(body);
+
+    const setup = readMoveSetup(snapshot.setup);
 
     const currentMode = getMode();
     const preview = inspectPortableSnapshot(snapshot, {
@@ -239,11 +249,12 @@ export function createCfBackupsService({
     // Re-check link guard right before mutating storage (after async decrypt/decompress).
     assertLinkIdle();
 
+    const setupPlan = planSetup(setup);
     const result = restorePortableSnapshot(db, snapshot, {
       nowMs: now(),
       preserveLiveConnections: true,
     });
-    await afterRestore?.(result);
+    await afterRestore?.(result, setup);
 
     return {
       ok: true,
@@ -255,6 +266,7 @@ export function createCfBackupsService({
         connectionsCount: result.connectionsCount,
         preservedConnectionsCount: result.preservedConnectionsCount,
       },
+      setup: setupPlan,
     };
   }
 

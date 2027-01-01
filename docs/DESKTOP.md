@@ -85,11 +85,11 @@ You can open this folder directly from the menu bar or tray via **Open Data Fold
 
 ## Moving between Desktop and Cloudflare (or another computer)
 
-You can move your entire history — accounts, transactions, properties, manual entries, credit scores, and settings — between the desktop app and a hosted copy (or a new laptop) using encrypted backups:
-
-1. In the app you are moving from, open **Banks & sync** → **Backups** and export an **encrypted backup** (`.pfdbak` or encrypted file with your chosen passphrase).
-2. Install the desktop app (or deploy your cloud copy).
-3. Open **Banks & sync** → **Backups** → **Restore backup**, select the encrypted file, and enter your passphrase.
+Everything can move in one file: your data, your bank keys and your password.
+In the copy you are leaving, open **Banks & sync → Backups & restore**, tick
+**I'm moving to another copy** and download the file. In the new copy, restore
+it in the same section. The full steps, and the few things to set up again, are
+in [HOSTING.md](HOSTING.md#moving-to-another-copy).
 
 ---
 

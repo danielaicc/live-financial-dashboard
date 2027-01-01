@@ -7,8 +7,10 @@
  *
  * Security boundary (D1/D5/D6):
  * - Static allow-listed `PORTABLE_TABLES` and explicit column lists only.
- * - Never includes settings files, `.env`, `cf_settings`, Plaid/RentCast keys,
- *   password hashes, `web_sessions`, `mcp_oauth_*`, `mcp_api_token_usage`, or
+ * - Never includes settings files, `.env` or `cf_settings`. Bank keys and the
+ *   password are added as `setup` only when the person is moving to another
+ *   copy (src/services/moveSetup.js), and never without encryption.
+ * - Never includes `web_sessions`, `mcp_oauth_*`, `mcp_api_token_usage`, or
  *   `link_sessions`.
  * - Restoring never touches `schema_migrations`, `web_sessions`, `mcp_oauth_*`,
  *   `mcp_api_token_usage`, or `cf_settings`.

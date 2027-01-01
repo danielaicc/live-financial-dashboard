@@ -68,7 +68,9 @@ The app runs on your own machine, so these are yours to protect:
 
 - the `.env` file (Plaid keys and password) and the `data/` folder or Docker
   volume (the database, which contains bank access tokens)
-- backups of those files
+- backups of those files, and the file you download when moving to another copy
+  (it holds your bank keys too, locked only by your passphrase; delete it after
+  the move)
 - the computer or server itself, and anything you put in front of it (a
   tunnel, a reverse proxy, a firewall)
 
