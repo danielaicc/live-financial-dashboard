@@ -153,10 +153,12 @@ and your `data` folder into it. Then start it as usual.
    `desktop/package.json` (and both `package-lock.json` files: run
    `npm install --package-lock-only` in each folder). Use
    1.**x**.0 for new features and 1.x.**y** for fixes.
-2. Merge it. The "Release" workflow builds the installers, opens each one to
+2. In the same pull request, write what is new for the people using it in
+   `docs/releases/<version>.md`. It goes at the top of the release page, above
+   GitHub's list of merged pull requests. Leave it out for a small fix.
+3. Merge it. The "Release" workflow builds the installers, opens each one to
    check it, and publishes the Docker image. Only then does it tag that commit
-   `v<version>` and publish the release with its files and notes made from the
-   merged pull requests. If a step fails, no release appears: fix the cause,
+   `v<version>` and publish the release with its files and notes. If a step fails, no release appears: fix the cause,
    or choose **Re-run failed jobs**.
 
 Running copies see the new release within a day. Changes merged without a
