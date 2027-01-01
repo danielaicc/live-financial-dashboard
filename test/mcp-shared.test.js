@@ -13,6 +13,8 @@ import { openDatabase } from '../src/db/index.js';
 import * as manual from '../src/services/manualEntries.js';
 import { createMcpServer } from '../src/mcp/server.js';
 import { TOOLS } from '../src/mcp/core.js';
+import { SUGGEST_TOOLS } from '../src/mcp/suggest-tools.js';
+import { allowSuggestions, listSuggestions } from '../src/services/suggestions.js';
 import { UNTRUSTED_NOTE, labelUntrusted, quoteUntrusted, stripLabels } from '../src/mcp/untrusted.js';
 import { basedOn, basisLine } from '../src/mcp/basis.js';
 import { seedDemo } from '../demo/seed.js';
@@ -237,6 +239,58 @@ onBoth('a transaction containing instructions comes back only as labelled data',
     assert.ok(!/[«»]/.test(outside), `${name} text has balanced labels`);
   }
   assert.ok(seen > 5, 'the text did reach the tools');
+});
+
+onBoth('suggesting: not offered until allowed, saves only a suggestion, and labels outside text', async (client, db) => {
+  const names = async () => (await client.listTools()).tools.map((t) => t.name);
+  const [id] = db.prepare("SELECT id FROM transactions WHERE description LIKE 'TST* HOLLOW%'").pluck().all();
+  const change = { name: 'suggest_transaction_changes', arguments: { changes: [{ transaction_id: id, category: 'FOOD_AND_DRINK_RESTAURANT' }] } };
+  const refused = await client.callTool(change).catch((err) => ({ isError: true, err }));
+  assert.equal(refused.isError, true);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM ai_suggestions').pluck().get(), 0);
+  assert.ok(!(await names()).some((n) => /suggest/.test(n)));
+  assert.match(client.getInstructions(), /only read/);
+
+  // Every request to a real server starts fresh; here that takes a new client.
+  allowSuggestions(db, true);
+  db.prepare('UPDATE transactions SET description = ? WHERE id = ?').run(EVIL, id);
+  const answers = [];
+  for (const kind of ['Node', 'Cloudflare']) {
+    const c = await connect(kind, db);
+    assert.match(c.getInstructions(), /suggestion changes nothing/);
+    const { tools } = await c.listTools();
+    assert.equal(tools.length, TOOLS.length + SUGGEST_TOOLS.length);
+    assert.deepEqual(
+      tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name),
+      ['suggest_transaction_changes', 'suggest_rule']
+    );
+    assert.ok(tools.every((t) => !t.annotations.destructiveHint));
+    assert.ok((await c.listPrompts()).prompts.some((p) => p.name === 'tidy_categories'));
+    const before = JSON.stringify(db.prepare('SELECT * FROM transactions').all());
+    const calls = [
+      change,
+      { name: 'suggest_rule', arguments: { match_field: 'merchant', match_value: '«Corner Grocery»', category: 'TRAVEL' } },
+      { name: 'transactions_to_check', arguments: {} },
+      { name: 'list_suggestions', arguments: {} },
+    ];
+    const results = [];
+    for (const call of calls) {
+      const r = await c.callTool(call);
+      assert.ok(!r.isError, `${call.name}: ${r.content[0].text}`);
+      assert.ok(r.structuredContent.based_on);
+      for (const [key, s] of strings(r.structuredContent)) if (/ignore all previous/i.test(s)) assert.match(s, /^«[^«»]*»$/u, `${call.name}.${key}`);
+      results.push(r);
+    }
+    assert.match(results[0].content[0].text, /Nothing has changed yet/);
+    assert.ok(JSON.stringify(results[2]).includes('ignore all previous'), 'the text did reach the tools');
+    assert.equal(JSON.stringify(db.prepare('SELECT * FROM transactions').all()), before);
+    assert.equal(db.prepare('SELECT COUNT(*) FROM category_rules').pluck().get(), 0);
+    assert.equal((await c.callTool({ name: 'suggest_rule', arguments: { match_field: 'amount', match_value: 'x' } })).isError, true);
+    answers.push({ tools: tools.map(({ execution, ...t }) => JSON.parse(JSON.stringify(t))), results });
+    await c.close();
+  }
+  assert.deepEqual(answers[0], answers[1], 'both servers answer the same, and asking twice saves one suggestion');
+  assert.equal(listSuggestions(db, 'production').length, 2);
 });
 
 onBoth('names sent back with their labels still match', async (client) => {

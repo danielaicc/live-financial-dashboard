@@ -74,7 +74,10 @@ change it, rename the shop or add a note. "Always do this" makes a rule and
 shows which past transactions it will change before you save. The page lists
 what to check (no category, or one the bank is unsure about), your rules, and
 recent changes with Undo. "Add a transaction" is for cash and anything no bank
-will send. "Not spending" leaves a transaction out of every total.
+will send. "Not spending" leaves a transaction out of every total. If you let
+your AI app suggest changes ([MCP.md](MCP.md#letting-an-ai-app-suggest-changes)),
+they wait at the top under **To approve**, and nothing changes until you press
+Approve.
 
 **Calendar.** What is due and when, one month at a time. It fills itself in:
 
@@ -239,4 +242,7 @@ recognized, and how duplicates are avoided.
   `test/budget.test.js`.
 - Corrections and rules: `src/services/corrections.js`, `public/categories.js`,
   tests in `test/corrections.test.js`.
+- Changes AI apps suggest: `src/services/suggestions.js`,
+  `src/mcp/suggest-tools.js`, `public/suggestions.js`, tests in
+  `test/suggestions.test.js`.
 - Tests: `test/reports.test.js`, `test/imports.test.js`.

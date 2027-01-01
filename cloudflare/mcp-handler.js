@@ -6,18 +6,20 @@ import * as manualEntries from '../src/services/manualEntries.js';
 import {
   DASHBOARD_UI,
   DASHBOARD_UI_URI,
-  INSTRUCTIONS,
-  PROMPTS,
   RESOURCE_MIME_TYPE,
   SERVER_NAME,
   SERVER_TITLE,
-  TOOLS,
+  accessWording,
+  appName,
   errorResult,
+  instructionsFor,
   parseInput,
   promptListJson,
+  promptsFor,
   runPrompt,
   runTool,
   toolListJson,
+  toolsFor,
 } from '../src/mcp/core.js';
 import { dashboardHtml } from './stubs/mcp-ui.js';
 import { APP_VERSION } from './stubs/package-info.js';
@@ -169,7 +171,7 @@ h1{font-size:18px;margin:0 0 8px}p{margin:8px 0;color:#52514e}input{width:100%;b
 button.primary{background:#2a78d6;color:#fff;border-color:#2a78d6}.err{color:#c4312f}code{background:#f0efec;padding:1px 4px;border-radius:4px}
 @media (prefers-color-scheme:dark){body{background:#121211;color:#f0efec}main{background:#1a1a19;border-color:#2e2e2c}p{color:#c3c2b7}input,button{background:#121211;color:#f0efec;border-color:#3a3a37}code{background:#2e2e2c}}`;
 
-function approvalPage({ id, client, redirectUri, error }) {
+function approvalPage({ id, client, redirectUri, access, error }) {
   const appName = client?.client_name || 'An app';
   let host = redirectUri;
   try {
@@ -180,7 +182,7 @@ function approvalPage({ id, client, redirectUri, error }) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow">
 <title>Allow access to your finances?</title><style>${PAGE_STYLE}</style></head><body><main>
 <h1>Allow access to your finances?</h1>
-<p><strong>${esc(appName)}</strong> (returning to <code>${esc(host)}</code>) wants read-only access to your finance dashboard.</p>
+<p><strong>${esc(appName)}</strong> (returning to <code>${esc(host)}</code>) ${esc(access)}</p>
 <p>Only continue if you just added this connector yourself.</p>
 ${error ? `<p class="err">${esc(error)}</p>` : ''}
 <form method="post" action="/authorize/approve">
@@ -310,7 +312,7 @@ export function createCfMcpMiddleware({
 
   const invalidParams = (id, message) => ({ jsonrpc: '2.0', id, error: { code: -32602, message } });
 
-  function handleJsonRpc(msg) {
+  function handleJsonRpc(msg, app) {
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
       return { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: 'Invalid Request' } };
     }
@@ -338,26 +340,26 @@ export function createCfMcpMiddleware({
                 title: SERVER_TITLE,
                 version: SERVER_VERSION,
               },
-              instructions: INSTRUCTIONS,
+              instructions: instructionsFor(db),
             },
           };
         case 'ping':
           return { jsonrpc: '2.0', id, result: {} };
         case 'tools/list':
-          return { jsonrpc: '2.0', id, result: { tools: toolListJson() } };
+          return { jsonrpc: '2.0', id, result: { tools: toolListJson(db) } };
         case 'tools/call': {
-          const tool = TOOLS.find((t) => t.name === params.name);
+          const tool = toolsFor(db).find((t) => t.name === params.name);
           if (!tool) return invalidParams(id, `Unknown tool: ${params.name}`);
           const input = parseInput(tool.input, params.arguments);
           const result = input.error
             ? errorResult(input.error)
-            : runTool(tool, input.args, { db, environment: environment(), manual: manualEntries, today });
+            : runTool(tool, input.args, { db, environment: environment(), manual: manualEntries, app, today });
           return { jsonrpc: '2.0', id, result };
         }
         case 'prompts/list':
-          return { jsonrpc: '2.0', id, result: { prompts: promptListJson() } };
+          return { jsonrpc: '2.0', id, result: { prompts: promptListJson(db) } };
         case 'prompts/get': {
-          const prompt = PROMPTS.find((p) => p.name === params.name);
+          const prompt = promptsFor(db).find((p) => p.name === params.name);
           if (!prompt) return invalidParams(id, `Unknown prompt: ${params.name}`);
           const input = parseInput(prompt.args, params.arguments);
           if (input.error) return invalidParams(id, input.error);
@@ -509,7 +511,7 @@ export function createCfMcpMiddleware({
           resource ?? null,
           nowSeconds() + Math.floor(PENDING_TTL_MS / 1000)
         );
-        return res.status(200).type('html').send(approvalPage({ id, client, redirectUri }));
+        return res.status(200).type('html').send(approvalPage({ id, client, redirectUri, access: accessWording(db) }));
       }
 
       // OAuth Approval Submission
@@ -578,7 +580,7 @@ export function createCfMcpMiddleware({
           return res
             .status(401)
             .type('html')
-            .send(approvalPage({ id, client: clientRow ? JSON.parse(clientRow.info_json) : null, redirectUri: p.redirect_uri, error: 'Wrong password.' }));
+            .send(approvalPage({ id, client: clientRow ? JSON.parse(clientRow.info_json) : null, redirectUri: p.redirect_uri, access: accessWording(db), error: 'Wrong password.' }));
         }
         attempt.release();
         const consumed = db.prepare('DELETE FROM mcp_oauth_pending WHERE request_hash = ?').run(reqHash).changes;
@@ -660,12 +662,13 @@ export function createCfMcpMiddleware({
           return res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
         }
 
+        const app = appName(db, auth.clientId, getStaticTokens?.() ?? []);
         if (Array.isArray(payload)) {
-          const replies = payload.map(handleJsonRpc).filter(Boolean);
+          const replies = payload.map((msg) => handleJsonRpc(msg, app)).filter(Boolean);
           if (!replies.length) return res.status(202).end();
           return res.json(replies);
         }
-        const reply = handleJsonRpc(payload);
+        const reply = handleJsonRpc(payload, app);
         if (!reply) return res.status(202).end();
         return res.json(reply);
       }

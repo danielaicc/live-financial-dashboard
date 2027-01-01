@@ -13,6 +13,7 @@ import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from '@modelconte
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { createOAuthProvider } from './auth.js';
 import { createMcpServer } from './server.js';
+import { appName } from './core.js';
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
@@ -102,7 +103,12 @@ export function createMcpRouter({
     // Stateless: a fresh MCP server per request, so restarts never break a chat.
     router.post('/mcp', auth, express.json({ limit: '1mb' }), async (req, res) => {
       try {
-        const server = await createMcpServer({ db, environment, manual });
+        const server = await createMcpServer({
+          db,
+          environment,
+          manual,
+          app: appName(db, req.auth?.clientId, getStaticTokens?.() ?? staticTokens),
+        });
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         res.on('close', () => {
           transport.close();

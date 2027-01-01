@@ -63,6 +63,7 @@ import {
   undoChange,
   updateTransaction,
 } from './services/corrections.js';
+import { approveSuggestion, dismissSuggestion, listSuggestions } from './services/suggestions.js';
 import { CATEGORY_OPTIONS } from './services/classification.js';
 import { balanceHistoryDetailed } from './services/dashboard.js';
 import {
@@ -499,6 +500,21 @@ export function createApp({
 
   app.post('/api/corrections/:id/undo', (req, res) => {
     res.json(undoChange(db, req.params.id));
+  });
+
+  // --- Changes AI apps suggested ----------------------------------------------
+  // The only way a suggestion takes effect. AI apps cannot reach these routes:
+  // their access works on /mcp alone, and these need the dashboard's sign-in.
+  app.get('/api/suggestions', (req, res) => {
+    res.json({ waiting: listSuggestions(db, env) });
+  });
+
+  app.post('/api/suggestions/:id/approve', (req, res) => {
+    res.json(approveSuggestion(db, env, req.params.id, { transactionIds: req.body?.transaction_ids }));
+  });
+
+  app.post('/api/suggestions/:id/dismiss', (req, res) => {
+    res.json(dismissSuggestion(db, req.params.id));
   });
 
   app.post('/api/category-rules', (req, res) => {

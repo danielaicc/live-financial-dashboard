@@ -55,6 +55,7 @@ function checkStepUp(req, isRemoteRequest, isRecentSignIn) {
 export function createMcpSetupService({
   getSnapshot,
   getCatalog,
+  allowSuggestions,
   saveSettingsAndReload,
   addToken,
   revokeToken,
@@ -82,6 +83,7 @@ export function createMcpSetupService({
       enabled: Boolean(snap.enabled),
       configuredEnabled: Boolean(snap.configuredEnabled),
       hasPassword: Boolean(snap.hasPassword),
+      suggestions: Boolean(snap.suggestions),
       publicUrl: snap.publicUrl ?? null,
       effectivePublicUrl,
       connectorUrl,
@@ -118,6 +120,13 @@ export function createMcpSetupService({
       return {
         statusCode: 400,
         body: { ok: false, code: 'INVALID_INPUT', error: 'enabled must be true or false.' },
+      };
+    }
+
+    if (body?.suggestions !== undefined && typeof body.suggestions !== 'boolean') {
+      return {
+        statusCode: 400,
+        body: { ok: false, code: 'INVALID_INPUT', error: 'suggestions must be true or false.' },
       };
     }
 
@@ -171,6 +180,7 @@ export function createMcpSetupService({
       if (Object.keys(patch).length > 0) {
         await saveSettingsAndReload(patch);
       }
+      if (body?.suggestions !== undefined) allowSuggestions(body.suggestions);
     } catch (err) {
       if (err?.code === 'LINK_IN_PROGRESS') {
         return {

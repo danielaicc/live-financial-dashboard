@@ -1343,7 +1343,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 135, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 138, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }
