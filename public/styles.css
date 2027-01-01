@@ -1154,7 +1154,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .sheet-bar .real_estate { background: var(--s5); }
 .sheet-bar .other_assets { background: var(--s4); }
 .sheet-bar .credit_cards { background: var(--c-interest); }
-.sheet-bar .loans { background: var(--s2); }
+.sheet-bar .loans { background: var(--s3); }
 .sw.c-real-estate, .line-end-dot.c-real-estate, .hover-dot.c-real-estate { background: var(--s5); fill: var(--s5); }
 .sw.c-other, .line-end-dot.c-other, .hover-dot.c-other { background: var(--s4); fill: var(--s4); }
 .sw.c-s1 { background: var(--s1); }
@@ -1311,7 +1311,10 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .chart .col.touch-active .col-bg { fill: var(--surface-2); }
 .chart-tip .tip-hint { margin-top: 4px; padding-top: 4px; border-top: 1px solid color-mix(in oklch, currentColor 20%, transparent); font-size: 11px; opacity: 0.78; }
 
-.filters-bar { display: none; }
+.filters-bar { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.filters-toggle { flex-shrink: 0; }
+.filters-body[data-collapsed="true"] { display: none; }
+.filters-body[data-collapsed="false"] { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .filters-badge {
   display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px;
   padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 11.5px; font-weight: 650;
@@ -1324,12 +1327,6 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 @media (max-width: 720px) {
   /* Deduplicate scope chips on phone (the full-width #ov-scope select sits right above) */
   #ov-chips { display: none; }
-
-  /* Collapsible Reports filters on phone */
-  .filters-bar { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .filters-toggle { flex-shrink: 0; }
-  .filters-body[data-collapsed="true"] { display: none; }
-  .filters-body[data-collapsed="false"] { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 
   /* Prevent iOS Safari focus zoom on form controls (<16px triggers page zoom) */
   select, textarea, input[type=date], input[type=search], input[type=text], input[type=password], input[type=number], input:not([type]), input[inputmode] {
@@ -1863,3 +1860,9 @@ button.row-link.cat:hover { color: var(--accent-text); text-decoration: underlin
 .ac-figure strong small { display: block; font-size: 12.5px; font-weight: 500; letter-spacing: 0; }
 @media (max-width: 959px) { #ac-ranges button, .head-actions #ac-edit, .head-actions #ac-import { min-height: 44px; } }
 @media (max-width: 480px) { .ac-used { display: none; } #ac-ranges { width: 100%; } #ac-ranges button { flex: 1; } }
+
+/* ---------- Hide amounts (see privacy.js) ---------- */
+.side-tools { display: flex; align-items: center; justify-content: space-between; width: 100%; }
+[data-hide-amounts][aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+/* Amounts being typed cannot be swapped for dots, so they are covered until you click in. */
+.amounts-hidden input[inputmode="decimal"]:not(:focus) { -webkit-text-security: disc; }

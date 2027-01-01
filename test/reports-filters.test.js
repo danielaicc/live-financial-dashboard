@@ -172,6 +172,7 @@ test('Issue #34 browser: typed Min/Max kept, jump clears Search, real keyboard d
     await cdp.send('Page.navigate', { url: `${base}/#/reports?range=all` });
     await cdp.waitFor(`document.getElementById('rp-tx-title')?.textContent?.includes('12')`, 15_000);
 
+    await cdp.evalJs(`document.getElementById('rp-filters-toggle').click()`);
     await cdp.evalJs(`document.getElementById('rp-min').focus()`);
     await cdp.typeText('500');
     await cdp.pressKey('Tab', 'Tab', 9);

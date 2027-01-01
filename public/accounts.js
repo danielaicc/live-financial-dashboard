@@ -12,7 +12,7 @@ const Accounts = (() => {
   const shown = () => meta.accounts.filter(Household.includes);
   const inGroup = (group, accounts) => accounts.filter((a) => (group.match ? group.match(a.group) : a.group === group.key));
   const initial = (name) => (name.match(/[\p{L}\p{N}]/u)?.[0] ?? '•').toUpperCase();
-  const TONES = { cash: 'var(--c-income)', credit_cards: 'var(--c-interest)', investments: 'var(--s0)', assets: 'var(--s5)', loans: 'var(--s1)' };
+  const TONES = { cash: 'var(--c-income)', credit_cards: 'var(--c-interest)', investments: 'var(--s0)', assets: 'var(--s5)', loans: 'var(--s3)' };
   /** Adds up the main currency only, like every other total. */
   const total = (accounts) => {
     const same = accounts.filter((a) => a.currency === Household.currency());

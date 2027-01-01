@@ -346,7 +346,7 @@ async function renderCategories() {
         h('span', { class: 'muted', text: `${plural(g.count, 'transaction')} · ${sum} · latest ${shortDate(g.latest.date)}` }),
         h('span', { class: 'muted', text: g.guess ? `The bank guessed ${g.guess}, but was not sure` : 'No category yet' })),
       h('div', { class: 'fix-row-actions' },
-        h('button', { type: 'button', class: 'small primary', text: 'Choose category', onclick: () => openFixTransaction(g.latest.id, { always: true }) }),
+        h('button', { type: 'button', class: 'small', text: 'Choose category', onclick: () => openFixTransaction(g.latest.id, { always: true }) }),
         h('button', { type: 'button', class: 'small ghost', text: g.guess ? 'Looks right' : 'Skip', 'aria-label': `${g.guess ? 'Looks right' : 'Skip'}: ${g.label}`,
           onclick: (e) => act(e.currentTarget, '/api/corrections/confirm', { transaction_ids: g.transaction_ids }) })));
   }) : [h('li', { class: 'muted', text: 'Nothing to check. Transactions with no category, or one the bank is unsure about, show up here.' })]));

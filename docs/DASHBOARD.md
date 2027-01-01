@@ -78,6 +78,11 @@ icon on a phone, then type a card, group, month, report or action ("travel",
 "october", "interest", "sync") and press Enter. Pages you are about to open
 start loading as you hover or highlight them, so switching feels instant.
 
+**Hide amounts.** Press the eye, next to the theme buttons or at the top on a
+phone, and every amount of money becomes dots, for when someone else can see
+your screen. Press it again to show them. Each device remembers its own choice.
+Percentages and the shape of charts stay visible.
+
 **Theme.** Light, dark or match your device, at the bottom of the sidebar (or
 under More on a phone).
 
