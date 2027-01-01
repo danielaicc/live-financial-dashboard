@@ -246,6 +246,7 @@ export async function startDesktopRuntime({
  */
 export function buildTraySpec({
   url,
+  remote = false,
   openAtLogin = false,
   version = '0.0.0',
   handlers = {},
@@ -255,8 +256,14 @@ export function buildTraySpec({
     { type: 'separator' },
     { label: 'Show Dashboard', click: handlers.showDashboard },
     { label: 'Open in Default Browser', enabled: Boolean(url), click: handlers.openInBrowser },
-    { label: 'Sync Banks Now', click: handlers.syncBanksNow },
-    { label: 'Open Data Folder', click: handlers.openDataFolder },
+    // Another dashboard syncs its own banks and has no data folder here.
+    ...(remote
+      ? []
+      : [
+          { label: 'Sync Banks Now', click: handlers.syncBanksNow },
+          { label: 'Open Data Folder', click: handlers.openDataFolder },
+        ]),
+    { label: 'Choose Another Dashboard…', click: handlers.chooseDashboard },
     { type: 'separator' },
     {
       label: 'Start at Login',
@@ -275,6 +282,7 @@ export function buildTraySpec({
  */
 export function buildMenuSpec({
   url,
+  remote = false,
   openAtLogin = false,
   version = '0.0.0',
   platform = process.platform,
@@ -284,8 +292,13 @@ export function buildMenuSpec({
   const appActions = [
     { label: 'Show Dashboard', accelerator: 'CmdOrCtrl+Shift+D', click: handlers.showDashboard },
     { label: 'Open in Default Browser', enabled: Boolean(url), accelerator: 'CmdOrCtrl+O', click: handlers.openInBrowser },
-    { label: 'Sync Banks Now', accelerator: 'CmdOrCtrl+Shift+S', click: handlers.syncBanksNow },
-    { label: 'Open Data Folder', click: handlers.openDataFolder },
+    ...(remote
+      ? []
+      : [
+          { label: 'Sync Banks Now', accelerator: 'CmdOrCtrl+Shift+S', click: handlers.syncBanksNow },
+          { label: 'Open Data Folder', click: handlers.openDataFolder },
+        ]),
+    { label: 'Choose Another Dashboard…', click: handlers.chooseDashboard },
     { type: 'separator' },
     {
       label: 'Start at Login',
@@ -361,7 +374,7 @@ export function buildMenuSpec({
       { label: `Version ${version}`, enabled: false },
       { label: 'Desktop Guide', click: handlers.openGuide },
       { label: 'Check for Updates', click: handlers.checkForUpdates },
-      { label: 'Open Data Folder', click: handlers.openDataFolder },
+      ...(remote ? [] : [{ label: 'Open Data Folder', click: handlers.openDataFolder }]),
     ],
   });
 

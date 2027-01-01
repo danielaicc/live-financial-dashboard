@@ -5,7 +5,7 @@ The desktop app runs Personal Finance Dashboard directly on your computer as a r
 - **Where your data lives:** Strictly on your computer, inside your operating system's standard app data folder (outside Desktop, Documents, Downloads, OneDrive, and iCloud Drive).
 - **What it costs:** \$0/month forever.
 - **Computer stays on?** Only while you want automatic Plaid bank syncs to run in the background. You can close the window and leave the tray icon running, or quit completely at any time.
-- **Phone access:** No — the desktop app listens only on `127.0.0.1` (this computer). To use a phone from anywhere, see `docs/CLOUD.md`.
+- **Phone access:** Not by itself — its own dashboard listens only on `127.0.0.1` (this computer). To share one dashboard with your phone, see [One dashboard on all your devices](DEVICES.md).
 
 ---
 
@@ -47,6 +47,16 @@ Until code signing is configured on releases, macOS Gatekeeper warns the first t
 
 - **AppImage:** On Ubuntu and Debian, use the `.deb` instead, because recent versions block AppImages from starting without extra setup. Elsewhere, right-click the `.AppImage` file → **Properties** → **Permissions** → enable **Allow executing file as program** (or run `chmod +x Personal-Finance-Dashboard-linux-x86_64.AppImage`), then double-click to launch.
 - **Debian/Ubuntu (`.deb`):** Double-click the `.deb` file to open it in your software installer, or run `sudo apt install ./Personal-Finance-Dashboard-linux-amd64.deb`.
+
+---
+
+## Open a dashboard you already have
+
+The app can also show a dashboard that runs somewhere else, such as on Cloudflare, in Docker or on a home server. At the first start, choose **I already have one** and type its address. To switch later, choose **Dashboard → Choose Another Dashboard…**, or the same item in the tray menu.
+
+- The app then runs no dashboard of its own. Data that was already on this computer stays there, but its banks stop updating.
+- **Sync Banks Now** and **Open Data Folder** are hidden, because the other dashboard takes care of those.
+- On Windows and Linux, closing the window quits the app, as nothing has to run in the background.
 
 ---
 

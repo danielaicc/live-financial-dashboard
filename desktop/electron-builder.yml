@@ -14,6 +14,9 @@ asar: true
 files:
   - main.js
   - preload.js
+  - connect.html
+  - connect-page.js
+  - connect-preload.js
   - lib/**/*
   - assets/**/*
   - package.json

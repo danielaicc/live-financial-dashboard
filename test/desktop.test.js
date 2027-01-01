@@ -17,6 +17,7 @@ import {
   resolveDesktopDataDir,
   startDesktopRuntime,
 } from '../desktop/lib/launcher.js';
+import { findDashboard, normalizeDashboardAddress, saveChoice, startingChoice } from '../desktop/lib/connect.js';
 import { pruneSqliteBuilds, stageAppBundle } from '../desktop/scripts/stage.mjs';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -259,6 +260,81 @@ test('buildTraySpec and buildMenuSpec include required actions and wire Start at
   assert.equal(dashSub.find((i) => i.label === 'Start at Login').checked, false);
   assert.equal(dashSub.find((i) => i.label === 'Show Dashboard').click, noop);
   assert.equal(dashSub.find((i) => i.label === 'Quit Personal Finance Dashboard').click, noop);
+});
+
+test('the menus drop what only works for a dashboard on this computer', () => {
+  const labels = (items) => items.flatMap((i) => [i.label, ...(i.submenu ? labels(i.submenu) : [])]);
+  for (const build of [buildTraySpec, buildMenuSpec]) {
+    const here = labels(build({ url: 'http://127.0.0.1:3000' }));
+    const elsewhere = labels(build({ url: 'https://money.example.com', remote: true }));
+    for (const label of ['Sync Banks Now', 'Open Data Folder']) {
+      assert.ok(here.includes(label));
+      assert.ok(!elsewhere.includes(label));
+    }
+    assert.ok(here.includes('Choose Another Dashboard…') && elsewhere.includes('Choose Another Dashboard…'));
+  }
+});
+
+test('a typed dashboard address is understood, and plain http on the internet is refused', () => {
+  for (const [typed, origin] of [
+    ['my-dash.workers.dev', 'https://my-dash.workers.dev'],
+    [' https://Money.example.com/login.html#/plan ', 'https://money.example.com'],
+    ['localhost:3000', 'http://localhost:3000'],
+    ['192.168.1.20:3000/', 'http://192.168.1.20:3000'],
+    ['homeserver:3000', 'http://homeserver:3000'],
+    ['mini.local:3000', 'http://mini.local:3000'],
+    ['http://100.101.1.2:3000', 'http://100.101.1.2:3000'],
+    ['home.tail1234.ts.net', 'https://home.tail1234.ts.net'],
+  ]) assert.equal(normalizeDashboardAddress(typed), origin, typed);
+  assert.throws(() => normalizeDashboardAddress(''), /Type the address/);
+  assert.throws(() => normalizeDashboardAddress('http://money.example.com'), /not secure/);
+  for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'https://me:pw@example.com', 'not an address']) {
+    assert.throws(() => normalizeDashboardAddress(bad), /does not look like/, bad);
+  }
+});
+
+test('the app opens only an address where this dashboard answers', async () => {
+  const answer = (body, url, ok = true) => async () => ({ ok, url, json: async () => body });
+  const mine = { ok: true, app: 'personal-finance-dashboard', version: '1.4.0' };
+  const at = 'https://money.example.com';
+  assert.equal(await findDashboard(at, { fetchImpl: answer(mine, `${at}/healthz`) }), at);
+  assert.equal(
+    await findDashboard(at, { fetchImpl: answer(mine, 'https://new.example.com/healthz') }),
+    'https://new.example.com',
+    'follows a moved address'
+  );
+  await assert.rejects(findDashboard(at, { fetchImpl: answer(mine, 'http://money.example.com/healthz') }), /not secure/);
+  await assert.rejects(findDashboard(at, { fetchImpl: answer({ app: 'other' }, `${at}/healthz`) }), /not this dashboard/);
+  await assert.rejects(findDashboard(at, { fetchImpl: async () => { throw new Error('offline'); } }), /Nothing answered/);
+});
+
+test('only a truly new app asks where the dashboard is, and the choice is kept', () => {
+  const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-choice-'));
+  const dataDir = path.join(userDataPath, 'data');
+  const start = (env = {}) => startingChoice({ userDataPath, dataDir, env });
+  try {
+    assert.equal(start(), null);
+    assert.deepEqual(start({ PFD_DATA_DIR: '/x' }), { address: null });
+    fs.mkdirSync(dataDir);
+    fs.writeFileSync(path.join(dataDir, 'finance-production.db'), '');
+    assert.deepEqual(start(), { address: null }, 'people who already use the app are not asked');
+    saveChoice(userDataPath, { address: 'https://money.example.com' });
+    assert.deepEqual(start(), { address: 'https://money.example.com' });
+    saveChoice(userDataPath, { address: null });
+    assert.deepEqual(start(), { address: null });
+    fs.writeFileSync(path.join(userDataPath, 'dashboard-choice.json'), '{"address":"file:///etc"}');
+    assert.deepEqual(start(), { address: null }, 'a damaged choice falls back to the data here');
+  } finally {
+    fs.rmSync(userDataPath, { recursive: true, force: true });
+  }
+});
+
+test('the installers include the window that asks for the address', () => {
+  const builder = fs.readFileSync(path.join(DESKTOP_DIR, 'electron-builder.yml'), 'utf8');
+  for (const name of ['connect.html', 'connect-page.js', 'connect-preload.js']) {
+    assert.ok(builder.includes(`- ${name}\n`), name);
+    assert.ok(fs.existsSync(path.join(DESKTOP_DIR, name)));
+  }
 });
 
 test('resolveAppRoot handles packaged resources and dev checkout', () => {
