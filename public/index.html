@@ -153,6 +153,10 @@
           <button id="phone-install-dismiss" type="button" class="ghost small" aria-label="Dismiss phone install guide">Not now</button>
         </div>
       </div>
+      <div id="who-bar" class="who-bar" role="region" aria-label="Whose accounts" hidden>
+        <div id="who-pick" class="who-pick" role="group" aria-label="Show accounts of"></div>
+        <p id="who-note" class="muted hint" role="status"></p>
+      </div>
       <p id="env-note" class="note" hidden></p>
 
       <!-- OVERVIEW -->
@@ -622,11 +626,20 @@
             <button type="button" id="cd-add-account" class="add-account-btn" data-add-account><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add account</span></button>
           </div>
         </div>
+        <section class="panel" id="cd-people-section">
+          <h2>Yours, mine, ours</h2>
+          <p id="pp-lead" class="muted lead"></p>
+          <div id="pp-list" class="pp-list"></div>
+          <form id="pp-form" class="pp-form">
+            <div id="pp-names" class="pp-names"></div>
+            <button type="submit" id="pp-add"></button>
+          </form>
+        </section>
         <section class="panel">
           <h2>Short names</h2>
           <p class="muted lead">Give each card or account a short name. It's used everywhere: the dashboard, reports and your AI apps.</p>
           <div class="table-wrap"><table class="stack">
-            <thead><tr><th>Bank</th><th>Account</th><th>Short name</th><th class="num">Balance</th><th class="num">Limit</th><th>Groups</th><th><span class="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th>Bank</th><th>Account</th><th>Short name</th><th id="cd-owner-head" hidden>Belongs to</th><th class="num">Balance</th><th class="num">Limit</th><th>Groups</th><th><span class="sr-only">Actions</span></th></tr></thead>
             <tbody id="cd-accounts"></tbody>
           </table></div>
         </section>
@@ -1332,6 +1345,7 @@
   <script src="/charts.js"></script>
   <script src="/welcome.js"></script>
   <script src="/ai-connect.js"></script>
+  <script src="/household.js"></script>
   <script src="/calendar.js"></script>
   <script src="/loans.js"></script>
   <script src="/investments.js"></script>

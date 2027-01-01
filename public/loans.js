@@ -187,7 +187,7 @@ async function addLoanDialog() {
       { name: 'escrow', label: `For a mortgage: ${ESCROW_LABEL.toLowerCase()}`, inputmode: 'decimal', placeholder: '450', required: false },
     ],
     ok: 'Add loan',
-    onSubmit: async (v) => { ({ id } = await api('/api/loans', v)); },
+    onSubmit: async (v) => { ({ id } = await api('/api/loans', v)); await Household.claim(id); },
   });
   if (!saved && id == null) return;
   showMessage('Loan added. It also counts in your net worth.');
@@ -208,7 +208,9 @@ async function removeLoan(loan) {
 
 /** The Overview's Loans & gifts panel. Resolves to true when there is nothing to show. */
 async function renderLoansPanel(box) {
-  const [{ loans }, { summary }] = await Promise.all([api(loansUrl()), api('/api/manual-entries')]);
+  const [{ loans }, { summary }] = await Promise.all([api(loansUrl()),
+    // Money owed to people is not on any account, so it is not one person's.
+    Household.person ? { summary: {} } : api('/api/manual-entries')]);
   const rows = loans.filter((l) => l.status !== 'paid_off').map((l) => h('li', {},
     h('span', { class: 'pay-main' }, h('strong', { text: l.name }),
       h('span', { class: 'pay-sub', text: l.status === 'ready' ? `Paid off ${formatPayoffMonth(l.payoff_month)}`

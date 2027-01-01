@@ -75,6 +75,7 @@ import {
   undoChange,
   updateTransaction,
 } from './services/corrections.js';
+import { addPeople, deletePerson, listPeople, renamePerson, setAccountOwner } from './services/people.js';
 import { approveSuggestion, dismissSuggestion, listSuggestions } from './services/suggestions.js';
 import { CATEGORY_OPTIONS } from './services/classification.js';
 import { balanceHistoryDetailed } from './services/dashboard.js';
@@ -132,7 +133,7 @@ function filterFromQuery(db, q) {
   return {
     from: q.from || undefined,
     to: q.to || undefined,
-    accountIds: resolveAccountIds(db, { accounts: q.accounts, group: q.group, scope: q.scope }),
+    accountIds: resolveAccountIds(db, { accounts: q.accounts, group: q.group, scope: q.scope, person: q.person }),
     type: q.type || 'all',
     category: q.category || undefined,
     text: q.text ? String(q.text).slice(0, 100) : undefined,
@@ -618,20 +619,21 @@ export function createApp({
 
   // --- Dashboard and reports -------------------------------------------------
   app.get('/api/overview', (req, res) => {
-    const accountIds = resolveAccountIds(db, { accounts: req.query.accounts, group: req.query.group, scope: req.query.scope });
-    res.json(overview(db, env, { month: req.query.month || undefined, accountIds, manual: manualEntries }));
+    const accountIds = resolveAccountIds(db, { accounts: req.query.accounts, group: req.query.group, scope: req.query.scope, person: req.query.person });
+    res.json(overview(db, env, { month: req.query.month || undefined, accountIds, ownerAccountIds: resolveAccountIds(db, { person: req.query.person }), manual: manualEntries }));
   });
 
   // --- Upcoming payments (Calendar) --------------------------------------------
   app.get('/api/upcoming', (req, res) => {
-    const { month, from, to, accounts, group, scope } = req.query;
-    const accountIds = resolveAccountIds(db, { accounts, group, scope });
+    const { month, from, to, accounts, group, scope, person } = req.query;
+    const accountIds = resolveAccountIds(db, { accounts, group, scope, person });
     res.json(upcomingPayments(db, env, { month: month || undefined, from: from || undefined, to: to || undefined, accountIds }));
   });
 
   // Its choices (amount to keep, accounts to count) are the 'payday' ui-setting.
   app.get('/api/payday', (req, res) => {
-    res.json(okUntilPayday(db, env, { amountCents: toCentsParam(req.query.amount, 'amount') ?? null }));
+    const accountIds = resolveAccountIds(db, { person: req.query.person });
+    res.json(okUntilPayday(db, env, { amountCents: toCentsParam(req.query.amount, 'amount') ?? null, accountIds }));
   });
 
   app.post('/api/upcoming/scheduled', (req, res) => {
@@ -693,7 +695,7 @@ export function createApp({
   app.get('/api/attention', async (req, res, next) => {
     try {
       const folders = folderAlerts ? await folderAlerts() : null;
-      res.json(needsAttention(db, env, { folders }));
+      res.json(needsAttention(db, env, { folders, accountIds: resolveAccountIds(db, { person: req.query.person }) }));
     } catch (err) {
       next(err);
     }
@@ -730,18 +732,20 @@ export function createApp({
   });
 
   app.get('/api/interest', (req, res) => {
-    const accountIds = resolveAccountIds(db, { accounts: req.query.accounts, group: req.query.group, scope: req.query.scope });
+    const accountIds = resolveAccountIds(db, { accounts: req.query.accounts, group: req.query.group, scope: req.query.scope, person: req.query.person });
     res.json(interestReport(db, env, { from: req.query.from || undefined, to: req.query.to || undefined, accountIds }));
   });
 
   app.post('/api/cards/payoff-plan', (req, res) => {
     const b = req.body ?? {};
-    const accountIds =
+    const own = resolveAccountIds(db, { person: b.person });
+    const asked =
       b.accounts || b.group
         ? resolveAccountIds(db, { accounts: b.accounts, group: b.group, scope: 'cards' })
         : Array.isArray(b.accountIds)
           ? b.accountIds.map(Number).filter(Number.isInteger)
           : null;
+    const accountIds = own && asked ? asked.filter((id) => own.includes(id)) : own ?? asked;
     res.json(
       cardPayoffPlan(db, env, {
         monthlyBudget: b.monthlyBudget,
@@ -757,7 +761,7 @@ export function createApp({
 
   // --- Loan payoff (mortgages, car loans, student loans) -----------------------
   app.get('/api/loans', (req, res) => {
-    res.json(loansOverview(db, env, { extra: req.query.extra }));
+    res.json(loansOverview(db, env, { extra: req.query.extra, accountIds: resolveAccountIds(db, { person: req.query.person }) }));
   });
 
   app.post('/api/loans', (req, res) => {
@@ -771,7 +775,7 @@ export function createApp({
 
   // --- Investments: what each account holds ------------------------------------
   app.get('/api/investments', (req, res) => {
-    res.json(investmentsOverview(db, env));
+    res.json(investmentsOverview(db, env, { accountIds: resolveAccountIds(db, { person: req.query.person }) }));
   });
 
   app.post('/api/investments/holdings', (req, res) => {
@@ -823,6 +827,7 @@ export function createApp({
       accounts: visible,
       hidden_accounts: all.filter((a) => a.is_hidden),
       groups: listGroups(db),
+      people: listPeople(db),
       categories: categoriesInUse(db, env),
       category_options: CATEGORY_OPTIONS,
       report_types: REPORT_TYPES,
@@ -862,6 +867,26 @@ export function createApp({
       accounts: all.filter((a) => !a.is_hidden),
       hidden_accounts: all.filter((a) => a.is_hidden),
     });
+  });
+
+  // --- Yours, mine, ours: who each account belongs to ---------------------------
+  app.post('/api/people', (req, res) => {
+    res.status(201).json({ people: addPeople(db, req.body?.names) });
+  });
+
+  app.post('/api/people/:id/update', (req, res) => {
+    if (!renamePerson(db, req.params.id, req.body?.name)) return res.status(404).json({ error: 'Person not found.' });
+    res.json({ people: listPeople(db) });
+  });
+
+  app.post('/api/people/:id/delete', (req, res) => {
+    if (!deletePerson(db, req.params.id)) return res.status(404).json({ error: 'Person not found.' });
+    res.json({ people: listPeople(db) });
+  });
+
+  app.post('/api/accounts/:id/owner', (req, res) => {
+    if (!setAccountOwner(db, req.params.id, req.body?.owner)) return res.status(404).json({ error: 'Account not found.' });
+    res.json({ accounts: accountsDetailed(db, env) });
   });
 
   app.post('/api/connections/:id/nickname', (req, res) => {
@@ -1036,12 +1061,13 @@ export function createApp({
     if (accountId != null && (!Number.isInteger(accountId) || accountId <= 0)) {
       throw new SettingsError('Account id must be a positive whole number.');
     }
-    res.json(balanceHistoryDetailed(db, env, { days, accountId, manual: manualEntries }));
+    res.json(balanceHistoryDetailed(db, env, { days, accountId, accountIds: resolveAccountIds(db, { person: req.query.person }), manual: manualEntries }));
   });
 
   app.get('/api/properties', (req, res) => {
-    const properties = listProperties(db, env);
-    const summary = netWorthBreakdown(db, env, { manual: manualEntries });
+    const own = resolveAccountIds(db, { person: req.query.person });
+    const properties = listProperties(db, env).filter((p) => !own || own.includes(p.id));
+    const summary = netWorthBreakdown(db, env, { manual: manualEntries, accountIds: own });
     const liabilityAccounts = accountsDetailed(db, env)
       .filter((a) => a.kind === 'liability')
       .map((a) => ({

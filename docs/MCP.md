@@ -180,8 +180,9 @@ Only while you let AI apps suggest changes:
 | `list_suggestions` | The latest suggestions, and whether you approved, dismissed or undid them. |
 
 Tools that take `account` accept a card's short name, last 4 digits, bank
-name or id; `group` takes a group name. Set short names and groups in the web
-app's **Accounts & groups** page.
+name or id; `group` takes a group name, and `person` takes a person's
+name, `shared` or `none`. Set short names, groups and people in the web app's
+**Accounts & groups** page.
 
 How the numbers work:
 
