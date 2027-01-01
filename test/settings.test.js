@@ -24,6 +24,7 @@ import { createFakePlaid } from './fake-plaid.js';
 import { CANARIES, assertNoCanaries, captureLogs, listRegisteredRoutes, runFullCanarySweep } from './canary.js';
 import { correctionRouteCases } from './corrections-canary.js';
 import { folderRouteCases } from './folders-canary.js';
+import { bankFeedRouteCases, createCanaryBankFeed, FEED_SECRET } from './bank-feeds-canary.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_DIR = path.join(ROOT_DIR, 'src');
@@ -663,6 +664,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       diagnostics: false,
       folders: false,
       backups: false,
+      bankFeeds: false,
       mcpSetup: false,
       realEstateSetup: false,
       inAppUpdates: false,
@@ -1153,6 +1155,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
       inDocker: false,
       loadDotenv: false,
       dataDir: dir,
+      bankFeedProvider: createCanaryBankFeed(),
       plaidFactory: (cfg) => createPlaidClient({ ...cfg, adapter: failingAdapter }),
       updateFetch: failingUpdateFetch,
     });
@@ -1192,10 +1195,12 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           CANARIES.publicToken,
           CANARIES.rentcastApiKey,
           CANARIES.githubUpdateToken,
+          FEED_SECRET,
         ],
         routeCases: {
           ...correctionRouteCases(runtime.current.db),
           ...folderRouteCases(),
+          ...bankFeedRouteCases(() => runtime.current.db),
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
           'GET /api/ui-settings/:key': { params: { key: 'overview-layout' } },
           'POST /api/ui-settings/:key': { params: { key: 'overview-layout' }, body: { value: { a: 1 } } },
@@ -1336,7 +1341,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 130, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 133, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

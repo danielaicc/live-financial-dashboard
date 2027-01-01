@@ -37,6 +37,7 @@ import {
 } from './canary.js';
 import { correctionRouteCases } from './corrections-canary.js';
 import { folderRouteCases } from './folders-canary.js';
+import { bankFeedRouteCases, createCanaryBankFeed, FEED_SECRET } from './bank-feeds-canary.js';
 import { createCdpClient, requireChrome } from './cdp-helper.js';
 
 function mkTmpDir(prefix = 'pfd-diag-') {
@@ -756,6 +757,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       CANARIES.hostedLinkUrl,
       CANARIES.itemId,
       CANARIES.githubUpdateToken,
+      FEED_SECRET,
     ];
 
     const { logs } = await captureLogs(async () => {
@@ -778,6 +780,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
       inDocker: false,
       loadDotenv: false,
       dataDir: dir,
+      bankFeedProvider: createCanaryBankFeed(),
       createPlaid: (cfg) => createPlaidClient({ ...cfg, adapter: createSucceedingPlaidAdapter() }),
       propertyProvider: createFakePropertyProvider(),
       updateFetch: async (url) => {
@@ -974,6 +977,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
         routeCases: {
           ...correctionRouteCases(db),
           ...folderRouteCases(),
+          ...bankFeedRouteCases(() => runtime.current.db),
           'GET /healthz': { expectedStatus: 200 },
           'GET /api/session': { expectedStatus: 200 },
           'POST /login': {
@@ -1411,7 +1415,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 130, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 133, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

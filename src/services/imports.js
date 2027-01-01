@@ -35,6 +35,7 @@ export class ImportError extends Error {}
 
 const MAX_ROWS = 50000;
 const BOUNDARY_DAYS = 3;
+const FROM_BANK_LINK = `source NOT IN ('import', 'manual')`;
 
 // ---------------------------------------------------------------------------
 // Reading files
@@ -625,14 +626,15 @@ export function planImport(db, { accountId, parsed, includeSyncedOverlap = false
   const learned = learnCategories(db);
   const rows = withKeys(account.id, parsed.rows);
 
+  // Rows a bank link brought in: Plaid, or a feed such as SimpleFIN.
   const plaidStart = db
-    .prepare(`SELECT MIN(date) FROM transactions WHERE account_id = ? AND source = 'plaid'`)
+    .prepare(`SELECT MIN(date) FROM transactions WHERE account_id = ? AND ${FROM_BANK_LINK}`)
     .pluck()
     .get(account.id);
   const existingKey = db.prepare(`SELECT 1 FROM transactions WHERE source = 'import' AND provider_transaction_id = ?`);
   // Look for a synced transaction with the same amount within a few days.
   const nearPlaid = db.prepare(
-    `SELECT id FROM transactions WHERE account_id = ? AND source = 'plaid' AND amount_cents = ? AND date BETWEEN ? AND ?`
+    `SELECT id FROM transactions WHERE account_id = ? AND ${FROM_BANK_LINK} AND amount_cents = ? AND date BETWEEN ? AND ?`
   );
   const usedPlaidMatches = new Set();
 

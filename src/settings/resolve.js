@@ -219,6 +219,8 @@ export function resolveConfig(env = {}, settings = null, { rootDir = process.cwd
       .filter(Boolean),
     databasePath,
     syncIntervalHours,
+    // Only for the command line sync; the running app reads it from settings when needed.
+    simplefin: { accessUrl: s.simplefin?.accessUrl || null },
   };
 }
 

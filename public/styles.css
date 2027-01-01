@@ -1516,3 +1516,21 @@ button.row-link.cat:hover { color: var(--accent-text); text-decoration: underlin
 .fix-list li:first-child { border-top: 0; }
 .fix-row-text { display: grid; gap: 2px; min-width: 0; flex: 1 1 240px; overflow-wrap: anywhere; }
 .fix-row-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+
+/* Connecting banks with SimpleFIN (bank-feeds.js) */
+.feed-form { display: grid; gap: 10px; }
+.feed-form textarea { font-family: ui-monospace, monospace; font-size: 13px; resize: vertical; word-break: break-all; }
+.feed-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.feed-error { margin: 0; color: var(--neg); font-size: 14px; }
+.feed-list { list-style: none; margin: 0 0 16px; padding: 0; }
+.feed-list li { display: grid; gap: 10px; padding: 16px 0; border-top: 1px solid var(--line); }
+.feed-list li p { margin: 0; font-size: 13.5px; }
+.feed-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.feed-amount { margin-left: auto; font-weight: 600; }
+.feed-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.feed-choices .field, .feed-choices select { min-width: 0; width: 100%; }
+.feed-folded { margin: 0; border-top: 0; padding-top: 0; }
+.feed-folded > h2 { margin-top: 14px; }
+#bank-feeds-panel .wizard-steps { margin-bottom: 14px; }
+#bank-feeds-panel .wizard-step-head { flex-wrap: nowrap; }
+#bank-feeds-panel td { white-space: normal; vertical-align: top; }

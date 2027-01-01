@@ -143,6 +143,7 @@ const CAPABILITY_NAMES = [
   'inAppUpdates',
   'sampleData',
   'folders',
+  'bankFeeds',
 ];
 
 /**
@@ -179,6 +180,7 @@ function isAllowedOrigin(originHeader, hostHeader, publicHostnames) {
  * lives in a database of its own; without it the choice is not offered.
  * `folderAlerts` reports on the weekly backup and the watched folder, where
  * the app runs on a computer with folders (services/folders.js).
+ * `bankFeeds` (services/bankFeeds.js) adds banks that arrive through SimpleFIN.
  * `routes` is an optional list of route-group registrars handed in by the
  * runtime (architecture D12), `preAuthRoutes` mounts protocol endpoints such
  * as `/mcp` and OAuth 2.1 after the Host allow-list and security headers but
@@ -201,6 +203,7 @@ export function createApp({
   updates,
   sampleData = null,
   folderAlerts = null,
+  bankFeeds = null,
   version,
   instanceId,
   preAuthRoutes = [],
@@ -226,6 +229,7 @@ export function createApp({
   const appInstanceId = typeof instanceId === 'string' && instanceId.trim() ? instanceId.trim() : null;
   const capFlags = Object.fromEntries(CAPABILITY_NAMES.map((name) => [name, Boolean(capabilities[name])]));
   if (sampleData) capFlags.sampleData = true;
+  if (bankFeeds) capFlags.bankFeeds = true;
   const getUsedConnections =
     typeof getProductionConnectionsUsed === 'function'
       ? () => getProductionConnectionsUsed()
@@ -379,17 +383,18 @@ export function createApp({
     return next();
   });
 
+  const syncBanks = async (opts = {}) => [...(await syncAll(db, plaid, opts)), ...(bankFeeds ? await bankFeeds.sync(opts) : [])];
   let syncInFlight = null;
   const runSyncAll = (opts = {}) => {
     if (opts?.fullHistory || opts?.connectionId != null) {
-      const run = () => syncAll(db, plaid, opts);
+      const run = () => syncBanks(opts);
       const p = (syncInFlight ? syncInFlight.catch(() => {}).then(run) : run()).finally(() => {
         if (syncInFlight === p) syncInFlight = null;
       });
       syncInFlight = p;
       return p;
     }
-    syncInFlight ??= syncAll(db, plaid).finally(() => {
+    syncInFlight ??= syncBanks().finally(() => {
       syncInFlight = null;
     });
     return syncInFlight;
@@ -777,6 +782,10 @@ export function createApp({
         });
       }
       const keepHistory = req.body?.keepHistory !== false;
+      if (bankFeeds?.owns(req.params.id)) {
+        const r = await bankFeeds.remove(req.params.id, { keepHistory });
+        return res.json({ ...r, connections: listConnectionsWithLiabilities(db, env), productionConnectionsUsed: getUsedConnections() });
+      }
       const forceLocal = Boolean(req.body?.forceLocal);
       const r = await removePlaidConnection(db, plaid, req.params.id, {
         environment: env,
