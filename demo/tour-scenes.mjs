@@ -1,0 +1,139 @@
+// What the tour video shows and says, in order. This is the only file to edit
+// when a feature is added or a screen changes. How to: demo/TOUR.md.
+
+export const SITE_URL = 'https://danielaicc.github.io/live-financial-dashboard/';
+export const REPO_URL = 'https://github.com/danielaicc/live-financial-dashboard';
+
+const day = (daysAgo) => new Date(Date.now() - daysAgo * 864e5).toISOString().slice(0, 10).replaceAll('-', '');
+const sale = (daysAgo, amount, name) =>
+  `<STMTTRN><TRNTYPE>${amount < 0 ? 'DEBIT' : 'CREDIT'}<DTPOSTED>${day(daysAgo)}<TRNAMT>${amount}<FITID>tour-${daysAgo}<NAME>${name}</STMTTRN>`;
+
+/** A made-up bank download, dated so it always looks recent. */
+const bankFile = () => `OFXHEADER:100
+DATA:OFXSGML
+VERSION:102
+
+<OFX><SIGNONMSGSRSV1><SONRS><STATUS><CODE>0<SEVERITY>INFO</STATUS><DTSERVER>${day(0)}<LANGUAGE>ENG<FI><ORG>Pinecrest Bank<FID>0000</FI></SONRS></SIGNONMSGSRSV1>
+<BANKMSGSRSV1><STMTTRNRS><TRNUID>1<STATUS><CODE>0<SEVERITY>INFO</STATUS><STMTRS><CURDEF>USD
+<BANKACCTFROM><BANKID>000000000<ACCTID>000002604<ACCTTYPE>CHECKING</BANKACCTFROM>
+<BANKTRANLIST><DTSTART>${day(20)}<DTEND>${day(0)}
+${sale(2, -46.2, 'GREENLEAF MARKET')}
+${sale(5, -18.75, 'NOODLE HOUSE')}
+${sale(9, 1250, 'BRIGHTWORKS INC PAYROLL')}
+${sale(14, -72.4, 'CITY FUEL')}
+</BANKTRANLIST><LEDGERBAL><BALAMT>3184.55<DTASOF>${day(0)}</LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>
+`;
+
+export const SCENES = [
+  { card: true, title: 'All your money in one place', text: 'A private dashboard that runs on your own computer or cloud account.', say: 'This is a private dashboard for all your money, on your own computer or cloud account.' },
+  {
+    id: 'overview', view: 'overview',
+    title: 'See your whole picture',
+    text: 'Everything added up, with what needs attention at the top.',
+    say: 'Anything that needs your attention, like a bill that is due soon, is at the top. Below it, everything you own and owe is added up for you.',
+    steps: [{ hold: 5 }, { scrollTo: '[data-widget="networth"]' }, { hold: 2.5 }],
+    stillFirst: true,
+    picture: 'What needs attention, net worth and spending',
+  },
+  {
+    id: 'calendar', view: 'calendar',
+    title: 'Know what is coming',
+    text: 'Bills, subscriptions and paydays, found in your transactions.',
+    say: 'The calendar shows the bills, subscriptions and paydays coming up. It finds them in your transactions.',
+    steps: [{ hold: 1.5 }, { click: '#cal-next' }, { hold: 3.5 }],
+    picture: 'Upcoming bills and paydays, month by month',
+  },
+  {
+    id: 'payday', view: 'payday',
+    title: 'Know what is OK to spend',
+    text: 'What is free until payday, after your bills.',
+    say: 'Until payday tells you how much is free to spend after your bills. Type in a price, to see if you can afford it.',
+    steps: [{ hold: 3 }, { type: { into: '#pd-afford-amount', text: '120' } }, { click: '#pd-afford-form button' }, { hold: 3 }],
+    picture: 'What is OK to spend until payday, and whether you can afford something',
+  },
+  {
+    id: 'budget', view: 'budget',
+    title: 'Keep to a simple budget',
+    text: 'One bar for each category, and how the month is going.',
+    say: 'Set a budget in one press, from what you usually spend, and see how each month is going.',
+    // The month before, because this one is nearly empty on its first days.
+    steps: [{ hold: 1 }, { click: '#bg-prev' }, { scrollTo: '#bg-month' }, { hold: 3 }],
+    picture: 'A monthly budget, with one bar for each category',
+  },
+  {
+    id: 'reports', view: 'reports',
+    title: 'See where it goes',
+    text: 'Spending by category, account and store, over any dates.',
+    say: 'Reports show where your money goes, by category, account and store, over any dates you choose.',
+    steps: [{ hold: 1.5 }, { click: '[data-range="last_90"]' }, { scrollTo: 'section:has(> #rp-categories)' }, { hold: 3 }],
+    picture: 'Any dates, filtered by account, category or store, with a CSV download',
+  },
+  {
+    id: 'categories', view: 'categories',
+    title: 'Fix a category once',
+    text: 'It stays fixed, for past and future transactions.',
+    say: 'If something is in the wrong category, fix it once, and it stays fixed.',
+    steps: [{ hold: 1 }, { click: '#ct-check button' }, { choose: { from: 'dialog[open] select[name="category"]', option: 'Gyms and fitness centers' } }, { hold: 2.5 }],
+    picture: 'Choosing a category for a shop, for past and future transactions',
+  },
+  {
+    id: 'cards', view: 'cards',
+    title: 'Pay off cards sooner',
+    text: 'See your payoff date, and what a little extra each month saves.',
+    say: 'The payoff plan shows when your cards will be paid off.',
+    steps: [{ hold: 1 }, { scrollTo: '#cd-payoff-section' }, { hold: 2 }],
+    picture: 'Your own names and groups, plus a card payoff plan',
+  },
+  {
+    id: 'loans', view: 'loans',
+    title: 'And your mortgage',
+    text: 'When each loan ends, and what paying extra saves.',
+    say: 'It works for your mortgage and car loan too, and shows how much a little extra each month saves.',
+    steps: [{ hold: 2 }, { scrollTo: '#ln-list' }, { hold: 3 }],
+    picture: 'When each loan is paid off, and what paying extra saves',
+  },
+  {
+    id: 'assets', view: 'assets',
+    title: 'Count your home too',
+    text: 'Its value, the mortgage, and the part you own.',
+    say: 'Add your home, to see its value, the mortgage, and the part you own.',
+    steps: [{ hold: 3.5 }],
+    picture: 'Home value, mortgage and equity',
+  },
+  {
+    id: 'investments', view: 'investments',
+    title: 'See what you have invested',
+    text: 'Your mix, what you gained, and what the funds cost you.',
+    say: 'See how your investments are split, what you gained, and what the fees cost you.',
+    steps: [{ hold: 2.5 }, { scrollTo: '#inv-accounts' }, { hold: 2 }],
+    stillFirst: true,
+    picture: 'The mix, gains and yearly fund fees of a retirement account',
+  },
+  {
+    id: 'settings', view: 'settings',
+    title: 'Connect your banks',
+    text: 'Paste one SimpleFIN token, then pick the accounts to add.',
+    say: 'Connect your banks by pasting one token, and your accounts stay up to date.',
+    steps: [{ hold: 1 }, { click: '#sf-connect' }, { hold: 1.5 }, { click: '#sf-save' }, { hold: 2 }],
+    picture: 'Connecting banks and choosing which accounts to add',
+  },
+  {
+    id: 'import', view: 'import',
+    title: 'Or use a file from your bank',
+    text: 'Check every line before it is saved. The balance updates too.',
+    say: 'Or just drop in a file from your bank. You can check every line before it is saved.',
+    setup: { path: '/api/accounts', body: { institution: 'Pinecrest Bank', name: 'Joint checking', kind: 'checking', mask: '2604', balance: '2071.90' } },
+    steps: [{ hold: 1.5 }, { file: { name: 'pinecrest-checking.qfx', content: bankFile } }, { hold: 4 }],
+    picture: 'Drop in bank files and check them before anything is saved',
+  },
+  {
+    id: 'ai', view: 'categories',
+    title: 'Let your AI app help',
+    text: 'Ask it questions, or let it suggest tidier categories.',
+    say: 'Connect an A.I. app, and ask it about your money. You can let it suggest tidier categories, too. Nothing changes until you approve it.',
+    steps: [{ hold: 4.5 }, { click: '#ct-suggestions button.primary' }, { hold: 2 }],
+    stillFirst: true,
+    picture: 'Categories an AI app suggested, waiting for your approval',
+  },
+  { card: true, title: 'Try it now, with made-up data', text: SITE_URL.replace(/^https:\/\/|\/$/g, ''), say: 'Try it now in your browser, with made-up data. It is free, and open source.', end: true },
+];

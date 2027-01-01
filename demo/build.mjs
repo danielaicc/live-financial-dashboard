@@ -80,7 +80,7 @@ const siteUrl = (process.env.DEMO_URL || 'https://danielaicc.github.io/live-fina
 const title = 'Live Financial Dashboard: try the demo';
 const description = 'Click around a self-hosted personal finance dashboard filled with made-up data. Free and open source; your own copy runs on your machine.';
 if (fs.existsSync(path.join(here, 'share.png'))) fs.copyFileSync(path.join(here, 'share.png'), path.join(out, 'share.png'));
-else console.warn('demo/share.png is missing; run npm run screenshots to make it.');
+else console.warn('demo/share.png is missing; run npm run tour, then copy demo/dist/share.png there.');
 const meta = [
   `<title>${title}</title>`,
   `<meta name="description" content="${description}">`,
@@ -93,6 +93,8 @@ const meta = [
   `<meta property="og:image:height" content="630">`,
   `<meta property="og:image:alt" content="The dashboard's overview screen with made-up data">`,
   `<meta name="twitter:card" content="summary_large_image">`,
+  // Setup hints for pretend banks do not apply here: linking is turned off.
+  '<style>#practice-banner, #env-badge, #env-badge-2 { display: none !important; }</style>',
   `<meta name="twitter:image" content="${siteUrl}share.png">`,
 ].join('\n  ');
 if (!/<title>[^<]*<\/title>/.test(html)) throw new Error('Could not find <title> in public/index.html.');

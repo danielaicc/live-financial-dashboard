@@ -1,7 +1,8 @@
 name: Live demo
 
-# Publishes the click-around demo (made-up data, runs fully in the browser)
-# to GitHub Pages whenever main changes.
+# Publishes the website to GitHub Pages whenever main changes: the click-around
+# demo (made-up data, runs fully in the browser) and the tour video. The tour
+# can never hold up the website: if it fails, the last published one is kept.
 on:
   push:
     branches: [main]
@@ -19,7 +20,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -30,7 +31,35 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run demo:build
+      - name: Keep the tour's voice between runs
+        continue-on-error: true
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/tour-voice
+          key: tour-voice-kokoro-v1.0-int8
+      - name: Make the tour video
+        id: tour
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libttspico-utils
+          # The good voice. Without it, the plain one above is used.
+          python3 -m venv "$RUNNER_TEMP/voice" && "$RUNNER_TEMP/voice/bin/pip" install -q kokoro-onnx==0.7.0 soundfile==0.14.0 || true
+          export PATH="$RUNNER_TEMP/voice/bin:$PATH"
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+          npm run tour
+      - name: Keep the last tour if that failed
+        if: steps.tour.outcome != 'success'
+        run: |
+          npm run demo:build
+          mkdir -p demo/dist/tour
+          site=https://danielaicc.github.io/live-financial-dashboard/tour
+          curl -fsSL "$site/index.html" -o demo/dist/tour/index.html || exit 0
+          for file in tour.mp4 tour.gif poster.jpg phone.png $(grep -o 'src="[a-z-]*\.png"' demo/dist/tour/index.html | cut -d'"' -f2); do
+            curl -fsSL "$site/$file" -o "demo/dist/tour/$file" || true
+          done
       - uses: actions/upload-pages-artifact@v5
         with:
           path: demo/dist
