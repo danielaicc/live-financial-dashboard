@@ -90,6 +90,9 @@ need Docker or a terminal for the demo, Cloudflare Workers, or the desktop app.
 | **[Other cloud hosts (Render, Railway, Fly.io)](#other-cloud-hosts)** | On that cloud host's saved disk (protected by your password and HTTPS) | A few dollars a month | No — always on | Yes, from any phone or computer |
 | **[Manual local setup (Node.js ZIP)](#manual-local-setup-nodejs-zip)** | In `data/` on your own computer | Free | Yes, while you view it or sync automatically | Optional via private network ([docs/HOSTING.md](docs/HOSTING.md)) |
 
+Want the same dashboard on your computer **and** your phone? See
+[One dashboard on all your devices](docs/DEVICES.md).
+
 Already comfortable with a **terminal** (the text command window on your
 computer)? Jump to **[Developer setup](#developer-setup)** at the bottom.
 
@@ -128,9 +131,11 @@ Node.js, zero Git, and zero terminal**.
 - **What it costs:** **$0/month forever**.
 - **Computer must stay on?** Only while you want scheduled Plaid syncs to run
   in the background (closing the window keeps the tray icon running).
-- **Works on a phone?** No — it listens strictly on `127.0.0.1` on this
-  computer. To move data between the desktop app and Cloudflare later, use
-  encrypted backups (**Banks & sync → Backups**).
+- **Works on a phone?** Not by itself — it listens strictly on `127.0.0.1` on
+  this computer. The app can also open a dashboard you run on Cloudflare or a
+  home server, so your phone and computer share one
+  ([docs/DEVICES.md](docs/DEVICES.md)). To move later, use **Banks & sync →
+  Backups & restore → I'm moving to another copy**.
 
 Download the file for your computer (no GitHub account needed) and open it:
 
@@ -363,6 +368,7 @@ the data folder. Do not expose the app to the internet unless I ask for it.
 | [docs/PLAID.md](docs/PLAID.md) | Setting up Plaid in Banks & sync, Practice mode, going live on Trial or paid plans, connection limits, banks that log in on their own site |
 | [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md) | 1-click free-tier Cloudflare Workers deployment (SQLite Durable Object, Cron sync, Plaid Hosted Link, RentCast BYOK, `/mcp`, optional Cloudflare Access) |
 | [docs/DESKTOP.md](docs/DESKTOP.md) | 1-click local desktop app installers (`.dmg` / `.exe` / `.AppImage`), first-launch steps, tray actions, data folder locations, and packaging notes |
+| [docs/DEVICES.md](docs/DEVICES.md) | One dashboard on your phone, Mac, Windows and Linux devices, always showing the same numbers |
 | [docs/HOSTING.md](docs/HOSTING.md) | Every way to run it: your computer, Docker, a home server, a cloud server, and opening it from your phone with Tailscale, Cloudflare Tunnel or a reverse proxy |
 | [docs/CLOUD.md](docs/CLOUD.md) | Cloud host comparison and setup: Cloudflare Workers ($0/month), Render, Railway, Fly.io, and what any host needs |
 | [docs/UPDATING.md](docs/UPDATING.md) | Getting new versions: the update notice, `./update.sh`, updating from a ZIP ("Without git" — keep your `data/` folder!), automatic backups, going back |

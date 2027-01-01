@@ -8,8 +8,10 @@ import {
   app,
   BrowserWindow,
   dialog,
+  ipcMain,
   Menu,
   nativeImage,
+  net,
   Notification,
   session,
   shell,
@@ -27,6 +29,14 @@ import {
   resolveDesktopDataDir,
   startDesktopRuntime,
 } from './lib/launcher.js';
+import {
+  AddressError,
+  findDashboard,
+  hasLocalData,
+  normalizeDashboardAddress,
+  saveChoice,
+  startingChoice,
+} from './lib/connect.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_SLUG = 'danielaicc/live-financial-dashboard';
@@ -62,6 +72,9 @@ const APP_VERSION = readDesktopVersion();
 let mainWindow = null;
 let tray = null;
 let desktopRuntime = null;
+let shown = null; // The dashboard in the window: { origin, remote }.
+let connectWindow = null;
+let connectState = null;
 let resolvedDataDir = null;
 let isQuitting = false;
 let shutdownStarted = false;
@@ -79,7 +92,7 @@ if (!gotSingleInstanceLock) {
 }
 
 function openExternalSafe(url) {
-  const appOrigin = desktopRuntime?.origin ?? null;
+  const appOrigin = shown?.origin ?? null;
   if (isSafeExternalUrl(url, appOrigin)) {
     void shell.openExternal(url);
     return true;
@@ -127,8 +140,11 @@ function showMainWindow() {
     mainWindow.focus();
     return;
   }
-  if (desktopRuntime?.url) {
-    createMainWindow(desktopRuntime.url, desktopRuntime.origin);
+  if (connectWindow) {
+    connectWindow.show();
+    connectWindow.focus();
+  } else if (shown) {
+    createMainWindow();
   }
 }
 
@@ -242,13 +258,12 @@ function getMenuHandlers() {
   return {
     showDashboard: () => showMainWindow(),
     openInBrowser: () => {
-      if (desktopRuntime?.url) {
-        // The dashboard runs on loopback; open it directly in the user's browser.
-        void shell.openExternal(desktopRuntime.url);
-      }
+      // An address from our own runtime or one the person chose, never one from a page.
+      if (shown) void shell.openExternal(shown.origin);
     },
     syncBanksNow: () => void syncBanksNow(),
     openDataFolder: () => void openDataFolder(),
+    chooseDashboard: () => openConnectWindow({ address: shown?.remote ? shown.origin : '' }),
     toggleStartAtLogin: () => toggleStartAtLogin(),
     checkForUpdates: () => void checkForUpdates(),
     openGuide: () => openExternalSafe(DESKTOP_GUIDE_URL),
@@ -257,18 +272,19 @@ function getMenuHandlers() {
 }
 
 function rebuildMenus() {
-  const url = desktopRuntime?.url ?? null;
+  const url = shown?.origin ?? null;
+  const remote = Boolean(shown?.remote);
   const openAtLogin = getOpenAtLogin();
   const handlers = getMenuHandlers();
 
   const appMenu = Menu.buildFromTemplate(
-    buildMenuSpec({ url, openAtLogin, version: APP_VERSION, platform: process.platform, handlers })
+    buildMenuSpec({ url, remote, openAtLogin, version: APP_VERSION, platform: process.platform, handlers })
   );
   Menu.setApplicationMenu(appMenu);
 
   if (tray && !tray.isDestroyed()) {
     const trayMenu = Menu.buildFromTemplate(
-      buildTraySpec({ url, openAtLogin, version: APP_VERSION, handlers })
+      buildTraySpec({ url, remote, openAtLogin, version: APP_VERSION, handlers })
     );
     tray.setContextMenu(trayMenu);
   }
@@ -296,7 +312,8 @@ function createTray() {
   }
 }
 
-function createMainWindow(url, appOrigin) {
+function createMainWindow() {
+  const { origin: appOrigin, remote } = shown;
   const iconPath = path.join(__dirname, 'assets', 'icon.png');
   const win = new BrowserWindow({
     width: 1280,
@@ -335,7 +352,15 @@ function createMainWindow(url, appOrigin) {
   });
 
   win.on('close', (event) => {
-    if (isQuitting) return;
+    if (isQuitting || mainWindow !== win) return;
+    if (remote) {
+      // The other dashboard keeps itself up to date, so nothing has to stay running here.
+      if (process.platform !== 'darwin') {
+        event.preventDefault();
+        void gracefulQuit();
+      }
+      return;
+    }
     event.preventDefault();
     win.hide();
     if (!showedTrayNotice) {
@@ -356,9 +381,119 @@ function createMainWindow(url, appOrigin) {
     if (mainWindow === win) mainWindow = null;
   });
 
-  void win.loadURL(url);
+  if (remote) {
+    win.webContents.on('did-fail-load', (_event, code, _text, _url, isMainFrame) => {
+      if (!isMainFrame || code === -3) return; // -3: replaced by another page load.
+      openConnectWindow({
+        address: appOrigin,
+        error: 'Your dashboard did not answer. Check that it is running and that this computer is online, then try again.',
+      });
+      closeMainWindow();
+    });
+  }
+
+  win.loadURL(appOrigin).catch(() => {}); // did-fail-load handles it.
   mainWindow = win;
   return win;
+}
+
+function closeMainWindow() {
+  const win = mainWindow;
+  mainWindow = null;
+  win?.destroy();
+}
+
+/** Asks where the dashboard is: at the first start, from the menu, or when the chosen one does not answer. */
+function openConnectWindow({ address = '', error = null } = {}) {
+  connectState = { address, error, hasLocalData: hasLocalData(resolvedDataDir) };
+  if (connectWindow) {
+    connectWindow.reload();
+    connectWindow.show();
+    connectWindow.focus();
+    return;
+  }
+  const win = new BrowserWindow({
+    width: 620,
+    height: 760,
+    title: 'Personal Finance Dashboard',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'connect-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  connectWindow = win;
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.once('ready-to-show', () => win.show());
+  win.on('closed', () => {
+    if (connectWindow !== win) return;
+    connectWindow = null;
+    // Closed without choosing, and there is no dashboard to go back to.
+    if (!mainWindow && !isQuitting) void gracefulQuit();
+  });
+  void win.loadFile(path.join(__dirname, 'connect.html'));
+}
+
+function setUpConnectWindow() {
+  // Only the connect window may use these, never a dashboard page.
+  const handle = (channel, fn) =>
+    ipcMain.handle(channel, async (event, ...args) => {
+      if (!connectWindow || event.sender !== connectWindow.webContents) return { ok: false };
+      try {
+        return await fn(...args);
+      } catch (err) {
+        return { ok: false, error: err instanceof AddressError ? err.message : null };
+      }
+    });
+  const choose = async (choice) => {
+    saveChoice(app.getPath('userData'), choice);
+    await openDashboard(choice);
+    return { ok: true };
+  };
+  handle('connect:state', () => connectState);
+  handle('connect:here', () => choose({ address: null }));
+  handle('connect:address', async (typed) => {
+    const fetchImpl = (url, init) => net.fetch(url, init);
+    return choose({ address: await findDashboard(normalizeDashboardAddress(typed), { fetchImpl }) });
+  });
+}
+
+/** Shows the chosen dashboard, starting or stopping the one on this computer as needed. */
+async function openDashboard({ address }) {
+  closeMainWindow();
+  if (address) {
+    const running = desktopRuntime;
+    desktopRuntime = null;
+    await running?.stop();
+    shown = { origin: address, remote: true };
+  } else {
+    try {
+      desktopRuntime ??= await startDesktopRuntime({
+        dataDir: resolvedDataDir,
+        appRoot: resolveAppRoot({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          desktopDir: __dirname,
+        }),
+        loadDotenv: false,
+      });
+    } catch (err) {
+      await showStartupError(err);
+      return;
+    }
+    shown = { origin: desktopRuntime.origin, remote: false };
+  }
+  createMainWindow();
+  const asked = connectWindow;
+  connectWindow = null;
+  asked?.destroy();
+  if (!tray) createTray();
+  rebuildMenus();
 }
 
 async function gracefulQuit() {
@@ -453,21 +588,14 @@ if (gotSingleInstanceLock) {
         notifyUser('Data Folder Warning', warnings[0]);
       }
 
-      const appRoot = resolveAppRoot({
-        isPackaged: app.isPackaged,
-        resourcesPath: process.resourcesPath,
-        desktopDir: __dirname,
-      });
-
-      desktopRuntime = await startDesktopRuntime({
-        dataDir: resolvedDataDir,
-        appRoot,
-        loadDotenv: false,
-      });
-
-      createMainWindow(desktopRuntime.url, desktopRuntime.origin);
-      createTray();
-      rebuildMenus();
+      setUpConnectWindow();
+      const choice = startingChoice({ userDataPath: app.getPath('userData'), dataDir: resolvedDataDir });
+      if (choice) {
+        await openDashboard(choice);
+      } else {
+        openConnectWindow();
+        rebuildMenus();
+      }
     } catch (err) {
       await showStartupError(err);
     }

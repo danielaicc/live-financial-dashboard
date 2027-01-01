@@ -1,11 +1,14 @@
 // Opens a built desktop app the way a person would and checks that the
 // dashboard inside it really works: the server answers, reports the expected
-// version, has created its database, and is showing in the app's window.
+// version, has created its database, and is showing in the app's window. Then
+// it opens the app for the first time again, and has it show a dashboard that
+// runs somewhere else.
 //
 //   node scripts/smoke-test.mjs <path to the app's executable> [extra app arguments]
 //
 // Uses a temporary data folder, so it never touches real data.
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 const DESKTOP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const START_TIMEOUT_MS = 90_000;
 const PORT = 3000; // The app uses 3000 whenever it is free.
+const OTHER_PORT = 3999; // Stands in for a dashboard on another computer.
 const DEBUG_PORT = 9333; // Lets this check read what the app's window shows.
 
 const [executable, ...appArgs] = process.argv.slice(2);
@@ -82,10 +86,10 @@ async function getJson(url) {
   return res.ok ? res.json() : null;
 }
 
-/** Reads the text the app's window is showing. */
-async function readWindowText() {
+/** Runs JavaScript in the app's window whose address starts with `address`. Null when it is not open. */
+async function inWindow(address, expression) {
   const targets = await getJson(`http://127.0.0.1:${DEBUG_PORT}/json/list`);
-  const page = targets?.find((t) => t.type === 'page' && t.url.startsWith(`http://127.0.0.1:${PORT}/`));
+  const page = targets?.find((t) => t.type === 'page' && t.url.startsWith(address));
   if (!page) return null;
   const socket = new WebSocket(page.webSocketDebuggerUrl);
   try {
@@ -93,7 +97,7 @@ async function readWindowText() {
       const timer = setTimeout(() => reject(new Error('No answer from the window.')), 3_000);
       socket.onerror = () => reject(new Error('Could not read the window.'));
       socket.onopen = () =>
-        socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: 'document.body.innerText' } }));
+        socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression } }));
       socket.onmessage = (event) => {
         clearTimeout(timer);
         resolve(JSON.parse(event.data).result?.result?.value ?? null);
@@ -104,36 +108,76 @@ async function readWindowText() {
   }
 }
 
+function openApp(extraArgs, env) {
+  const app = spawn(executable, [`--remote-debugging-port=${DEBUG_PORT}`, ...extraArgs, ...appArgs], {
+    env: { ...process.env, UPDATE_CHECK: 'false', ...env },
+    stdio: 'inherit',
+    detached: process.platform !== 'win32',
+  });
+  app.once('error', (err) => {
+    app.spawnError = err;
+  });
+  return app;
+}
+
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-smoke-'));
+const firstStartDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pfd-smoke-first-'));
+const other = http.createServer((req, res) => {
+  if (req.url === '/healthz') {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ ok: true, app: 'personal-finance-dashboard', version: expectedVersion }));
+  } else {
+    res.setHeader('Content-Type', 'text/html');
+    res.end('<body>Dashboard from elsewhere</body>');
+  }
+});
 let child = null;
 let failure = null;
 try {
   await assertPortFree(PORT);
   await assertPortFree(DEBUG_PORT);
-  child = spawn(executable, [`--remote-debugging-port=${DEBUG_PORT}`, ...appArgs], {
-    env: { ...process.env, PFD_DATA_DIR: dataDir, UPDATE_CHECK: 'false' },
-    stdio: 'inherit',
-    detached: process.platform !== 'win32',
-  });
-  child.once('error', (err) => {
-    child.spawnError = err;
-  });
+  child = openApp([], { PFD_DATA_DIR: dataDir });
 
   const health = await waitFor(child, 'The dashboard answering', () => getJson(`http://127.0.0.1:${PORT}/healthz`));
   if (health.version !== expectedVersion) {
     throw new Error(`Expected version ${expectedVersion}, but the app reports ${health.version}.`);
   }
-  await waitFor(child, 'The dashboard showing in the window', async () => /overview/i.test((await readWindowText()) ?? ''));
+  await waitFor(child, 'The dashboard showing in the window', async () => /overview/i.test((await inWindow(`http://127.0.0.1:${PORT}/`, 'document.body.innerText')) ?? ''));
   if (!fs.readdirSync(dataDir).some((name) => name.endsWith('.db'))) {
     throw new Error('The app did not create its database.');
   }
   console.log(`OK: version ${health.version} opened, showed the dashboard in its window and created its database.`);
+
+  stopApp(child);
+  await sleep(2_000);
+  await assertPortFree(DEBUG_PORT);
+  await new Promise((resolve, reject) => {
+    other.once('error', reject);
+    other.listen(OTHER_PORT, '127.0.0.1', resolve);
+  });
+  child = openApp([`--user-data-dir=${firstStartDir}`], {});
+  await waitFor(child, 'The question where the dashboard is', () =>
+    inWindow('file:', `(() => {
+      if (!window.connect || !document.getElementById('form').onsubmit) return false;
+      document.getElementById('address').value = '127.0.0.1:${OTHER_PORT}';
+      document.getElementById('open').click();
+      return true;
+    })()`));
+  await waitFor(child, 'The other dashboard showing in the window', async () =>
+    /from elsewhere/.test((await inWindow(`http://127.0.0.1:${OTHER_PORT}/`, 'document.body.innerText')) ?? ''));
+  if (fs.existsSync(path.join(firstStartDir, 'data'))) {
+    throw new Error('The app started its own dashboard although another one was chosen.');
+  }
+  console.log('OK: on a first start, the app opened a dashboard that runs somewhere else.');
 } catch (err) {
   failure = err;
 } finally {
   if (child) stopApp(child);
   await sleep(1_000); // Windows releases the database file shortly after the app ends.
-  fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  other.close();
+  for (const dir of [dataDir, firstStartDir]) {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  }
 }
 
 if (failure) {
