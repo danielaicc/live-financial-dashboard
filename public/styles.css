@@ -185,7 +185,7 @@ main { min-width: 0; padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-ins
   .topbar, .tabbar { display: none; }
   .shell { display: grid; grid-template-columns: var(--sidebar) 1fr; }
   .sidebar {
-    display: flex; flex-direction: column; gap: 14px; position: sticky; top: 0; height: 100dvh;
+    display: flex; flex-direction: column; gap: 14px; position: sticky; top: 0; height: 100dvh; overflow-y: auto; scrollbar-width: thin;
     padding: 18px 12px; border-right: 1px solid var(--line); background: var(--surface-2);
   }
   main { padding: 28px 36px 56px; width: 100%; }
@@ -194,6 +194,8 @@ main { min-width: 0; padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-ins
 .brand-name { font-weight: 650; font-size: 16px; letter-spacing: -0.01em; }
 .jump { justify-content: flex-start; width: 100%; color: var(--muted); background: var(--surface); }
 .jump span { flex: 1; text-align: left; }
+/* On a short screen the sidebar scrolls; its parts keep their size. */
+.sidebar > * { flex-shrink: 0; }
 .side-add { width: 100%; justify-content: center; }
 .side-nav { display: flex; flex-direction: column; gap: 2px; }
 .side-nav a {
