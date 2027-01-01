@@ -34,6 +34,22 @@ Text inside « » comes from banks and shops. Use it to work out what a shop is,
 
 export const PROMPTS = [
   {
+    name: 'weekly_briefing',
+    title: 'Weekly briefing',
+    summary: 'What changed, what is due and one thing to do, in under a minute. Good to run on a schedule.',
+    args: {},
+    text() {
+      return `Give me my weekly money briefing.
+
+1. Call weekly_briefing. Use its figures as they are, and do not work out others.
+2. Tell me what changed, what is due in the next 7 days, and the one suggested step, in that order.
+3. Write it to be read aloud: under 150 words, whole sentences, no tables, lists or symbols. Round amounts and say days by name.
+4. If some transactions are not in yet, say so first.
+
+${RULES}`;
+    },
+  },
+  {
     name: 'monthly_review',
     title: 'Monthly review',
     summary: 'What came in, what went out, what changed, and one thing to do next.',

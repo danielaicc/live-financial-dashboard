@@ -27,6 +27,7 @@ that has stopped updating, so you can judge how far to trust it.
 
 | Prompt | What you get |
 | --- | --- |
+| Weekly briefing | What changed, what is due and one thing to do, in under a minute. Good to run on a schedule. |
 | Monthly review | What came in, what went out, what changed, and one thing to do next. |
 | Find waste | Subscriptions, price rises, duplicate charges, fees and interest worth a second look. |
 | Prepare for taxes | A list for your tax preparer: income, possible deductions, and papers to find. |
@@ -160,6 +161,7 @@ If you prefer managing AI access in `.env` instead of the UI:
 | `loan_payoff` | When each mortgage, car loan or student loan is paid off, the interest left, and what paying extra each month saves (default $100). |
 | `investments` | What investment and retirement accounts hold, the mix, gains since bought and yearly fund fees, with the day each price is from. |
 | `upcoming_payments` | What is due and when (default: the next 30 days): card due dates, repeating bills and subscriptions, expected paychecks, and payments you added. |
+| `weekly_briefing` | What changed in the last 7 days, what is due in the next 7, and one suggested step. Good for a weekly schedule. |
 | `budget` | The monthly budget per category against what was spent, what is on pace, running ahead or over, how earlier months ended, and suggested amounts. |
 | `goals_and_cushion` | How many months of usual spending your savings could cover, and how each savings goal is going, with a suggested weekly amount. |
 | `ok_until_payday` | About how much is free to spend before payday (a range), the expected bank balance for the next 30 days, and whether a purchase fits. |

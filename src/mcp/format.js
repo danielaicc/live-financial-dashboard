@@ -156,3 +156,25 @@ export function budgetSummary(b) {
   if (!names('over') && !names('ahead')) parts.push(b.is_current ? 'Everything is on pace.' : 'Every category stayed within its budget.');
   return parts.join(' ');
 }
+
+/**
+ * The weekly briefing as text. Its sentences were written with the names in
+ * them already labelled (see `name` in moneyBriefing).
+ */
+export function briefingText(b) {
+  if (b.state === 'empty') return 'There are no transactions yet, so there is nothing to report.';
+  const lines = [`What changed, ${b.from} to ${b.to}:`];
+  if (b.state === 'behind') lines.push("- This week's transactions are not in yet, so spending is not known.");
+  for (const c of b.changes) lines.push(`- ${c.title}. ${c.detail}`);
+  if (b.state === 'ready' && b.behind.length) {
+    lines.push(`- Spending may be higher: ${b.behind.map((a) => `${quoteUntrusted(a.name)} only goes up to ${a.through}`).join(', ')}.`);
+  }
+  lines.push('', `Due, ${b.due.from} to ${b.due.to}: ${b.due.title}. ${b.due.detail}`);
+  for (const i of [...b.due.items, ...b.due.income]) {
+    const amount = i.amount_cents == null ? 'amount not known yet' : `${i.amount_is_estimate ? 'about ' : ''}${formatMoney(i.amount_cents, i.currency)}`;
+    lines.push(`- ${i.date}: ${quoteUntrusted(i.name)}, ${amount}${i.direction === 'in' ? ' expected in' : ''}${i.status === 'overdue' ? ', overdue' : ''}${i.on_card ? ', charged to a card' : ''}`);
+  }
+  if (b.free) lines.push(b.free.text);
+  lines.push('', b.step ? `One suggested step: ${b.step.title}. ${[b.step.detail.replace(/\.$/, ''), b.step.tip].filter(Boolean).join('. ')}` : 'One suggested step: nothing needs doing this week.');
+  return lines.join('\n');
+}

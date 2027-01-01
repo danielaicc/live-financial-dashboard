@@ -116,6 +116,7 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
     const travVal = Math.max(60000, 184265 + Math.round(Math.sin(back * 0.9) * 55000));
     const cashVal = Math.max(120000, 312940 + Math.round(Math.cos(back * 0.7) * 40000));
     upsertSnap.run(checking, dt, chkVal, chkVal, null);
+    upsertSnap.run(carLoan, dt, 1420000 + back * 31000, null, null);
     upsertSnap.run(savings, dt, saveVal, saveVal, null);
     upsertSnap.run(home.id, dt, homeVal, null, null);
     upsertSnap.run(mortgage, dt, mortVal, null, null);

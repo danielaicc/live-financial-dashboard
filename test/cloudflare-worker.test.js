@@ -782,7 +782,7 @@ test('cloudflare worker controller: auth gating, APP_PASSWORD enforcement, APIs,
         makeReq('/mcp', { method: 'POST', headers: bearerHeaders, body: { jsonrpc: '2.0', id: 2, method: 'tools/list' } })
       )
     ).json();
-    assert.equal(listReply.result.tools.length, 22);
+    assert.equal(listReply.result.tools.length, 23);
     for (const { name } of listReply.result.tools) {
       const { result } = await (
         await ctrl.fetch(
