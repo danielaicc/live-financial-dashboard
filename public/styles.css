@@ -1894,3 +1894,13 @@ button.row-link.cat:hover { color: var(--accent-text); text-decoration: underlin
 .cal-bills small { font-size: 12.5px; }
 .sw-fill.c-income { background: var(--c-income); } .sw-fill.c-spend { background: var(--c-spend); }
 .sw-fill.c-interest { background: var(--c-interest); } .sw-fill.c-s1 { background: var(--s1); }
+
+/* ---------- This month next to a usual one (Reports) ---------- */
+.pace-text { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+.pace-text strong { color: var(--text); font-size: 16px; }
+.pace-text .neg { color: var(--neg); } .pace-text .pos { color: var(--pos); }
+.line-path.c-spend { stroke: var(--c-spend); stroke-width: 2; }
+.line-area.c-spend { fill: color-mix(in oklch, var(--c-spend) 12%, transparent); }
+.line-path.c-usual { stroke: var(--muted); stroke-width: 1.75; }
+.sw.c-usual, .line-end-dot.c-usual, .hover-dot.c-usual { background: var(--muted); fill: var(--muted); }
+.line-end-dot.c-spend, .hover-dot.c-spend { fill: var(--c-spend); }

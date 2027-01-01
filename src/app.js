@@ -112,6 +112,7 @@ import {
   upcomingPayments,
   updateScheduledPayment,
 } from './services/upcoming.js';
+import { spendingPace } from './services/pace.js';
 import { okUntilPayday } from './services/payday.js';
 import { BudgetError, budgetOverview, saveBudget } from './services/budget.js';
 import { moneyBriefing } from './services/briefing.js';
@@ -732,6 +733,11 @@ export function createApp({
 
   app.get('/api/report', (req, res) => {
     res.json(report(db, env, filterFromQuery(db, req.query)));
+  });
+
+  app.get('/api/spending-pace', (req, res) => {
+    const q = req.query;
+    res.json(spendingPace(db, env, { accountIds: resolveAccountIds(db, { accounts: q.accounts, group: q.group, scope: q.scope, person: q.person }) }));
   });
 
   app.get('/api/report.csv', (req, res) => {

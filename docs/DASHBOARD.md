@@ -206,6 +206,11 @@ account), and its latest transactions. **Edit** there changes its short name,
 who it belongs to, or hides it. On a laptop the same list stays in the menu, so
 any account is one press away from any page.
 
+**This month so far.** Reports opens on this month, with its spending drawn day
+by day next to a usual month: the average of the three full months before it.
+It says how much more or less you spent than usual by this day. Pick other
+dates, or a category or shop, and the chart by month is back.
+
 **Names & groups.** Give each card or account a short name ("Travel card",
 "Joint checking"); it is used everywhere, including your AI apps. Make groups
 like "Business cards" or "Household"; each group then appears in every
