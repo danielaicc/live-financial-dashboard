@@ -85,10 +85,11 @@
         <a href="#/transactions" data-section="transactions"><svg class="icon"><use href="#i-list"/></svg>Transactions</a>
         <a href="#/calendar" data-section="upcoming"><svg class="icon"><use href="#i-calendar"/></svg>Upcoming</a>
         <a href="#/budget" data-section="plan"><svg class="icon"><use href="#i-goal"/></svg>Plan</a>
-        <a href="#/cards" data-section="accounts"><svg class="icon"><use href="#i-cards"/></svg>Accounts</a>
+        <a href="#/accounts" data-section="accounts"><svg class="icon"><use href="#i-cards"/></svg>Accounts</a>
         <a href="#/reports" data-section="reports"><svg class="icon"><use href="#i-reports"/></svg>Reports</a>
         <a href="#/settings" data-section="settings"><svg class="icon"><use href="#i-settings"/></svg>Settings</a>
       </nav>
+      <nav id="side-accounts" class="side-accounts" aria-label="Your accounts" hidden></nav>
       <div class="side-foot">
         <a id="update-pill" class="badge update" href="#/settings" hidden>Update available</a>
         <span id="env-badge" class="badge"></span>
@@ -249,9 +250,9 @@
             <div class="section-head">
               <div>
                 <h2>Accounts</h2>
-                <p class="muted hint">Tap an account to inspect its live timeline and activity</p>
+                <p class="muted hint">Tap an account for its history and activity</p>
               </div>
-              <a href="#/cards" class="link-arrow">Manage<svg class="icon"><use href="#i-arrow"/></svg></a>
+              <a href="#/accounts" class="link-arrow">All accounts<svg class="icon"><use href="#i-arrow"/></svg></a>
             </div>
             <div id="ov-accounts" class="ov-accounts"></div>
           </section>
@@ -276,7 +277,7 @@
             <div id="ov-merchants" class="bars"></div>
           </section>
           <section class="widget" data-widget="cards" data-title="Cards" id="ov-cards-section">
-            <div class="section-head"><h2>Cards</h2><span class="muted hint">Tap a card to focus on it</span></div>
+            <div class="section-head"><h2>Cards</h2><span class="muted hint">Tap a card for its history and activity</span></div>
             <div id="ov-cards" class="card-list"></div>
           </section>
           <section class="widget" data-widget="credit" data-title="Credit">
@@ -704,9 +705,39 @@
       </div>
 
       <!-- CARDS & GROUPS -->
+      <div class="view" data-view="accounts" hidden>
+        <h1 class="sr-only">Accounts</h1>
+        <div id="ac-list" class="ac-list"></div>
+      </div>
+
+      <!-- ONE ACCOUNT (see accounts.js) -->
+      <div class="view" data-view="account" hidden>
+        <div class="page-head">
+          <div class="ac-heading"><h1 id="ac-title">Account</h1><p id="ac-sub" class="muted hint"></p></div>
+          <div class="head-actions">
+            <a href="#/import" id="ac-import" class="button ghost" hidden><svg class="icon" aria-hidden="true"><use href="#i-import"/></svg>Import a file</a>
+            <button type="button" id="ac-edit" class="ghost"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>Edit</button>
+          </div>
+        </div>
+        <section class="panel">
+          <div class="ac-top">
+            <div><p id="ac-label" class="balance-label"></p><p class="ac-figure"><strong id="ac-balance" class="num"></strong><span id="ac-delta" class="delta" hidden></span></p></div>
+            <div class="range-pills" id="ac-ranges" role="group" aria-label="History range">
+              <button type="button" data-days="30">30d</button><button type="button" data-days="90">90d</button><button type="button" data-days="365">1y</button><button type="button" data-days="all">All</button>
+            </div>
+          </div>
+          <div id="ac-chart" class="chart"></div>
+          <a id="ac-more" class="link-arrow" hidden></a>
+        </section>
+        <div id="ac-facts" class="stats panel" hidden></div>
+        <div class="section-head"><h2>Recent activity</h2><a id="ac-all" href="#/transactions" class="link-arrow" hidden></a></div>
+        <div id="ac-recent"></div>
+      </div>
+
+      <!-- NAMES, PEOPLE AND GROUPS -->
       <div class="view" data-view="cards" hidden>
         <div class="page-head">
-          <h1>Accounts &amp; groups</h1>
+          <h1>Names &amp; groups</h1>
           <div class="head-actions">
             <button type="button" id="cd-add-account" class="add-account-btn" data-add-account><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add account</span></button>
           </div>
@@ -912,7 +943,7 @@
         </section>
 
         <section class="panel">
-          <div class="section-head"><h2>Live credit factors</h2><a href="#/cards" class="link-arrow">Accounts &amp; groups<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+          <div class="section-head"><h2>Live credit factors</h2><a href="#/cards" class="link-arrow">Names &amp; groups<svg class="icon"><use href="#i-arrow"/></svg></a></div>
           <p class="muted lead">Calculated automatically from your connected credit cards — always matches Overview and Cards.</p>
           <div id="cr-live-stats" class="stats"></div>
           <div class="table-wrap"><table class="stack">
@@ -1180,7 +1211,7 @@
         </section>
         <section class="panel">
           <h2>Bank connections</h2>
-          <p class="muted lead">Rename any bank connection here to label it the way you recognize it. To rename individual cards or accounts, use <a href="#/cards">Accounts &amp; groups</a>.</p>
+          <p class="muted lead">Rename any bank connection here to label it the way you recognize it. To rename individual cards or accounts, use <a href="#/cards">Names &amp; groups</a>.</p>
           <ul id="connections" class="connections"></ul>
         </section>
         <section class="panel advanced-only" id="apr-section">
@@ -1281,7 +1312,7 @@
       <a href="#/overview" data-section="home"><svg class="icon"><use href="#i-overview"/></svg><span>Home</span></a>
       <a href="#/transactions" data-section="transactions"><svg class="icon"><use href="#i-list"/></svg><span>Transactions</span></a>
       <a href="#/calendar" data-section="upcoming"><svg class="icon"><use href="#i-calendar"/></svg><span>Upcoming</span></a>
-      <a href="#/cards" data-section="accounts"><svg class="icon"><use href="#i-cards"/></svg><span>Accounts</span></a>
+      <a href="#/accounts" data-section="accounts"><svg class="icon"><use href="#i-cards"/></svg><span>Accounts</span></a>
       <button type="button" popovertarget="more-sheet" data-more><svg class="icon"><use href="#i-more"/></svg><span>More</span></button>
     </nav>
   </div>
@@ -1449,6 +1480,7 @@
   <script src="/suggestions.js"></script>
   <script src="/bank-feeds.js"></script>
   <script src="/transactions.js"></script>
+  <script src="/accounts.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

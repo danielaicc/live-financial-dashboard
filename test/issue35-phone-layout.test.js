@@ -184,7 +184,7 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
       await cdp.evalJs(`document.getElementById('rp-filters-toggle').click()`);
     }
 
-    // 6. Accounts & groups + Loans + Import at 390px: disclosure summaries, checkboxes, small buttons >= 44px, zero overflow.
+    // 6. Names & groups + Loans + Import at 390px: disclosure summaries, checkboxes, small buttons >= 44px, zero overflow.
     await setViewport(390, 844, true);
     await goto(`${base}/#/cards`);
     await cdp.waitFor(`document.querySelectorAll('#cd-accounts tr').length > 0`);
@@ -194,7 +194,7 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
       checkboxH: document.querySelector('#cd-groups .check-list label')?.getBoundingClientRect().height || 44,
       saveBtnH: document.querySelector('#cd-groups button.small')?.getBoundingClientRect().height || 44,
     }))()`);
-    assert.equal(cards390.overflow, false, 'Accounts & groups must not overflow at 390px');
+    assert.equal(cards390.overflow, false, 'Names & groups must not overflow at 390px');
     assert.ok(cards390.newGroupH >= 44, `New group summary must be >= 44px (got ${cards390.newGroupH})`);
     assert.ok(cards390.checkboxH >= 44, `Group checkbox label must be >= 44px (got ${cards390.checkboxH})`);
     assert.ok(cards390.saveBtnH >= 44, `Group Save/Delete buttons must be >= 44px (got ${cards390.saveBtnH})`);

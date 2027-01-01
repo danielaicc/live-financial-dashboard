@@ -23,7 +23,7 @@ their section, and every page keeps its own address.
 | **Transactions** | Transactions, Categories |
 | **Upcoming** | Calendar, Until payday |
 | **Plan** | Budget, Goals |
-| **Accounts** | Accounts & groups, Investments, Assets & home, Loans & gifts, and Credit in Advanced view |
+| **Accounts** | All accounts with a page for each, Names & groups, Investments, Assets & home, Loans & gifts, and Credit in Advanced view |
 | **Reports** | Reports, and Interest & fees in Advanced view |
 | **Settings** | Banks & sync, Import, and Diagnostics where available |
 
@@ -190,12 +190,20 @@ Goals only keep count. They never move money at your bank.
 the yearly pace if the last 3 full months continue, each card's APR when the
 bank shares it, and every single charge.
 
-**Accounts & groups.** Give each card or account a short name ("Travel card",
+**All accounts.** Every account with its balance, under cash, cards,
+investments, property and loans, with a total for each. Press one for its own
+page: the balance now and over time, what matters for that kind of account
+(limit used, payment due and interest rate for a card, money in for a bank
+account), and its latest transactions. **Edit** there changes its short name,
+who it belongs to, or hides it. On a laptop the same list stays in the menu, so
+any account is one press away from any page.
+
+**Names & groups.** Give each card or account a short name ("Travel card",
 "Joint checking"); it is used everywhere, including your AI apps. Make groups
 like "Business cards" or "Household"; each group then appears in every
 account picker.
 
-**Yours, mine, ours.** On **Accounts & groups**, add the names of the people in
+**Yours, mine, ours.** On **Names & groups**, add the names of the people in
 your home and choose who each account belongs to: one person, or shared. A row
 of names then appears at the top of the pages. Press one to see only those
 accounts, on the Overview, Reports, Calendar, Until payday, Investments, loans

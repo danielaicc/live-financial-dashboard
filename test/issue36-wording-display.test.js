@@ -127,7 +127,7 @@ test('Issue #36 unit/API: categoryLabel, past-month insights, small-baseline dol
     const doc = fs.readFileSync(path.join(process.cwd(), 'docs/DASHBOARD.md'), 'utf8');
     assert.ok(!doc.includes('saved on the Mac'), 'docs/DASHBOARD.md must not say saved on the Mac');
     assert.ok(doc.includes('saved by the server'));
-    assert.ok(doc.includes('**Accounts & groups.**'));
+    assert.ok(doc.includes('**Names & groups.**'));
   } finally {
     db.close();
   }
@@ -237,11 +237,11 @@ test('Issue #36 browser: month clamping, as-of-today label, chart ticks & full-d
     assert.equal(hasSyncAction, false, 'Jump palette must omit Sync now when Plaid is disabled');
     await cdp.evalJs(`document.getElementById('palette').close()`);
 
-    // 7. Accounts & groups heading says "Accounts & groups".
+    // 7. Names & groups heading says "Names & groups".
     await goto(`${base}/#/cards`);
     await cdp.waitFor(`document.querySelector('.view[data-view="cards"]')?.hidden === false`);
     const cardsTitle = await cdp.evalJs(`document.querySelector('.view[data-view="cards"] h1').textContent.trim()`);
-    assert.equal(cardsTitle, 'Accounts & groups');
+    assert.equal(cardsTitle, 'Names & groups');
 
     // 8. Loans: note is displayed; refused repayment keeps dialog open with formatted $1,500.00 error & preserves typed amount; placeholder equals remaining balance.
     await goto(`${base}/#/loans`);

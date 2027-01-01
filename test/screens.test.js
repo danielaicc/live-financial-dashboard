@@ -33,6 +33,7 @@ const SCREENS = [
   { view: 'budget', ready: `document.querySelectorAll('#bg-lines .bg-bar').length === 6` },
   { view: 'goals', ready: `document.querySelectorAll('#gl-lines .bg-bar').length === 2 && document.querySelectorAll('#gl-working li').length === 5` },
   { view: 'interest', ready: `document.querySelectorAll('#in-cards tr').length > 0` },
+  { view: 'accounts', ready: `document.querySelectorAll('.ac-row').length > 0` },
   { view: 'cards', ready: `document.querySelectorAll('#cd-accounts tr').length > 0 && document.getElementById('cd-payoff-section')?.hidden === false` },
   { view: 'assets', ready: `document.querySelectorAll('#as-summary .stat').length > 0` },
   { view: 'credit', ready: `document.querySelectorAll('#cr-latest > *').length > 0 && document.querySelectorAll('#cr-live-stats .stat').length > 0` },
@@ -45,7 +46,7 @@ const SCREENS = [
 // Each page is reached the way a person would: its section in the menu, then its tab.
 const MENU = {
   home: ['overview', 'briefing'], transactions: ['transactions', 'categories'], upcoming: ['calendar', 'payday'], plan: ['budget', 'goals'],
-  accounts: ['cards', 'investments', 'assets', 'loans', 'credit'], reports: ['reports', 'interest'], settings: ['settings', 'import'],
+  accounts: ['accounts', 'cards', 'investments', 'assets', 'loans', 'credit'], reports: ['reports', 'interest'], settings: ['settings', 'import'],
 };
 async function openFromMenu(cdp, view) {
   const section = Object.keys(MENU).find((key) => MENU[key].includes(view));

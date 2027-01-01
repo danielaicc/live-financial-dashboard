@@ -184,7 +184,7 @@ Only while you let AI apps suggest changes:
 Tools that take `account` accept a card's short name, last 4 digits, bank
 name or id; `group` takes a group name, and `person` takes a person's
 name, `shared` or `none`. Set short names, groups and people in the web app's
-**Accounts & groups** page.
+**Names & groups** page.
 
 How the numbers work:
 
