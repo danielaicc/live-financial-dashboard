@@ -52,6 +52,7 @@
       <symbol id="i-calendar" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></symbol>
       <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
       <symbol id="i-budget" viewBox="0 0 24 24"><path d="M11 4a8.5 8.5 0 1 0 9 9h-9z"/><path d="M15 3.5A8.5 8.5 0 0 1 20.5 9H15z"/></symbol>
+      <symbol id="i-goal" viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h13l-3 4.5L18 13H5"/></symbol>
       <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
       <symbol id="i-undo" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></symbol>
       <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
@@ -83,6 +84,7 @@
         <a href="#/calendar" data-view="calendar"><svg class="icon"><use href="#i-calendar"/></svg>Calendar</a>
         <a href="#/payday" data-view="payday"><svg class="icon"><use href="#i-check"/></svg>Until payday</a>
         <a href="#/budget" data-view="budget"><svg class="icon"><use href="#i-budget"/></svg>Budget</a>
+        <a href="#/goals" data-view="goals"><svg class="icon"><use href="#i-goal"/></svg>Goals</a>
         <a href="#/interest" data-view="interest" class="advanced-only"><svg class="icon"><use href="#i-interest"/></svg>Interest &amp; fees</a>
         <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Accounts &amp; groups</a>
         <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
@@ -283,6 +285,10 @@
             <div class="section-head"><h2>Budget this month</h2><a href="#/budget" class="link-arrow">Budget<svg class="icon"><use href="#i-arrow"/></svg></a></div>
             <div id="ov-budget"><div class="skel"></div></div>
           </section>
+          <section class="widget" data-widget="goals" data-title="Goals and cushion">
+            <div class="section-head"><h2>Goals and cushion</h2><a href="#/goals" class="link-arrow">Goals<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+            <div id="ov-goals"><div class="skel"></div></div>
+          </section>
           <section class="widget" data-widget="upcoming" data-title="Upcoming payments">
             <div class="section-head"><h2>Upcoming payments</h2><a href="#/calendar" class="link-arrow">Calendar<svg class="icon"><use href="#i-arrow"/></svg></a></div>
             <ul id="ov-upcoming" class="upcoming"></ul>
@@ -407,6 +413,35 @@
         <section class="panel" id="bg-history-section" hidden>
           <h2>How each month ended</h2>
           <ul id="bg-history" class="bg-table"></ul>
+        </section>
+      </div>
+
+      <!-- GOALS AND CUSHION (see goals.js) -->
+      <div class="view" data-view="goals" hidden>
+        <div class="page-head">
+          <h1>Goals</h1>
+          <div class="head-actions"><button type="button" id="gl-add" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add a goal</button></div>
+        </div>
+        <p id="gl-currency" class="note" hidden></p>
+        <section class="panel" id="gl-cushion" aria-label="Your cushion"></section>
+        <section class="panel">
+          <h2>What you are saving for</h2>
+          <p id="gl-empty" class="muted" hidden>Nothing yet. Add a trip, a car or a deposit, and see how much to put aside each week.</p>
+          <ul id="gl-lines" class="bg-list"></ul>
+          <p id="gl-fit" class="gl-fit muted" hidden></p>
+        </section>
+        <section class="panel" id="gl-working-panel" hidden>
+          <h2>How the cushion was worked out</h2>
+          <ul id="gl-working" class="upcoming pd-working"></ul>
+          <ul id="gl-notes" class="pd-notes muted"></ul>
+          <div id="gl-accounts-wrap" hidden>
+            <h3>Accounts to count</h3>
+            <div id="gl-accounts" class="check-list"></div>
+          </div>
+        </section>
+        <section class="panel" id="gl-done-section" hidden>
+          <h2>Finished</h2>
+          <ul id="gl-done" class="bg-table"></ul>
         </section>
       </div>
 
@@ -1160,6 +1195,7 @@
       <a href="#/calendar" data-view="calendar" class="advanced-only"><svg class="icon"><use href="#i-calendar"/></svg>Calendar</a>
       <a href="#/payday" data-view="payday"><svg class="icon"><use href="#i-check"/></svg>Until payday</a>
       <a href="#/budget" data-view="budget"><svg class="icon"><use href="#i-budget"/></svg>Budget</a>
+      <a href="#/goals" data-view="goals"><svg class="icon"><use href="#i-goal"/></svg>Goals</a>
       <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
       <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
       <a href="#/investments" data-view="investments"><svg class="icon"><use href="#i-mark"/></svg>Investments</a>
@@ -1301,6 +1337,7 @@
   <script src="/investments.js"></script>
   <script src="/payday.js"></script>
   <script src="/budget.js"></script>
+  <script src="/goals.js"></script>
   <script src="/attention.js"></script>
   <script src="/look-after.js"></script>
   <script src="/categories.js"></script>

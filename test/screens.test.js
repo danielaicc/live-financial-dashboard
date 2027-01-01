@@ -29,6 +29,7 @@ const SCREENS = [
   { view: 'calendar', ready: `document.querySelectorAll('#cal-days button').length > 0 && document.querySelectorAll('#cal-recurring li').length > 0` },
   { view: 'payday', ready: `document.querySelectorAll('#pd-working li').length === 5 && Boolean(document.querySelector('#pd-chart svg'))` },
   { view: 'budget', ready: `document.querySelectorAll('#bg-lines .bg-bar').length === 6` },
+  { view: 'goals', ready: `document.querySelectorAll('#gl-lines .bg-bar').length === 2 && document.querySelectorAll('#gl-working li').length === 5` },
   { view: 'interest', ready: `document.querySelectorAll('#in-cards tr').length > 0` },
   { view: 'cards', ready: `document.querySelectorAll('#cd-accounts tr').length > 0 && document.getElementById('cd-payoff-section')?.hidden === false` },
   { view: 'assets', ready: `document.querySelectorAll('#as-summary .stat').length > 0` },
