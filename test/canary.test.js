@@ -24,6 +24,7 @@ import {
 } from './canary.js';
 import { correctionRouteCases } from './corrections-canary.js';
 import { goalRouteCases } from './goals-canary.js';
+import { peopleRouteCases } from './people-canary.js';
 import { CANARY_BACKUP_PASSPHRASE, folderRouteCases } from './folders-canary.js';
 import { bankFeedRouteCases, createCanaryBankFeed, FEED_SECRET } from './bank-feeds-canary.js';
 
@@ -349,6 +350,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
           ...goalRouteCases(db),
           'POST /api/budget': { expectedStatus: 200, body: { changes: [{ category: 'FOOD_AND_DRINK', amount: '400' }] }, failBody: { changes: [] } },
           ...correctionRouteCases(db),
+          ...peopleRouteCases(db),
           ...folderRouteCases(),
           ...bankFeedRouteCases(() => runtime.current.db),
           'GET /healthz': { expectedStatus: 200 },
@@ -798,7 +800,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 150, `expected all 150 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 154, `expected all 154 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

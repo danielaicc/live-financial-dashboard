@@ -9,6 +9,7 @@ const rangeText = (low, high) => (low === high ? `About ${money0(low)}` : `About
 /** The answer in one line, plus one line of context. */
 function paydayAnswer(p) {
   const old = p.accounts.filter((a) => a.counted && a.is_old);
+  if (p.state === 'no_accounts' && Household.person) return { text: `No checking account under ${Household.label()}`, sub: 'This needs the account pay goes into and bills come out of. Choose Everyone to see the whole household.' };
   if (p.state === 'no_accounts') return { text: 'Add a checking account to see this', sub: 'It needs the account your pay goes into and your bills come out of.', links: [['#/import', 'Import a bank file'], ['#/settings', 'Banks & sync']] };
   if (p.state === 'no_balance') return { text: 'A balance is missing', sub: 'Add the current balance of the account your bills come out of.', links: [['#/import', 'Add a balance']] };
   if (p.state === 'old_balance') {
@@ -122,12 +123,14 @@ function drawPaydayWorking(p) {
   if (p.late_income.length) notes.push(`Not counted until it arrives: ${listNames(p.late_income.map((i) => `${i.name}, expected ${shortDate(i.due_date)}`))}.`);
   if (p.other_income.length) notes.push(`Smaller income before then is not counted: ${listNames(p.other_income.map((i) => `${i.name} ${money0(i.amount_cents)}`))}.`);
   const elsewhere = p.accounts.filter((a) => !a.counted && a.balance_cents > 0);
-  if (elsewhere.length) notes.push(`Not counted: ${listNames(elsewhere.map((a) => a.name))}. You can change that under "Accounts to count".`);
+  if (elsewhere.length) notes.push(`Not counted: ${listNames(elsewhere.map((a) => a.name))}.${Household.person ? '' : ' You can change that under "Accounts to count".'}`);
+  if (p.typed_payments_left_out) notes.push('Payments you typed in yourself are not counted here, because they are not on anyone\'s account. Choose Everyone to include them.');
   $('pd-notes').replaceChildren(...notes.map((text) => h('li', { text })));
 }
 
 function drawPaydayAccounts(p) {
-  $('pd-accounts-wrap').hidden = p.accounts.length < 2;
+  // The saved choice is for the whole household, so it is made with Everyone picked.
+  $('pd-accounts-wrap').hidden = p.accounts.length < 2 || Boolean(Household.person);
   $('pd-accounts').replaceChildren(...p.accounts.map((a) => h('label', {},
     h('input', {
       type: 'checkbox', id: `pd-acct-${a.id}`, checked: a.counted,

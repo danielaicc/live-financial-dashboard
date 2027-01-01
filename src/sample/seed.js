@@ -1,5 +1,6 @@
 // Made-up data for the live demo and the README screenshots. Every bank,
 // merchant, person and number here is invented.
+import { addPeople, setAccountOwner } from '../services/people.js';
 import { addManualEntry, addRepayment } from '../services/manualEntries.js';
 import { saveGroup, setNickname } from '../services/accountSettings.js';
 import { addCreditFactors, addCreditScore } from '../services/creditProfile.js';
@@ -95,6 +96,11 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
     as_of_date: iso(new Date(+TODAY - 90 * 864e5)),
     notes: 'Refinance desk appraisal',
   }, { environment, today: todayIso });
+
+  const [alex, sam] = addPeople(db, ['Alex', 'Sam']);
+  for (const id of [retirement, travel]) setAccountOwner(db, id, alex.id);
+  for (const id of [cashback, carLoan]) setAccountOwner(db, id, sam.id);
+  for (const id of [checking, savings, mortgage, home.id]) setAccountOwner(db, id, 'shared');
 
   // 14 months of historical balance snapshots for Net Worth over time.
   const upsertSnap = db.prepare(
