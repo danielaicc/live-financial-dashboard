@@ -60,6 +60,8 @@ made-up data, nothing to install, and nothing you change is saved.
 | **Banks & sync:** connect your banks, then pick the accounts to add | **Import:** drop in bank files and check every line before anything is saved | **Categories:** fix one once and it stays fixed, for past and future transactions |
 | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/loans.png" width="260" alt="Loans and gifts">](https://danielaicc.github.io/live-financial-dashboard/tour/loans.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/budget.png" width="260" alt="Budget">](https://danielaicc.github.io/live-financial-dashboard/tour/budget.png) | [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/ai.png" width="260" alt="Suggestions from an AI app">](https://danielaicc.github.io/live-financial-dashboard/tour/ai.png) |
 | **Loans & gifts:** when each loan is paid off, and what paying extra saves | **Budget:** set in one press from what you usually spend | **AI suggestions:** your AI app suggests, and nothing changes until you approve |
+| [<img src="https://danielaicc.github.io/live-financial-dashboard/tour/investments.png" width="260" alt="Investments">](https://danielaicc.github.io/live-financial-dashboard/tour/investments.png) | | |
+| **Investments:** your mix, gains and what the funds cost you | | |
 
 It also fits a phone:
 

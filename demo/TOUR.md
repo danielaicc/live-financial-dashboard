@@ -52,7 +52,7 @@ request to the demo first, for made-up data the scene needs. A scene with
 ## Keeping it good
 
 - **One idea per scene, 4 to 8 seconds.** One short sentence of voiceover, two
-  at most. Keep the whole video under about 90 seconds: when it grows past
+  at most. Keep the whole video under about 100 seconds: when it grows past
   that, merge or drop a scene.
 - **Show the feature doing its job,** not its settings.
 - **Plain words.** Say what the person gets. No product or technical terms.

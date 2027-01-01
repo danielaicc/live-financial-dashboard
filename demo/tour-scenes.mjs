@@ -101,6 +101,15 @@ export const SCENES = [
     picture: 'Home value, mortgage and equity',
   },
   {
+    id: 'investments', view: 'investments',
+    title: 'See what you have invested',
+    text: 'Your mix, what you gained, and what the funds cost you.',
+    say: 'See how your investments are split, what you gained, and what the fees cost you.',
+    steps: [{ hold: 2.5 }, { scrollTo: '#inv-accounts' }, { hold: 2 }],
+    stillFirst: true,
+    picture: 'The mix, gains and yearly fund fees of a retirement account',
+  },
+  {
     id: 'settings', view: 'settings',
     title: 'Connect your banks',
     text: 'Paste one SimpleFIN token, then pick the accounts to add.',
