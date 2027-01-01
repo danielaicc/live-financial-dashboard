@@ -136,10 +136,10 @@ export function listRules(db) {
 
 /**
  * Works out again what the rules say, and saves only what changed. Limit it
- * with `importBatchId` or `providerIds` (bank transaction ids) after new
+ * with `importBatchId` or `providerIds` (bank transaction ids from `source`) after new
  * transactions arrive. Returns how many transactions now look different.
  */
-export function applyRules(db, { importBatchId = null, providerIds = null, transactionId = null } = {}) {
+export function applyRules(db, { importBatchId = null, source = 'plaid', providerIds = null, transactionId = null } = {}) {
   const rules = ruleRows(db);
   const where = [];
   const params = {};
@@ -148,7 +148,8 @@ export function applyRules(db, { importBatchId = null, providerIds = null, trans
     params.importBatchId = importBatchId;
   }
   if (providerIds != null) {
-    where.push(`source = 'plaid' AND provider_transaction_id IN (SELECT value FROM json_each(@providerIds))`);
+    where.push('source = @source AND provider_transaction_id IN (SELECT value FROM json_each(@providerIds))');
+    params.source = source;
     params.providerIds = JSON.stringify(providerIds);
   }
   if (transactionId != null) {

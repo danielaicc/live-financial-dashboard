@@ -104,6 +104,26 @@ export const PORTABLE_TABLES = Object.freeze([
     ]),
   },
   {
+    // The key to the feed itself is in settings, so it is never in a backup.
+    name: 'feed_accounts',
+    columns: Object.freeze([
+      'id',
+      'connection_id',
+      'provider_account_id',
+      'account_id',
+      'choice',
+      'name',
+      'institution',
+      'currency',
+      'balance_cents',
+      'balance_date',
+      'guessed_kind',
+      'owed_is_positive',
+      'history_done',
+      'created_at',
+    ]),
+  },
+  {
     name: 'balance_snapshots',
     columns: Object.freeze([
       'account_id',

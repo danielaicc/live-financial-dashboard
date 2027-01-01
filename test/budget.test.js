@@ -168,6 +168,9 @@ test('Simple view: set the suggested budget, change it, undo, go back a month', 
   const db = openDatabase(':memory:');
   seedDemo(db, { environment: 'production' });
   db.exec('DELETE FROM budgets');
+  // Early in a month the sample may have no food spending yet.
+  db.exec(`INSERT INTO transactions (account_id, source, provider_transaction_id, date, amount_cents, description, category_primary)
+    SELECT id, 'plaid', 'food-today', date('now', 'localtime'), -2500, 'Pretend Shop', 'FOOD_AND_DRINK' FROM accounts WHERE subtype = 'checking' LIMIT 1`);
   const app = createApp({ db, plaid: createFakePlaid({ env: 'production' }) });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));

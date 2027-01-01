@@ -351,7 +351,7 @@ test('browser: Simple summary card, Advanced Credit view, score add/edit/delete,
       document.getElementById('cr-add-score-btn').click();
       const f = document.getElementById('cr-score-form');
       f.score.value = '812';
-      f.as_of_date.value = '2026-12-18';
+      f.as_of_date.value = '${new Date().toISOString().slice(0, 10)}';
       f.bureau.value = 'experian';
       f.model.value = 'fico_8';
       f.source.value = 'BrowserTest';

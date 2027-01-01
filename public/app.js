@@ -3433,7 +3433,7 @@ async function loadStatus() {
       : inPractice
       ? 'Practice mode'
       : !status.plaidEnabled
-        ? 'Bank files only'
+        ? status.connections?.some((c) => c.provider !== 'plaid') ? 'Real accounts' : 'Bank files only'
         : isProd
           ? 'Real accounts'
           : 'Sandbox · test data';
@@ -4292,15 +4292,18 @@ async function renderSettings() {
     }
   }
 
+  await BankFeeds.refresh();
+
   const syncedText = (c) => `${plural(c.account_count, 'account')} · synced ${c.last_synced_at ? new Date(`${c.last_synced_at}Z`).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}`;
   $('plaid-off').hidden = status.plaidEnabled || Boolean(plaidSetupStatus);
   $('link-btn').hidden = !status.plaidEnabled;
   $('sync-btn').hidden = !status.plaidEnabled && !status.connections.length;
-  $('apr-section').hidden = !status.connections.length;
+  const plaidConnections = status.connections.filter((c) => c.provider === 'plaid');
+  $('apr-section').hidden = !plaidConnections.length;
   if (!status.connections.length && !status.plaidEnabled) {
     $('connections').replaceChildren(h('li', { class: 'empty' },
       h('strong', { text: 'No banks linked.' }),
-      h('span', { text: 'Follow the Plaid steps above, or add transactions from files your bank lets you download.' }),
+      h('span', { text: 'Use one of the ways above, or add transactions from files your bank lets you download.' }),
       h('button', { type: 'button', class: 'primary', onclick: () => go('import') }, icon('file'), 'Import bank files')));
   } else if (!status.connections.length) {
     $('connections').replaceChildren(h('li', { class: 'empty' },
@@ -4309,6 +4312,7 @@ async function renderSettings() {
       h('button', { type: 'button', class: 'primary', onclick: () => openLink() }, icon('plus'), 'Add account')));
   } else {
     $('connections').replaceChildren(...status.connections.map((c) => {
+      if (c.provider !== 'plaid') return BankFeeds.connectionRow(c, syncedText(c));
       const connName = c.display_name || c.institution_name || 'Unknown bank';
       const right = h('div', { class: 'conn-right' });
       const subtitle = c.nickname && c.institution_name && c.nickname !== c.institution_name
@@ -4452,7 +4456,7 @@ async function renderSettings() {
   }
   $('sync-btn').disabled = status.connections.length === 0;
 
-  $('apr-connections').replaceChildren(...(status.connections.length ? status.connections.map((c) => {
+  $('apr-connections').replaceChildren(...(plaidConnections.length ? plaidConnections.map((c) => {
     const right = h('div', { class: 'conn-right' });
     if (c.liabilities_status === 'ok') right.append(h('span', { class: 'status-pill', text: 'On' }));
     else if (c.liabilities_status === 'unavailable' || c.liabilities_status === 'not_enabled') right.append(h('span', { class: 'status-pill off', text: 'Not available' }));
@@ -5745,7 +5749,7 @@ function renderBackupsSection(data) {
     h('h2', { text: 'Backups & restore' }),
     h('p', {
       class: 'muted lead',
-      text: 'Download an encrypted backup of your accounts, transactions and bank connections, or restore from a backup file or local copy. Plaid keys and your sign-in password are never included in downloaded backups.',
+      text: 'Download an encrypted backup of your accounts, transactions and bank connections, or restore from a backup file or local copy. Bank keys and your sign-in password are never included in downloaded backups.',
     })
   );
 
@@ -6515,7 +6519,7 @@ async function syncNow(button) {
       const added = results.reduce((n, r) => n + (r.added || 0), 0);
       showMessage(failed.length
         ? `${plural(failed.length, 'connection')} had a problem; see Banks & sync.`
-        : `Synced. ${plural(added, 'new transaction')}.`, failed.length > 0);
+        : [`Synced. ${plural(added, 'new transaction')}.`, ...results.map((r) => r.note).filter(Boolean)].join(' '), failed.length > 0);
     } catch (err) {
       showMessage(err.message, true);
     } finally {
@@ -7116,8 +7120,8 @@ async function showRealBankAgreementDialog() {
 
   const preferredWay = chooseLinkWay();
   const altWay = preferredWay === 'hosted' ? 'embedded' : 'hosted';
-  const needsReauth = (status.connections || []).filter((c) => c.status === 'needs_reauth');
-  const linked = (status.connections || []).map((c) => c.display_name || c.institution_name).filter(Boolean);
+  const needsReauth = (status.connections || []).filter((c) => c.provider === 'plaid' && c.status === 'needs_reauth');
+  const linked = (status.connections || []).filter((c) => c.provider === 'plaid').map((c) => c.display_name || c.institution_name).filter(Boolean);
 
   return new Promise((resolve) => {
     let settled = false;
@@ -7474,7 +7478,7 @@ function paletteSource() {
   report('Last 12 months', { range: 'last_12m' });
   report('Every interest charge and fee', { range: 'last_12m', type: 'interest_fees' });
   report('Income this year', { range: 'ytd', type: 'income' });
-  if (status?.plaidEnabled && status?.connections?.length) {
+  if (status?.connections?.some((c) => status.plaidEnabled || c.provider !== 'plaid')) {
     add('Actions', 'Sync now', 'sync', () => syncNow());
     add('Actions', 'Pull full bank history', 'sync', () => pullFullHistory(), { keywords: 'backfill timeline transactions plaid history' });
   }
@@ -7484,7 +7488,7 @@ function paletteSource() {
   }
   add('Actions', 'Export transactions (CSV)', 'download', () => triggerCsvDownload(), { keywords: 'export csv download spreadsheet transactions report' });
   add('Actions', 'Add a transaction by hand', 'plus', () => openTypedTransaction(), { keywords: 'cash manual spent expense' });
-  add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid connect' });
+  add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid simplefin connect' });
   if (versionInfo?.checking) add('Actions', 'Check for updates', 'info', () => checkForUpdatesNow(), { keywords: 'version release upgrade' });
   add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });
   add('Actions', 'Add a bill or payment', 'calendar', () => { go('calendar'); setTimeout(() => editScheduled(), 50); }, { keywords: 'upcoming due recurring subscription' });
