@@ -1671,3 +1671,31 @@ button.row-link.cat:hover { color: var(--accent-text); text-decoration: underlin
 #bank-feeds-panel .wizard-steps { margin-bottom: 14px; }
 #bank-feeds-panel .wizard-step-head { flex-wrap: nowrap; }
 #bank-feeds-panel td { white-space: normal; vertical-align: top; }
+
+/* Yours, mine, ours (household.js) */
+.who-bar { margin-bottom: 16px; }
+.who-pick { display: inline-flex; max-width: 100%; overflow-x: auto; padding: 3px; gap: 2px; border-radius: 10px; background: var(--surface-3); scrollbar-width: none; }
+.who-pick::-webkit-scrollbar { display: none; }
+.who-pick button { flex: none; height: 32px; padding: 0 14px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 13.5px; font-weight: 550; box-shadow: none; }
+.who-pick button:hover { background: color-mix(in oklch, var(--surface) 60%, transparent); color: var(--text); }
+.who-pick button.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px oklch(0 0 0 / 0.08); }
+.who-bar.on .who-pick button.active { background: var(--accent); color: var(--on-accent); }
+.who-bar .hint { margin: 6px 2px 0; }
+.who-bar .hint:empty { display: none; }
+.who-split { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.who-split button { display: inline-flex; align-items: baseline; gap: 8px; height: auto; min-height: 34px; padding: 6px 12px; font-size: 13.5px; }
+.who-split button span { color: var(--muted); }
+.who-split .hint { flex-basis: 100%; margin: 0; }
+.pp-list { display: grid; gap: 8px; }
+.pp-list:not(:empty) { margin-bottom: 14px; }
+.pp-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pp-row input { width: 220px; max-width: 100%; }
+.pp-form, .pp-names { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.owner-select { min-width: 120px; }
+@media (max-width: 720px) {
+  .who-pick { display: flex; }
+  .who-pick button, .who-split button { min-height: 44px; }
+  .pp-names, .pp-names .field { flex: 1 1 100%; }
+  .pp-row { flex-wrap: nowrap; min-width: 0; }
+  .pp-row input { flex: 1; width: 0; min-width: 0; }
+}

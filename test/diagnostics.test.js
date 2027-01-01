@@ -38,6 +38,7 @@ import {
 } from './canary.js';
 import { correctionRouteCases } from './corrections-canary.js';
 import { goalRouteCases } from './goals-canary.js';
+import { peopleRouteCases } from './people-canary.js';
 import { folderRouteCases } from './folders-canary.js';
 import { bankFeedRouteCases, createCanaryBankFeed, FEED_SECRET } from './bank-feeds-canary.js';
 import { createCdpClient, requireChrome } from './cdp-helper.js';
@@ -985,6 +986,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           ...goalRouteCases(db),
           'POST /api/budget': { expectedStatus: 200, body: { changes: [{ category: 'FOOD_AND_DRINK', amount: '400' }] }, failBody: { changes: [] } },
           ...correctionRouteCases(db),
+          ...peopleRouteCases(db),
           ...folderRouteCases(),
           ...bankFeedRouteCases(() => runtime.current.db),
           'GET /healthz': { expectedStatus: 200 },
@@ -1453,7 +1455,7 @@ test('PR-11 canary & redaction proof (Invariant I1, I2, D6): planted secrets, to
           },
         },
       });
-      assert.equal(routeCount, 151, `expected exact count of registered routes via runtime (got ${routeCount})`);
+      assert.equal(routeCount, 155, `expected exact count of registered routes via runtime (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

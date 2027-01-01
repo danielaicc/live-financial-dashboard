@@ -56,6 +56,7 @@ const instructionText = (canSuggest) => `The owner's personal finance data, from
 - When asked to "show my dashboard" or for the big picture, call show_dashboard.
 - For questions, prefer the specific tools: spending_by_category, search_transactions, cash_flow, list_accounts, balance_history, net_worth_breakdown, list_properties, credit_profile, list_manual_entries, data_status.
 - Cards have short names (nicknames) and the owner can group accounts (e.g. "Business cards"). Tools that take \`account\` accept a nickname, the last 4 digits, the bank name or an id; \`group\` takes a group name.
+- Accounts can be labelled as one person's or shared. For "my", "my partner's" or "our" money, use the \`person\` input where a tool has one, and the names in list_accounts (belongs_to, by_person). Ask who is who if it is not clear.
 - For credit cards (balance, limit, how much of the limit is used, APR, minimum payment, due date, interest paid), call card_details. For credit scores, score trend, live utilization, and credit-report factors, call credit_profile. For interest and fees over time, call interest_report. For any filtered report over dates, accounts, groups, categories or types (spending, income, interest, fees, transfers), call report.
 - For mortgages, car loans and student loans (payoff date, interest left, what an extra payment saves), call loan_payoff.
 - For what investment and retirement accounts hold, the mix, gains and fund fees, call investments. Say which day the prices are from, and do not recommend buying or selling.
@@ -95,10 +96,10 @@ export const toolCatalog = (db) =>
 export const promptCatalog = (db, today = localDate()) =>
   (db ? promptsFor(db) : PROMPTS).map((p) => ({ name: p.name, title: p.title, summary: p.summary, text: p.text({}, today) }));
 
-/** Turns `account` (nickname, last 4, bank name or id) and `group` into account ids. */
+/** Turns `account` (nickname, last 4, bank name or id), `group` and `person` into account ids. */
 function accountPicker(db, environment) {
-  return ({ account, group, cards_only: cardsOnly } = {}) => {
-    const ids = resolveAccountIds(db, { group, scope: cardsOnly && !account && !group ? 'cards' : undefined });
+  return ({ account, group, person, cards_only: cardsOnly } = {}) => {
+    const ids = resolveAccountIds(db, { group, person, scope: cardsOnly && !account && !group ? 'cards' : undefined });
     if (account == null || account === '') return ids;
     const q = String(account).trim().toLowerCase();
     const hits = accountsDetailed(db, environment).filter((a) =>

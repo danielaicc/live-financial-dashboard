@@ -115,6 +115,7 @@ async function renderInvestments() {
   if (seq !== invSeq) return;
   const any = o.accounts.length > 0;
   $('inv-empty').hidden = any;
+  $('inv-empty').querySelector('h2').textContent = Household.person ? `No investments under ${Household.label()} yet` : 'See what you own, and what it costs you';
   $('inv-stats').hidden = !any;
   $('inv-stats').replaceChildren(...investmentStats(o));
   const listed = o.accounts.some((a) => a.holdings.length);
@@ -134,7 +135,11 @@ let investmentAccountsNow = [];
 
 async function afterInvestmentChange(message, focusKey) {
   showMessage(message);
+  const before = new Set(meta.accounts.map((a) => a.id));
   await loadMeta();
+  const added = meta.accounts.filter((a) => !before.has(a.id));
+  for (const a of added) await Household.claim(a.id);
+  if (added.length && Household.person) await loadMeta();
   await renderInvestments();
   (focusKey && document.querySelector(`[data-focus-key="${focusKey}"]`) || $('inv-add')).focus();
 }

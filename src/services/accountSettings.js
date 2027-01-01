@@ -3,6 +3,7 @@
  * ("Travel card", "Joint checking") and groups ("Business cards", "Household").
  * Used by the web app's card picker, reports and the AI connector.
  */
+import { accountIdsOf } from './people.js';
 
 export class SettingsError extends Error {}
 
@@ -94,9 +95,10 @@ export function deleteGroup(db, id) {
 /**
  * Turns a selection into a list of account ids, or null for "everything".
  * `accounts` is a list or comma string of ids; `group` a group id or name;
- * `scope` is 'all' | 'cards' | 'cash'.
+ * `scope` is 'all' | 'cards' | 'cash'. `person` (see people.js) then keeps
+ * only the accounts of that selection with that label.
  */
-export function resolveAccountIds(db, { accounts, group, scope } = {}) {
+export function resolveAccountIds(db, { accounts, group, scope, person } = {}) {
   let ids = null;
   const add = (list) => {
     ids = [...new Set([...(ids ?? []), ...list])];
@@ -116,5 +118,9 @@ export function resolveAccountIds(db, { accounts, group, scope } = {}) {
   }
   if (scope === 'cards') add(db.prepare("SELECT id FROM accounts WHERE type = 'credit' AND is_hidden = 0").pluck().all());
   if (scope === 'cash') add(db.prepare("SELECT id FROM accounts WHERE type = 'depository' AND is_hidden = 0").pluck().all());
+  if (person != null && person !== '') {
+    const own = accountIdsOf(db, person);
+    ids = ids ? ids.filter((id) => own.includes(id)) : own;
+  }
   return ids;
 }

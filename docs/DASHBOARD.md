@@ -173,6 +173,18 @@ bank shares it, and every single charge.
 like "Business cards" or "Household"; each group then appears in every
 account picker.
 
+**Yours, mine, ours.** On **Accounts & groups**, add the names of the people in
+your home and choose who each account belongs to: one person, or shared. A row
+of names then appears at the top of the pages. Press one to see only those
+accounts, on the Overview, Reports, Calendar, Until payday, Investments, loans
+and the rest. The Overview also shows each person's part of the net worth.
+
+- The budget, goals, weekly briefing, credit profile and categories always cover everyone.
+- Money owed to people and payments you typed in are not on an account, so they
+  only show under **Everyone**.
+- Each new tab starts at **Everyone**.
+- Labels are for looking, not for privacy: everyone who signs in sees everything.
+
 **Investments.** What each investment or retirement account holds, the mix of
 stocks, bonds and cash, how much it gained since you bought it, and what the
 funds charge a year. Holdings arrive in one of three ways:
@@ -289,7 +301,8 @@ recognized, and how duplicates are avoided.
 - API: `GET /api/overview`, `/api/report`, `/api/report.csv`, `/api/interest`,
   `/api/meta`; `POST /api/accounts/:id/nickname`, `/api/groups`,
   `/api/groups/:id/update`, `/api/groups/:id/delete`. Selection params:
-  `accounts=1,2`, `group=<id or name>`, `scope=cards|cash`.
+  `accounts=1,2`, `group=<id or name>`, `scope=cards|cash`,
+  `person=<id or name>|shared|none`.
 - Page: `public/app.js` (views and hash routing), `public/charts.js` (SVG
   charts, no libraries), `public/styles.css`.
 - Imports: `src/services/imports.js` (readers, account guess, categories,
@@ -302,6 +315,9 @@ recognized, and how duplicates are avoided.
   by amount.
 - Weekly briefing: `src/services/briefing.js` (the rules and the wording),
   `public/briefing.js`, tests in `test/briefing.test.js`.
+- People: `src/services/people.js`, `public/household.js` (the filter; a new page
+  or route that takes `person` is added to its lists), tests in
+  `test/people.test.js`.
 - Budget: `src/services/budget.js`, `public/budget.js`, tests in
   `test/budget.test.js`.
 - Goals and cushion: `src/services/goals.js`, `public/goals.js`, tests in

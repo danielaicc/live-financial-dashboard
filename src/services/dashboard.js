@@ -130,12 +130,13 @@ const RECONSTRUCTABLE_GROUPS = new Set(['cash', 'credit_cards', 'loans']);
  * account's timeline spans as far back as its transaction history rather than
  * starting only on the day the account was added.
  */
-export function balanceHistoryDetailed(db, environment, { days = 90, accountId, manual = null, today = localDate() } = {}) {
+export function balanceHistoryDetailed(db, environment, { days = 90, accountId, accountIds = null, manual = null, today = localDate() } = {}) {
   const filterId = accountId != null && accountId !== '' ? Number(accountId) : null;
-  const accounts = listAccounts(db, environment).filter((a) => filterId == null || a.id === filterId);
+  const accounts = listAccounts(db, environment).filter((a) =>
+    (filterId == null || a.id === filterId) && (!accountIds || accountIds.includes(a.id)));
   const ids = accounts.map((a) => a.id);
   const owedToPeopleCents =
-    filterId == null && manual ? manual.manualEntriesSummary(db)?.loansOutstandingCents ?? 0 : 0;
+    filterId == null && !accountIds && manual ? manual.manualEntriesSummary(db)?.loansOutstandingCents ?? 0 : 0;
 
   if (!ids.length) {
     return {

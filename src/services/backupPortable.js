@@ -291,6 +291,14 @@ export const PORTABLE_TABLES = Object.freeze([
     columns: Object.freeze(['group_id', 'account_id']),
   },
   {
+    name: 'people',
+    columns: Object.freeze(['id', 'name', 'created_at']),
+  },
+  {
+    name: 'account_owners',
+    columns: Object.freeze(['account_id', 'person_id']),
+  },
+  {
     name: 'manual_entries',
     columns: Object.freeze([
       'id',
