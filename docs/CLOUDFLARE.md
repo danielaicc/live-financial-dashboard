@@ -157,6 +157,21 @@ The **Deploy to Cloudflare** button gives you your own copy of this repository, 
 2. Choose **Sync upstream updates (PR)** and click **Run workflow**. It also runs by itself every Monday.
 3. It fetches the newest release, checks that `npm run cf:build` works, and opens a pull request. Merge it, and Cloudflare rebuilds and redeploys your Worker. Your data stays in `FinanceDashboardDO`.
 
+### If the update shows a red cross
+
+Copies made before version 1.6.0 have an update workflow that can fail. It cannot repair itself, because GitHub does not let a workflow change workflow files. Replace it once:
+
+1. Open [the new version of the file](https://raw.githubusercontent.com/danielaicc/live-financial-dashboard/main/.github/workflows/sync-upstream-pr.yml), then select and copy all of it.
+2. In your copy on GitHub, open `.github/workflows/sync-upstream-pr.yml` and click the pencil (**Edit this file**).
+3. Replace everything with what you copied, and click **Commit changes**.
+4. Run the workflow again, as above.
+
+From then on it always uses the newest update steps. Your dashboard keeps working on its current version in the meantime.
+
+If you changed files of the app yourself, the run may stop and name the files that need merging by hand.
+
+### Forks
+
 If you made your copy with GitHub's **Fork** button instead, open it on GitHub and click **Sync fork → Update branch**.
 
 New database migrations in `src/db/migrations/` run automatically on the first request after deploy.

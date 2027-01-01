@@ -90,7 +90,8 @@ gives you direct links to update in a couple of clicks:
 - **Cloudflare Workers:** open your copy on GitHub, go to **Actions**, and run
   **Sync upstream updates (PR)** (it also checks weekly), then merge the pull
   request it opens. The Deploy to Cloudflare button makes a copy, not a fork,
-  so there is no **Sync fork** button.
+  so there is no **Sync fork** button. Red cross? See
+  [If the update shows a red cross](CLOUDFLARE.md#if-the-update-shows-a-red-cross).
 - **Railway forks:** click **Sync on GitHub** and use GitHub's **Sync fork →
   Update branch** button, or run the same workflow.
 - Either way, your host rebuilds automatically and keeps your database.
