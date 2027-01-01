@@ -262,7 +262,7 @@ function cardsNearLimit(db, accounts, today) {
 }
 
 /** The biggest one-off charge of the week, if nothing in the 3 months before it comes close. */
-function largeCharges(db, environment, accounts, items, today) {
+function largeCharges(db, environment, accounts, items, today, accountIds) {
   const currency = mainCurrency(accounts); // amounts in others can't be compared
   const regular = new Set(items.filter((i) => i.transaction_id != null).map((i) => i.transaction_id));
   const from = addDays(today, -(LARGE_COMPARE_DAYS + LARGE_NEW_DAYS));
@@ -279,7 +279,7 @@ function largeCharges(db, environment, accounts, items, today) {
         ORDER BY cents DESC, t.date DESC, t.id`
     )
     .all({ environment, currency, from, today })
-    .filter((t) => !regular.has(t.id));
+    .filter((t) => !regular.has(t.id) && (!accountIds || accountIds.includes(t.account_id)));
   const top = charges[0];
   if (!top || top.cents < LARGE_CENTS || daysBetween(top.date, today) > LARGE_NEW_DAYS) return [];
   const before = charges.find((t) => daysBetween(t.date, today) > LARGE_NEW_DAYS);
@@ -358,23 +358,25 @@ function budgetsOver(db, environment, today) {
 /**
  * Everything that needs attention now, most pressing first. `folders`
  * ({ backup, bank_files }) is what the weekly backup and the watched folder
- * report, where the app runs on a computer with folders.
+ * report, where the app runs on a computer with folders. `accountIds` keeps
+ * only what is about those accounts, plus what is about the app itself; the
+ * budget covers everyone, so it is left out then.
  */
-export function needsAttention(db, environment, { today = localDate(), folders = null } = {}) {
+export function needsAttention(db, environment, { today = localDate(), folders = null, accountIds = null } = {}) {
   assertDate(today, 'today');
   const saved = readSaved(db);
-  const accounts = accountsDetailed(db, environment, { today });
+  const accounts = accountsDetailed(db, environment, { today }).filter((a) => !accountIds || accountIds.includes(a.id));
   const { items, recurring } = upcomingPayments(db, environment, {
-    from: addDays(today, -(LARGE_COMPARE_DAYS + LARGE_NEW_DAYS)), to: addDays(today, COVER_DAYS), today,
+    from: addDays(today, -(LARGE_COMPARE_DAYS + LARGE_NEW_DAYS)), to: addDays(today, COVER_DAYS), today, accountIds,
   });
   const found = {
     bill_due: () => billsDue(items, today),
     low_balance: () => lowBalances(db, accounts, items, saved.low_balance_cents, today),
     bank: () => [...banksBehind(listConnectionsWithLiabilities(db, environment), today), ...oldBalances(accounts)],
     price_rise: () => priceRises(recurring, today),
-    budget: () => budgetsOver(db, environment, today),
+    budget: () => (accountIds ? [] : budgetsOver(db, environment, today)),
     card_limit: () => cardsNearLimit(db, accounts, today),
-    large_charge: () => largeCharges(db, environment, accounts, items, today),
+    large_charge: () => largeCharges(db, environment, accounts, items, today, accountIds),
     suggestion: () => suggestionsWaiting(db, today),
     backup: () => backupProblem(folders.backup),
     bank_files: () => newBankFiles(folders.bank_files),

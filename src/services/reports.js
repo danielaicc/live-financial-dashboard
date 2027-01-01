@@ -16,6 +16,7 @@ import { LIABILITIES_STATUS_TEXT } from './liabilities.js';
 import { explainPlaidError } from '../plaid/errors.js';
 import { displayName, listGroups } from './accountSettings.js';
 import { toCheck } from './corrections.js';
+import { NOT_LABELLED, accountOwners, listPeople, ownerLabels } from './people.js';
 import { formatMoney, inCurrency, leftOutAccounts, mainCurrency } from './currency.js';
 import {
   CORRECTED_TRANSACTIONS,
@@ -94,6 +95,7 @@ const withSums = (r) => ({
 /** Accounts with balance, nickname, display name, groups and card details. */
 export function accountsDetailed(db, environment, { includeHidden = false, today } = {}) {
   const groups = listGroups(db);
+  const owners = accountOwners(db);
   const details = new Map(db.prepare('SELECT * FROM credit_card_details').all().map((d) => [d.account_id, d]));
   const conns = new Map(listConnectionsWithLiabilities(db, environment).map((c) => [c.id, c]));
   return listAccounts(db, environment, { includeHidden }).map((a) => {
@@ -117,6 +119,7 @@ export function accountsDetailed(db, environment, { includeHidden = false, today
       group: accountGroup(a),
       is_card: isCard,
       groups: groups.filter((g) => g.account_ids.includes(a.id)).map((g) => ({ id: g.id, name: g.name })),
+      owner: owners.get(a.id) ?? null, // { key, name }; see people.js
       balance_cents: a.current_cents,
       available_cents: a.available_cents,
       credit_limit_cents: limit,
@@ -471,8 +474,11 @@ const TIMELINE_RECONSTRUCT_GROUPS = new Set(['cash', 'credit_cards', 'loans']);
  * live rolling 30-day cash flow, all accounts with timeline coverage, latest
  * activity, 12-month trend, upcoming payments, sync freshness, and actionable
  * insights (plus calendar-month fields for backward compatibility).
+ * `ownerAccountIds` are the accounts behind one label (people.js), if the
+ * person is filtering by one: the balance sheet is then for those, not for the
+ * whole household.
  */
-export function overview(db, environment, { month, accountIds = null, manual = null, today = localDate() } = {}) {
+export function overview(db, environment, { month, accountIds = null, ownerAccountIds = null, manual = null, today = localDate() } = {}) {
   const thisMonth = month ? assertMonth(month) : currentMonth(today);
   const lastMonth = shiftMonth(thisMonth, -1);
   const all = accountsDetailed(db, environment, { today });
@@ -480,8 +486,8 @@ export function overview(db, environment, { month, accountIds = null, manual = n
   const currency = mainCurrency(selected);
   const manualSummary = manual ? manual.manualEntriesSummary(db) : null;
   const sheet = balanceSheet(
-    all.map((a) => ({ ...a, current_cents: a.balance_cents, institution_name: a.institution })),
-    manualSummary?.loansOutstandingCents ?? 0
+    all.filter((a) => !ownerAccountIds || ownerAccountIds.includes(a.id)).map((a) => ({ ...a, current_cents: a.balance_cents, institution_name: a.institution })),
+    ownerAccountIds ? 0 : manualSummary?.loansOutstandingCents ?? 0
   );
   const selectedSheet = balanceSheet(
     selected.map((a) => ({ ...a, current_cents: a.balance_cents, institution_name: a.institution })),
@@ -659,6 +665,7 @@ export function overview(db, environment, { month, accountIds = null, manual = n
     currency,
     left_out_accounts: leftOutAccounts(selected, currency),
     balance_sheet: sheet,
+    by_person: accountIds ? [] : netWorthByPerson(db, all),
     selection,
     this_month: {
       ...pick(cur.summary),
@@ -687,6 +694,29 @@ export function overview(db, environment, { month, accountIds = null, manual = n
   result.insights = insights(result);
   result.live_insights = liveInsights(result);
   return result;
+}
+
+/**
+ * Each label's share of net worth, for a household that uses labels. Adds up
+ * to the net worth of `accounts` (from accountsDetailed), in one currency.
+ * Money owed to people belongs to no account, so it is in none of them.
+ */
+export function netWorthByPerson(db, accounts) {
+  if (!listPeople(db).length) return [];
+  const currency = mainCurrency(accounts);
+  return ownerLabels(db)
+    .map((label) => {
+      const own = accounts.filter((a) => (a.owner?.key ?? NOT_LABELLED) === label.key);
+      const sheet = balanceSheet(own.map((a) => ({ ...a, current_cents: a.balance_cents })), 0, currency);
+      return {
+        ...label,
+        account_count: own.length,
+        total_assets_cents: sheet.total_assets_cents,
+        total_debt_cents: sheet.total_debt_cents,
+        net_worth_cents: sheet.net_worth_cents,
+      };
+    })
+    .filter((l) => l.account_count || l.key !== NOT_LABELLED);
 }
 
 function toCheckCounts(db, environment, today) {

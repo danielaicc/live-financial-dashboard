@@ -258,12 +258,12 @@ test('sqlite-do-adapter: named params ignore quoted literals/comments, transacti
   const storage = createFakeDoStorage();
   const db = createDoDatabase(storage);
   const migrations = loadMigrations();
-  assert.equal(migrations.length, 17);
+  assert.equal(migrations.length, 18);
 
   applyDoMigrations(db, migrations);
   applyDoMigrations(db, migrations); // idempotent second run
   const applied = db.prepare('SELECT name FROM schema_migrations ORDER BY name').pluck().all();
-  assert.equal(applied.length, 17);
+  assert.equal(applied.length, 18);
 
   // Positional + named + lastInsertRowid + pluck + iterate + transaction commit/rollback
   const ins = db

@@ -17,7 +17,7 @@ import { addDays } from './classification.js';
 import { inCurrency, leftOutAccounts, mainCurrency } from './currency.js';
 import { localDate } from './sync.js';
 import { getUiSetting } from './uiSettings.js';
-import { daysBetween, isCardPayment, loadTransactions, upcomingPayments } from './upcoming.js';
+import { daysBetween, isCardPayment, listScheduledPayments, loadTransactions, upcomingPayments } from './upcoming.js';
 
 export const PAYDAY_SETTINGS_KEY = 'payday';
 
@@ -156,10 +156,11 @@ function canAfford(cents, { free, days, keep }) {
  * @param {number} [options.amountCents] a purchase to check ("Can I afford this?")
  * `state` is `ready`, `old_balance`, `no_balance` or `no_accounts`; only
  * `ready` has an answer (`free`, `days`, `lowest`).
+ * @param {number[]} [options.accountIds] only these accounts, for one person's view
  */
-export function okUntilPayday(db, environment, { today = localDate(), amountCents = null } = {}) {
+export function okUntilPayday(db, environment, { today = localDate(), amountCents = null, accountIds = null } = {}) {
   const settings = readSettings(db);
-  const everyAccount = accountsDetailed(db, environment);
+  const everyAccount = accountsDetailed(db, environment).filter((a) => !accountIds || accountIds.includes(a.id));
   const currency = mainCurrency(everyAccount); // currencies are never added together
   const accounts = inCurrency(everyAccount, currency);
   const byId = new Map(accounts.map((a) => [a.id, a]));
@@ -172,6 +173,8 @@ export function okUntilPayday(db, environment, { today = localDate(), amountCent
     currency,
     left_out_accounts: leftOutAccounts(everyAccount.filter((a) => a.type === 'depository'), currency),
     settings,
+    // Typed-in payments belong to no account, so a person's view has to leave them out.
+    typed_payments_left_out: accountIds ? listScheduledPayments(db).filter((p) => p.direction === 'out').length : 0,
     accounts: bank.map((a) => ({
       id: a.id,
       name: a.display_name,
@@ -189,9 +192,9 @@ export function okUntilPayday(db, environment, { today = localDate(), amountCent
 
   // Pending card swipes are often missing from the balance but not from what is available.
   const cash = used.reduce((s, a) => s + Math.min(a.balance_cents, a.available_cents ?? a.balance_cents), 0);
-  const transactions = loadTransactions(db, environment, { today });
+  const transactions = loadTransactions(db, environment, { today, accountIds });
   const lastDay = addDays(today, PAYDAY_SEARCH_DAYS);
-  const items = inCurrency(upcomingPayments(db, environment, { from: addDays(today, -HISTORY_DAYS), to: lastDay, today }).items, currency);
+  const items = inCurrency(upcomingPayments(db, environment, { from: addDays(today, -HISTORY_DAYS), to: lastDay, today, accountIds }).items, currency);
 
   // Only what moves money in or out of the accounts being counted.
   const unknown = [];
