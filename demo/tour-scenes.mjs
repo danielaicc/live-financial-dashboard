@@ -117,6 +117,14 @@ export const SCENES = [
     steps: [{ hold: 1.5 }, { file: { name: 'pinecrest-checking.qfx', content: bankFile } }, { hold: 4 }],
     picture: 'Drop in bank files and check them before anything is saved',
   },
-  { card: true, title: 'Ask your AI app about your money', text: 'Connect Claude, ChatGPT and others. Nothing changes unless you approve it.', say: 'You can also connect an A.I. app, and ask it about your money. Nothing changes unless you approve it.' },
+  {
+    id: 'ai', view: 'categories',
+    title: 'Let your AI app help',
+    text: 'Ask it questions, or let it suggest tidier categories.',
+    say: 'Connect an A.I. app, and ask it about your money. You can let it suggest tidier categories, too. Nothing changes until you approve it.',
+    steps: [{ hold: 4.5 }, { click: '#ct-suggestions button.primary' }, { hold: 2 }],
+    stillFirst: true,
+    picture: 'Categories an AI app suggested, waiting for your approval',
+  },
   { card: true, title: 'Try it now, with made-up data', text: SITE_URL.replace(/^https:\/\/|\/$/g, ''), say: 'Try it now in your browser, with made-up data. It is free, and open source.', end: true },
 ];
