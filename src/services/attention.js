@@ -14,6 +14,7 @@ import { accountsDetailed, listConnectionsWithLiabilities } from './reports.js';
 import { formatMoney, mainCurrency } from './currency.js';
 import { upcomingPayments } from './upcoming.js';
 import { waitingSuggestions } from './suggestions.js';
+import { budgetOverview, hasBudget } from './budget.js';
 import { getUiSetting, setUiSetting } from './uiSettings.js';
 
 export class AttentionError extends Error {}
@@ -24,6 +25,7 @@ export const ATTENTION_KINDS = {
   low_balance: { label: 'A checking account is running low', snooze: 1 },
   bank: { label: 'A bank or balance stopped updating', snooze: 3 },
   price_rise: { label: 'A regular bill went up', snooze: 7 },
+  budget: { label: 'A budget is over, or heading over', snooze: 3 },
   card_limit: { label: 'A card is close to its limit', snooze: 7 },
   large_charge: { label: 'An unusually large charge', snooze: 3 },
   suggestion: { label: 'An AI app suggested a change', snooze: 1 },
@@ -302,6 +304,32 @@ function suggestionsWaiting(db, today) {
   }];
 }
 
+/** One alert for budgets already over and one for those heading there, however many there are. */
+function budgetsOver(db, environment, today) {
+  if (!hasBudget(db)) return [];
+  const b = budgetOverview(db, environment, { today });
+  const lines = [...(b.all_spending ? [b.all_spending] : []), ...b.lines];
+  const alert = (status, many, one, detail, extra) => {
+    const hit = lines.filter((l) => l.status === status);
+    if (!hit.length) return [];
+    return [{
+      // Changing the amount, or another category joining in, is a new event.
+      key: `budget|${status}|${b.month}|${hit.map((l) => `${l.category}:${l.budget_cents}`).sort().join(',')}`.slice(0, MAX_KEY),
+      date: today,
+      title: hit.length === 1 ? `${hit[0].label} is ${one}` : `${hit.length} budgets are ${many}`,
+      detail: hit.length === 1 ? detail(hit[0]) : hit.slice(0, 3).map((l) => l.label).join(', ') + (hit.length > 3 ? ` and ${hit.length - 3} more` : ''),
+      action: { kind: 'link', label: 'See budget', hash: '#/budget' },
+      ...extra,
+    }];
+  };
+  const whole = (cents) => formatMoney(cents, b.currency, { maximumFractionDigits: 0 });
+  const spent = (l) => `${whole(l.spent_cents)} spent of ${whole(l.budget_cents)}`;
+  return [
+    ...alert('over', 'over', 'over budget', spent, { rank: 3.2, level: 'warning' }),
+    ...alert('ahead', 'on pace to go over', 'on pace to go over budget', spent, { rank: 4.5, level: 'info' }),
+  ];
+}
+
 // ---------------------------------------------------------------------------
 
 /** Everything that needs attention now, most pressing first. */
@@ -317,6 +345,7 @@ export function needsAttention(db, environment, { today = localDate() } = {}) {
     low_balance: () => lowBalances(db, accounts, items, saved.low_balance_cents, today),
     bank: () => [...banksBehind(listConnectionsWithLiabilities(db, environment), today), ...oldBalances(accounts)],
     price_rise: () => priceRises(recurring, today),
+    budget: () => budgetsOver(db, environment, today),
     card_limit: () => cardsNearLimit(db, accounts, today),
     large_charge: () => largeCharges(db, environment, accounts, items, today),
     suggestion: () => suggestionsWaiting(db, today),

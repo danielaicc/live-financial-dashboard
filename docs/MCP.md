@@ -159,6 +159,7 @@ If you prefer managing AI access in `.env` instead of the UI:
 | `card_payoff_plan` | Credit card payoff schedule for a monthly payment: highest-interest-first (avalanche) vs. smallest-balance-first (snowball) vs. minimums only, plus +$50 comparison. |
 | `loan_payoff` | When each mortgage, car loan or student loan is paid off, the interest left, and what paying extra each month saves (default $100). |
 | `upcoming_payments` | What is due and when (default: the next 30 days): card due dates, repeating bills and subscriptions, expected paychecks, and payments you added. |
+| `budget` | The monthly budget per category against what was spent, what is on pace, running ahead or over, how earlier months ended, and suggested amounts. |
 | `ok_until_payday` | About how much is free to spend before payday (a range), the expected bank balance for the next 30 days, and whether a purchase fits. |
 | `interest_report` | Interest and fees between two dates, per card and per month, with the yearly pace and every charge. |
 | `report` | Any dates and filters (account, group, type, category, text, amount): totals, breakdowns and transactions. |
@@ -241,7 +242,7 @@ it saves a suggestion, and only the dashboard's own routes can approve it. Read
 To add a ready-made prompt, add an entry to `PROMPTS` in `src/mcp/prompts.js`.
 
 `alerts` in the dashboard data lists what the Overview shows under Needs
-attention. A placeholder exists for what's next: `budgets` says `installed: false`, and the `investments` group already
+attention, and `budgets` has this month's budget in short. The `investments` group already
 counts brokerage accounts toward net worth once linked.
 
 Code map: `src/mcp/tools.js` (tools), `src/mcp/suggest-tools.js` (suggesting), `src/mcp/prompts.js` (prompts),

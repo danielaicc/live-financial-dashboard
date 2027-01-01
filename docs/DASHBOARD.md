@@ -21,8 +21,8 @@ of buttons or the "Show" menu). It shows:
 - **Needs attention**, at the top when everything is shown: at most three
   cards, each with one button. A bill or card payment due in the next few days
   or overdue, a checking account that is low or may not cover a bill, a bank
-  that stopped updating or a balance over a month old, a regular bill that went up, a card at 90% of its
-  limit, or an unusually large charge. A card goes away by itself once the
+  that stopped updating or a balance over a month old, a regular bill that went up, a budget that is
+  over or heading there, a card at 90% of its limit, or an unusually large charge. A card goes away by itself once the
   cause is gone. **Later** hides it for a few days (one day for bills and low
   balances), **Dismiss** hides it for good, and the next bill or price rise
   still shows. **Choose alerts** turns kinds off and sets when checking counts
@@ -109,6 +109,22 @@ It is an estimate. Everyday spending comes from your last three months and can
 be switched off. Card payments use the whole statement if you usually pay in
 full, otherwise about what you paid last time. If a balance is more than a week
 old, there is no answer until you sync or import a newer file.
+
+**Budget.** A monthly amount per category, compared with what you spent.
+
+- **Setting it up** takes one press. The amounts are already filled in with
+  your average over the last three full months. Change any, or leave some out.
+  You can also budget a smaller category such as Groceries, or one amount for
+  all spending together.
+- **One bar per category** shows what is spent, and a mark shows what is usual
+  by today: the share of the month gone by, or more for a bill that always
+  comes early, such as rent. Well past the mark is "running ahead".
+- **Changes count from this month on.** Earlier months keep the budget they
+  had, and "How each month ended" lists them.
+- When a budget is over, or heading there, it shows under **Needs attention**.
+
+The amounts spent are the same as "Spending by category" in Reports. Refunds
+are taken off. Unspent money is not carried into the next month.
 
 **Interest & fees.** Interest charged and fees, per card and per month, with
 the yearly pace if the last 3 full months continue, each card's APR when the
@@ -218,6 +234,8 @@ recognized, and how duplicates are avoided.
   among identical rows in the file. Rows dated 3+ days into Plaid's history
   for that account are skipped; within 3 days of its start they are matched
   by amount.
+- Budget: `src/services/budget.js`, `public/budget.js`, tests in
+  `test/budget.test.js`.
 - Corrections and rules: `src/services/corrections.js`, `public/categories.js`,
   tests in `test/corrections.test.js`.
 - Changes AI apps suggest: `src/services/suggestions.js`,

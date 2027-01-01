@@ -194,6 +194,15 @@ onBoth('"based on" matches what was asked', async (client) => {
   assert.ok(payday.structuredContent.entries.every((e) => !('key' in e)));
   assert.equal(payday.structuredContent.based_on.account_count, 1, 'only the accounts bills are paid from');
 
+  const budget = await client.callTool({ name: 'budget', arguments: { month: '2026-10' } });
+  assert.match(budget.content[0].text, /2026-10: \$[\d,.]+ spent of \$3,985\.00 budgeted/);
+  const spending = await client.callTool({ name: 'spending_by_category', arguments: { month: '2026-10' } });
+  for (const line of budget.structuredContent.lines) {
+    assert.equal(line.spent, spending.structuredContent.categories.find((c) => c.category === line.category).spending, line.label);
+    assert.ok(!line.label.includes('«') && ['within', 'over'].includes(line.status));
+  }
+  assert.deepEqual(budget.structuredContent.based_on.dates, { from: '2026-10-01', to: '2026-10-31' });
+
   assert.equal((await based('show_dashboard', { month: '2026-10' })).dates.month, '2026-10');
 });
 

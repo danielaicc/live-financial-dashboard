@@ -71,7 +71,7 @@ const KNOWN_CATEGORIES = new Map(
 );
 
 /** Turns a category code into { primary, detailed }. Only known codes, or ones the bank already uses. */
-function parseCategory(db, value) {
+export function parseCategory(db, value) {
   const code = String(value ?? '').trim().toUpperCase();
   const known = KNOWN_CATEGORIES.get(code);
   if (known) return known;
