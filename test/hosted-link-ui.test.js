@@ -618,9 +618,21 @@ test('PR-09 (Browser): H3 embedded fallbacks (same session on FAIL_OAUTH, OPEN_O
   await pressEnterOn(cdp, '#link-btn');
   await cdp.waitFor(`Boolean(window.__plaidOpts)`);
 
-  // Revoke all server web sessions so the page's /complete gets 401!
+  // Revoke all server web sessions so the page's /complete gets 401! /complete is
+  // held until then: revoking first lets any late request of the page get the 401,
+  // and the page can leave for sign-in before onSuccess is called.
+  await cdp.evalJs(`(() => {
+    const realFetch = window.fetch;
+    const revoked = new Promise((resolve) => { window.__revoked = resolve; });
+    window.fetch = async (...args) => {
+      if (String(args[0]?.url ?? args[0]).includes('/complete')) { window.__completeHeld = true; await revoked; }
+      return realFetch(...args);
+    };
+    window.__plaidOpts.onSuccess('pub-survive-401', { link_session_id: 'att-survive-401' });
+  })()`);
+  await cdp.waitFor(`window.__completeHeld === true`);
   runtime.current.webLogin.revokeAll();
-  await cdp.evalJs(`window.__plaidOpts.onSuccess('pub-survive-401', { link_session_id: 'att-survive-401' })`);
+  await cdp.evalJs(`window.__revoked?.()`);
   await waitForNav(
     cdp,
     `location.pathname === '/login.html' && Boolean(document.getElementById('password') && document.getElementById('password').offsetParent !== null) && typeof document.getElementById('login-form')?.onsubmit === 'function'`,
