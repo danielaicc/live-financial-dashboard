@@ -1,39 +1,51 @@
 // What the tour video shows and says, in order. This is the only file to edit
 // when a feature is added or a screen changes. How to: demo/TOUR.md.
 
+import { makePdf } from '../test/make-pdf.js';
+
 export const SITE_URL = 'https://danielaicc.github.io/live-financial-dashboard/';
 export const REPO_URL = 'https://github.com/danielaicc/live-financial-dashboard';
 
-const day = (daysAgo) => new Date(Date.now() - daysAgo * 864e5).toISOString().slice(0, 10).replaceAll('-', '');
-const sale = (daysAgo, amount, name) =>
-  `<STMTTRN><TRNTYPE>${amount < 0 ? 'DEBIT' : 'CREDIT'}<DTPOSTED>${day(daysAgo)}<TRNAMT>${amount}<FITID>tour-${daysAgo}<NAME>${name}</STMTTRN>`;
+const day = (daysAgo) => {
+  const [year, month, date] = new Date(Date.now() - daysAgo * 864e5).toISOString().slice(0, 10).split('-');
+  return `${month}/${date}/${year}`;
+};
+const right = { right: true };
+const row = (y, daysAgo, text, amount, balance) => [
+  [40, y, day(daysAgo)], [110, y, text], ...(amount ? [[420, y, amount, right]] : []), [520, y, balance, right],
+];
 
-/** A made-up bank download, dated so it always looks recent. */
-const bankFile = () => `OFXHEADER:100
-DATA:OFXSGML
-VERSION:102
-
-<OFX><SIGNONMSGSRSV1><SONRS><STATUS><CODE>0<SEVERITY>INFO</STATUS><DTSERVER>${day(0)}<LANGUAGE>ENG<FI><ORG>Pinecrest Bank<FID>0000</FI></SONRS></SIGNONMSGSRSV1>
-<BANKMSGSRSV1><STMTTRNRS><TRNUID>1<STATUS><CODE>0<SEVERITY>INFO</STATUS><STMTRS><CURDEF>USD
-<BANKACCTFROM><BANKID>000000000<ACCTID>000002604<ACCTTYPE>CHECKING</BANKACCTFROM>
-<BANKTRANLIST><DTSTART>${day(20)}<DTEND>${day(0)}
-${sale(2, -46.2, 'GREENLEAF MARKET')}
-${sale(5, -18.75, 'NOODLE HOUSE')}
-${sale(9, 1250, 'BRIGHTWORKS INC PAYROLL')}
-${sale(14, -72.4, 'CITY FUEL')}
-</BANKTRANLIST><LEDGERBAL><BALAMT>3184.55<DTASOF>${day(0)}</LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>
-`;
+/** A made-up PDF statement, dated so it always looks recent. Its rows add up. */
+const statement = () => makePdf([[
+  [40, 40, 'Pinecrest Bank', { size: 12 }], [380, 40, `Statement Period ${day(21)} - ${day(1)}`],
+  [40, 80, 'JOINT CHECKING', { size: 12 }], [300, 80, 'Account Number: 000002604'],
+  [40, 95, 'Date'], [110, 95, 'Transaction Description'], [420, 95, 'Amount', right], [520, 95, 'Balance', right],
+  ...row(110, 21, 'Previous Balance', '', '2,071.90'),
+  ...row(125, 14, 'CITY FUEL', '72.40-', '1,999.50'),
+  ...row(140, 9, 'BRIGHTWORKS INC PAYROLL', '1,250.00', '3,249.50'),
+  ...row(155, 5, 'NOODLE HOUSE', '18.75-', '3,230.75'),
+  ...row(170, 2, 'GREENLEAF MARKET', '46.20-', '3,184.55'),
+  ...row(185, 1, 'Ending Balance', '', '3,184.55'),
+]]);
 
 export const SCENES = [
   { card: true, title: 'All your money in one place', text: 'A private dashboard that runs on your own computer or cloud account.', say: 'This is a private dashboard for all your money, on your own computer or cloud account.' },
   {
     id: 'overview', view: 'overview',
     title: 'See your whole picture',
-    text: 'Everything added up, with what needs attention at the top.',
-    say: 'Anything that needs your attention, like a bill that is due soon, is at the top. Below it, everything you own and owe is added up for you.',
-    steps: [{ hold: 5 }, { scrollTo: '[data-widget="flow"]' }, { hold: 2.5 }],
+    text: 'Everything added up, for your household or for each of you.',
+    say: 'Home adds up everything you own and owe, and shows what needs your attention. See it for your whole household, or just for you.',
+    steps: [{ hold: 5 }, { click: '#who-pick button:nth-of-type(2)' }, { hold: 2 }],
     stillFirst: true,
     picture: 'What needs attention, net worth and spending',
+  },
+  {
+    id: 'briefing', view: 'briefing',
+    title: 'Your week in a minute',
+    text: 'What changed, what is coming, and what to look at.',
+    say: 'A short weekly briefing tells you what changed, and what is coming.',
+    steps: [{ hold: 4.5 }],
+    picture: 'A weekly briefing of what changed and what is coming',
   },
   {
     id: 'calendar', view: 'calendar',
@@ -47,8 +59,8 @@ export const SCENES = [
     id: 'payday', view: 'payday',
     title: 'Know what is OK to spend',
     text: 'What is free until payday, after your bills.',
-    say: 'Until payday tells you how much is free to spend after your bills. Type in a price, to see if you can afford it.',
-    steps: [{ hold: 3 }, { type: { into: '#pd-afford-amount', text: '120' } }, { click: '#pd-afford-form button' }, { hold: 3 }],
+    say: 'See how much is free to spend until payday, and check if you can afford something.',
+    steps: [{ hold: 2 }, { type: { into: '#pd-afford-amount', text: '120' } }, { click: '#pd-afford-form button' }, { hold: 3 }],
     picture: 'What is OK to spend until payday, and whether you can afford something',
   },
   {
@@ -61,10 +73,19 @@ export const SCENES = [
     picture: 'A monthly budget, with one bar for each category',
   },
   {
+    id: 'goals', view: 'goals',
+    title: 'Save for what you want',
+    text: 'How long your savings would last, and what to put aside.',
+    say: 'Goals show how long your savings would last, and what to put aside for things like a trip.',
+    steps: [{ hold: 2.5 }, { scrollTo: '#gl-lines' }, { hold: 2.5 }],
+    stillFirst: true,
+    picture: 'How many months your savings could cover, and what you are saving for',
+  },
+  {
     id: 'reports', view: 'reports',
     title: 'See where it goes',
     text: 'Spending by category, account and store, over any dates.',
-    say: 'Reports show where your money goes, by category, account and store, over any dates you choose.',
+    say: 'Reports show where your money goes, over any dates you choose.',
     steps: [{ hold: 1.5 }, { click: '[data-range="last_90"]' }, { scrollTo: 'section:has(> #rp-categories)' }, { hold: 3 }],
     picture: 'Any dates, filtered by account, category or store, with a CSV download',
   },
@@ -88,7 +109,7 @@ export const SCENES = [
     id: 'loans', view: 'loans',
     title: 'And your mortgage',
     text: 'When each loan ends, and what paying extra saves.',
-    say: 'It works for your mortgage and car loan too, and shows how much a little extra each month saves.',
+    say: 'It works for your mortgage and car loan too, and shows what a little extra saves.',
     steps: [{ hold: 2 }, { scrollTo: '#ln-list' }, { hold: 3 }],
     picture: 'When each loan is paid off, and what paying extra saves',
   },
@@ -98,6 +119,7 @@ export const SCENES = [
     text: 'Its value, the mortgage, and the part you own.',
     say: 'Add your home, to see its value, the mortgage, and the part you own.',
     steps: [{ hold: 3.5 }],
+    stillOnly: true,
     picture: 'Home value, mortgage and equity',
   },
   {
@@ -119,18 +141,18 @@ export const SCENES = [
   },
   {
     id: 'import', view: 'import',
-    title: 'Or use a file from your bank',
-    text: 'Check every line before it is saved. The balance updates too.',
-    say: 'Or just drop in a file from your bank. You can check every line before it is saved.',
+    title: 'Or drop in a statement',
+    text: 'A PDF or download from your bank, checked before it is saved.',
+    say: 'Or drop in a PDF statement. It checks that the numbers add up, before anything is saved.',
     setup: { path: '/api/accounts', body: { institution: 'Pinecrest Bank', name: 'Joint checking', kind: 'checking', mask: '2604', balance: '2071.90' } },
-    steps: [{ hold: 1.5 }, { file: { name: 'pinecrest-checking.qfx', content: bankFile } }, { hold: 4 }],
-    picture: 'Drop in bank files and check them before anything is saved',
+    steps: [{ hold: 1.5 }, { file: { name: 'pinecrest-statement.pdf', content: statement } }, { hold: 3 }],
+    picture: 'Drop in a statement or bank file and check it before anything is saved',
   },
   {
     id: 'ai', view: 'categories',
     title: 'Let your AI app help',
     text: 'Ask it questions, or let it suggest tidier categories.',
-    say: 'Connect an A.I. app, and ask it about your money. You can let it suggest tidier categories, too. Nothing changes until you approve it.',
+    say: 'Your A.I. app can answer questions, and suggest tidier categories. Nothing changes until you approve it.',
     steps: [{ hold: 4.5 }, { click: '#ct-suggestions button.primary' }, { hold: 2 }],
     stillFirst: true,
     picture: 'Categories an AI app suggested, waiting for your approval',
