@@ -1,6 +1,7 @@
 import { PlaidApiError, REAUTH_ERROR_CODES } from '../plaid/client.js';
 import { fillInstitutionInfo } from './connections.js';
 import { syncLiabilities } from './liabilities.js';
+import { syncPlaidInvestments } from './plaidInvestments.js';
 import { localDate } from './localDate.js';
 import { applyRules, carryCorrections } from './corrections.js';
 
@@ -24,7 +25,7 @@ export async function syncConnection(
   db,
   plaid,
   connectionId,
-  { now = new Date(), forceLiabilities = false, fullHistory = false } = {}
+  { now = new Date(), forceLiabilities = false, turnOnInvestments = false, fullHistory = false } = {}
 ) {
   const conn = db.prepare('SELECT * FROM connections WHERE id = ?').get(connectionId);
   if (!conn) throw new Error(`No connection with id ${connectionId}`);
@@ -73,6 +74,7 @@ export async function syncConnection(
     const liabilities = accounts.some((a) => a.type === 'credit')
       ? await syncLiabilities(db, plaid, conn, { force: forceLiabilities, now })
       : { status: conn.liabilities_status ?? null, skipped: true };
+    const investments = await syncPlaidInvestments(db, plaid, conn, { turnOn: turnOnInvestments, now });
 
     return {
       connectionId: conn.id,
@@ -83,6 +85,7 @@ export async function syncConnection(
       ...(fullHistory ? { fullHistory: true, refreshed } : {}),
       ...counts,
       liabilities,
+      investments,
     };
   } catch (err) {
     const code = err instanceof PlaidApiError ? err.code : null;

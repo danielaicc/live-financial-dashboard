@@ -97,6 +97,17 @@ export function loansSummary(o) {
   return [...lines, o.disclaimer].join('\n');
 }
 
+/** The main facts about investments, for agents that only read text. */
+export function investmentsSummary(o) {
+  if (!o.accounts.length) return 'No investment accounts yet.';
+  const lines = [`Investments: ${money(o.total_cents)} in ${o.accounts.length === 1 ? 'one account' : `${o.accounts.length} accounts`}.`];
+  if (o.mix.length) lines.push(`Mix: ${o.mix.map((m) => `${m.kind_label} ${m.share == null ? money(m.value_cents) : `${Math.round(m.share * 100)}%`}`).join(', ')}.`);
+  if (o.gain) lines.push(`${o.gain.gain_cents < 0 ? 'Loss' : 'Gain'} since purchase: ${money(Math.abs(o.gain.gain_cents))} (${o.gain.gain_percent}%)${o.gain.not_counted.length ? `, without ${o.gain.not_counted.length} holdings whose cost is not known` : ''}.`);
+  if (o.fees) lines.push(`Fund fees: about ${money(o.fees.yearly_cents)} a year${o.fees.not_known.length ? `, without ${o.fees.not_known.length} holdings whose fee is not known` : ''}.`);
+  if (o.big_company) lines.push(`${quoteUntrusted(o.big_company.name)} is ${Math.round(o.big_company.share * 100)}% of it.`);
+  return [...lines, o.disclaimer].join('\n');
+}
+
 /** One-paragraph answer to "how much is OK to spend until payday?". */
 export function paydaySummary(p) {
   if (p.state === 'old_balance') return 'No answer: the balances of the accounts bills are paid from are more than a week old. Update them first.';

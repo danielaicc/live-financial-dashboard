@@ -81,6 +81,7 @@ export const PORTABLE_TABLES = Object.freeze([
       'liabilities_error',
       'liabilities_updated_at',
       'plaid_client',
+      'investments_status',
     ]),
   },
   {
@@ -134,6 +135,28 @@ export const PORTABLE_TABLES = Object.freeze([
       'currency',
       'recorded_at',
     ]),
+  },
+  {
+    name: 'holdings',
+    columns: Object.freeze([
+      'id',
+      'account_id',
+      'holding_key',
+      'source',
+      'symbol',
+      'name',
+      'bank_type',
+      'shares',
+      'price',
+      'value_cents',
+      'cost_cents',
+      'as_of_date',
+      'updated_at',
+    ]),
+  },
+  {
+    name: 'security_details',
+    columns: Object.freeze(['holding_key', 'kind', 'fee_percent', 'updated_at']),
   },
   {
     name: 'credit_card_details',
@@ -1062,6 +1085,7 @@ export function restorePortableSnapshot(
         'liabilities_error',
         'liabilities_updated_at',
         'plaid_client',
+        'investments_status',
       ].filter((c) => connLiveCols.has(c));
 
       const colsSql = candidateCols.map((c) => `"${c}"`).join(', ');

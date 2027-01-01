@@ -111,6 +111,15 @@ rates** button (a one-time OK that does **not** use a new connection).
 Interest you were actually charged is always shown either way because it
 comes from your transactions.
 
+## Investments
+
+What your brokerage and retirement accounts hold comes from Plaid's
+**Investments** product. On a paid plan Plaid charges for it every month, for
+each bank login, so it is off until you press **Get it from my bank** on the
+Investments page and agree. Plaid keeps charging until that bank is removed
+from the dashboard. You may first need to request Investments in your Plaid
+Dashboard. A file from your broker, or typing holdings in, costs nothing.
+
 ## Banks that log in on their own website (OAuth) and linking from a phone
 
 Many large banks send you to their own website to approve access. **No redirect

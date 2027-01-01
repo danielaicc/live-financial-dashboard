@@ -14,12 +14,17 @@ const CARD = [
   [16, -71.35, 'GREEN BASKET MARKET #12', 'Green Basket Market', 'groceries'],
   [23, -29.99, 'MAPLE STREET BOOKS', 'Maple Street Books', 'merchandise'],
 ];
+const IRA = [
+  { symbol: '', name: 'Northwind Total Stock Index Fund', shares: 71.2, price: 124.5, value_cents: 886440, cost_cents: 701000 },
+  { symbol: '', name: 'Northwind Bond Index Fund', shares: 38.4, price: 97.4, value_cents: 374016, cost_cents: 380200 },
+];
 const SAVINGS = [[1, 250, 'TRANSFER FROM CHECKING', null, null], [31, 250, 'TRANSFER FROM CHECKING', null, null]];
 
 export function createSampleSimpleFin({ now = () => Date.now() } = {}) {
   const account = (id, institution, name, guessedKind, balanceCents, rows = []) => ({
     id, institution, name, guessed_kind: guessedKind, currency: 'USD',
     balance_cents: balanceCents, available_cents: null, balance_time: new Date(now()), holds_investments: guessedKind === 'investment',
+    holdings: guessedKind === 'investment' ? IRA : null,
     transactions: rows.map(([days, dollars, description, merchant, category], i) => {
       const date = new Date(now() - days * DAY_MS).toISOString().slice(0, 10);
       return {

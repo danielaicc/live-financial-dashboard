@@ -208,6 +208,12 @@ export function createPlaidClient({
       return { credit: credit ?? [], mortgage: mortgage ?? [], student: student ?? [], loan: loan ?? [] };
     },
 
+    /** What investment accounts hold. Starts a monthly Plaid charge for the bank; see services/plaidInvestments.js. */
+    async getHoldings(accessToken) {
+      const data = await call(() => api.investmentsHoldingsGet({ access_token: accessToken }));
+      return { holdings: data.holdings ?? [], securities: data.securities ?? [] };
+    },
+
     /** One page of /transactions/sync. */
     async syncTransactions(accessToken, cursor) {
       const request = { access_token: accessToken, count: 500 };
@@ -316,6 +322,7 @@ export function createDisabledPlaidClient(env = 'production') {
     getInstitution: off,
     getAccounts: off,
     getLiabilities: off,
+    getHoldings: off,
     syncTransactions: off,
     refreshTransactions: off,
   };

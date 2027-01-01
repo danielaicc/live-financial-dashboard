@@ -84,6 +84,7 @@
         <a href="#/cards" data-view="cards"><svg class="icon"><use href="#i-cards"/></svg>Accounts &amp; groups</a>
         <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
         <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
+        <a href="#/investments" data-view="investments"><svg class="icon"><use href="#i-mark"/></svg>Investments</a>
         <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
         <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
         <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
@@ -282,6 +283,10 @@
           <section class="widget" data-widget="loans" data-title="Loans &amp; gifts">
             <div class="section-head"><h2>Loans &amp; gifts</h2><a href="#/loans">Open</a></div>
             <ul id="ov-loans" class="upcoming loan-panel"></ul>
+          </section>
+          <section class="widget" data-widget="investments" data-title="Investments">
+            <div class="section-head"><h2>Investments</h2><a href="#/investments" class="link-arrow">Details<svg class="icon"><use href="#i-arrow"/></svg></a></div>
+            <div id="ov-investments"><div class="skel"></div></div>
           </section>
         </div>
         <div class="mode-hint simple-only">
@@ -821,6 +826,36 @@
         </section>
       </div>
 
+      <!-- INVESTMENTS -->
+      <div class="view" data-view="investments" hidden>
+        <div class="page-head">
+          <h1>Investments</h1>
+          <div class="head-actions">
+            <button type="button" id="inv-add" class="ghost"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Type it in</button>
+            <button type="button" id="inv-file-btn" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-import"/></svg>Add from a file</button>
+            <input type="file" id="inv-file" accept=".csv,.qfx,.ofx,text/csv" aria-label="Holdings file" hidden>
+          </div>
+        </div>
+        <section id="inv-preview" class="panel" hidden></section>
+        <section id="inv-empty" class="panel" hidden>
+          <h2>See what you own, and what it costs you</h2>
+          <p class="muted lead">Add a 401(k), IRA or brokerage account to see its mix, gains and fund fees in one place.</p>
+          <ul class="inv-ways">
+            <li><strong>From a file:</strong> on your broker's site, open Positions or Holdings and choose Download. Fidelity, Schwab, Vanguard and most others have it.</li>
+            <li><strong>By hand:</strong> type the shares and price, or just the total value.</li>
+            <li><strong>From your bank:</strong> investment accounts you <a href="#/settings">connect</a> show up here on their own.</li>
+          </ul>
+        </section>
+        <div id="inv-stats" class="stats panel" hidden></div>
+        <section id="inv-mix-panel" class="panel" hidden>
+          <h2>Your mix</h2>
+          <div id="inv-mix" class="bars"></div>
+          <ul id="inv-notes" class="loan-notes inv-notes" hidden></ul>
+        </section>
+        <div id="inv-accounts"></div>
+        <p id="inv-disclaimer" class="muted footnote" hidden></p>
+      </div>
+
       <!-- LOANS -->
       <div class="view" data-view="loans" hidden>
         <div class="page-head">
@@ -1066,6 +1101,7 @@
       <a href="#/payday" data-view="payday"><svg class="icon"><use href="#i-check"/></svg>Until payday</a>
       <a href="#/assets" data-view="assets"><svg class="icon"><use href="#i-home"/></svg>Assets &amp; home</a>
       <a href="#/credit" data-view="credit" class="advanced-only"><svg class="icon"><use href="#i-credit"/></svg>Credit</a>
+      <a href="#/investments" data-view="investments"><svg class="icon"><use href="#i-mark"/></svg>Investments</a>
       <a href="#/loans" data-view="loans"><svg class="icon"><use href="#i-loans"/></svg>Loans &amp; gifts</a>
       <a href="#/import" data-view="import"><svg class="icon"><use href="#i-import"/></svg>Import</a>
       <a href="#/settings" data-view="settings"><svg class="icon"><use href="#i-settings"/></svg>Banks &amp; sync</a>
@@ -1186,6 +1222,7 @@
   <script src="/ai-connect.js"></script>
   <script src="/calendar.js"></script>
   <script src="/loans.js"></script>
+  <script src="/investments.js"></script>
   <script src="/payday.js"></script>
   <script src="/attention.js"></script>
   <script src="/categories.js"></script>

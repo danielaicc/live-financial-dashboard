@@ -73,7 +73,7 @@ function isRetryableExchangeError(err) {
 function normalizeAddProducts(raw) {
   if (raw == null) return { ok: true, list: [], text: '' };
   if (!Array.isArray(raw)) return { ok: false, error: 'addProducts must be an array.' };
-  const list = [...new Set(raw.filter((p) => p === 'liabilities'))].sort();
+  const list = [...new Set(raw.filter((p) => p === 'liabilities' || p === 'investments'))].sort();
   return { ok: true, list, text: list.join(',') };
 }
 
@@ -249,6 +249,7 @@ export function createLinkSessionsService({
         modified: syncRes.modified,
         removed: syncRes.removed,
         ...(syncRes.liabilities ? { liabilities: { status: syncRes.liabilities.status ?? null } } : {}),
+        ...(syncRes.investments?.status ? { investments: { status: syncRes.investments.status } } : {}),
       };
     }
     return {
@@ -755,16 +756,17 @@ export function createLinkSessionsService({
    */
   async function syncUpdateSession(row) {
     if (retired || !row || row.kind !== 'update' || row.connection_id == null) return null;
+    const wanted = row.add_products.split(',');
     const syncRes = await trackSync(
-      syncConnection(db, plaid, row.connection_id, { now: new Date(now()), forceLiabilities: true })
+      syncConnection(db, plaid, row.connection_id, { now: new Date(now()), forceLiabilities: true, turnOnInvestments: wanted.includes('investments') })
     );
     const sanitized = sanitizeSyncResult(syncRes);
     lastSyncSummaryBySession.set(row.id, sanitized);
 
     if (retired) return sanitized;
 
-    const wantsLiabilities = row.add_products.split(',').includes('liabilities');
-    const repaired = Boolean(syncRes.ok && (!wantsLiabilities || syncRes.liabilities?.status !== 'consent_required'));
+    const refused = ['liabilities', 'investments'].some((p) => wanted.includes(p) && syncRes[p]?.status === 'consent_required');
+    const repaired = Boolean(syncRes.ok && !refused);
     if (repaired) {
       db.prepare(
         `UPDATE link_sessions
