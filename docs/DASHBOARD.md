@@ -29,42 +29,41 @@ their section, and every page keeps its own address.
 On a phone, Reports and Settings are under **More**. The **Add** button
 connects a bank, imports a bank file, or adds a transaction you type in.
 
-**Overview.** The big picture for this month, for everything or for just
-what you pick: all cards, one of your groups, or a single card (use the row
-of buttons or the "Show" menu). It shows:
+**Overview.** The big picture on about one screen, for everything or for just
+what you pick in the "Show" menu: all cards, one of your groups, or a single
+account. It shows:
 
-- **Needs attention**, at the top when everything is shown: at most three
-  cards, each with one button. A bill or card payment due in the next few days
+- **Net worth**, how it changed over 30 days and the past year, and what it is
+  made of.
+- **Needs attention**, when everything is shown: at most three
+  alerts, each with one main button. A bill or card payment due in the next few days
   or overdue, a checking account that is low or may not cover a bill, a bank
   that stopped updating or a balance over a month old, a regular bill that went up, a budget that is
   over or heading there, a savings goal that is reached or falling behind, a card at 90% of its limit, an unusually large charge, new files in the
-  watched folder, or a weekly backup that stopped working. A card goes away by itself once the
+  watched folder, or a weekly backup that stopped working. An alert goes away by itself once the
   cause is gone. **Later** hides it for a few days (one day for bills and low
   balances), **Dismiss** hides it for good, and the next bill or price rise
   still shows. **Choose alerts** turns kinds off and sets when checking counts
   as low ($100 to start with).
-- Short notes worth knowing ("Spending is 20% higher than at this point last
-  month", "You paid $300 in card interest over the last 12 months").
-- Net worth, cash, card balances with how much of the limit is used, spending
-  so far (compared with the same day last month), income, and interest and
-  fees.
-- The last 12 months of spending, income and interest. Tap a month to open
-  its report.
-- Spending by category (the mark shows last month) and top merchants. Tap one
-  to see its transactions.
-- Every card: balance, limit used, APR, minimum payment, due date, and
-  interest this month and over 12 months. Tap a card to focus on it.
-- Recent transactions.
+- **Three key numbers**: what is free until payday, what is left in the budget,
+  and how long your savings would last. Each opens its page. With one person
+  picked, the last two are what they spent and what came in.
+- **Where your money went** in the last 30 days: what came in on the left, and
+  the biggest categories and what was left over on the right. Tap a category to
+  see its transactions.
 
-Use ‹ › at the top (or the `[` and `]` keys) to look at an earlier month.
-Charts and totals glide to the new numbers, so you can see what changed.
+Advanced view adds the details below: short notes worth knowing, cash flow, net
+worth over time, every account, recent activity, 12 months of spending and
+income, categories, merchants, credit, upcoming payments, loans and investments.
+Picking one account or group shows its history and recent activity in both views.
 
 **Customize the overview.** Click **Customize** (the pencil on a phone). Drag
 a panel by its handle to move it (or focus the handle and use the arrow
 keys), pick its width (⅓, ½, ⅔ or full), or hide it with the eye button.
-Hidden panels, plus extra ones like **Cards** and **Loans &
-gifts**, wait under "Add back". The layout is saved by the server, so your phone
-and laptop share it. **Reset** puts everything back.
+Hidden panels wait under "Add back". The layout is saved by the server, so your phone
+and laptop share it, and Simple and Advanced view each have their own. **Reset** puts everything back.
+If you arranged the Overview before it fit one screen, yours stays as it was
+until you choose the new one from the note at the top.
 
 **Jump anywhere.** Press ⌘K (Ctrl K on Windows) or `/`, or tap the search
 icon on a phone, then type a card, group, month, report or action ("travel",

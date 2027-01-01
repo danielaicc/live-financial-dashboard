@@ -53,7 +53,7 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
     // Switch to Advanced mode so Reports, Loans, Import, and Credit views are all visible on phone.
     await setViewport(390, 844, true);
     await goto(`${base}/#/overview`);
-    await cdp.waitFor(`document?.querySelectorAll?.('#ov-recent tr')?.length > 0 && !document.querySelector('#ov-recent .skel')`);
+    await cdp.waitFor(`document?.querySelectorAll?.('#ov-keys .key')?.length > 0`);
     await cdp.evalJs(`fetch('/api/ui-settings/experience-mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: 'advanced' }) })`);
     await cdp.send('Page.reload', {});
     await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'advanced' && document.querySelectorAll('#ov-recent tr').length > 0`);
@@ -62,8 +62,7 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
     const ov390 = await cdp.evalJs(`(() => {
       const catTd = document.querySelector('#ov-recent tr td:nth-child(3)');
       const rects = {
-        addAcct: document.getElementById('ov-add-account').getBoundingClientRect(),
-        reports: document.getElementById('ov-reports-link').getBoundingClientRect(),
+        customize: document.getElementById('ov-edit').getBoundingClientRect(),
         search: document.querySelector('.topbar [data-open-palette]').getBoundingClientRect(),
         seeAll: document.getElementById('ov-see-all').getBoundingClientRect(),
         scopeSelect: document.getElementById('ov-scope').getBoundingClientRect(),
@@ -77,9 +76,8 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
         catHeight: catTd ? catTd.getBoundingClientRect().height : 0,
         catText: catTd ? catTd.textContent.trim() : '',
         minTargets: {
-          addAcctH: rects.addAcct.height,
-          reportsH: rects.reports.height,
-          reportsW: rects.reports.width,
+          customizeH: rects.customize.height,
+          customizeW: rects.customize.width,
           searchH: rects.search.height,
           searchW: rects.search.width,
           seeAllH: rects.seeAll.height,
@@ -92,8 +90,7 @@ test('Issue #35 browser: 390px, 320px, and landscape phone layout, collapsible R
     assert.ok(ov390.scopeFontPx >= 16, `Phone form inputs must be >= 16px to prevent iOS zoom (got ${ov390.scopeFontPx})`);
     assert.notEqual(ov390.catDisplay, 'none', 'Transaction Category column must remain visible on phone');
     assert.ok(ov390.catHeight > 0 && ov390.catText.length > 0, `Category cell must render visible text (got "${ov390.catText}")`);
-    assert.ok(ov390.minTargets.addAcctH >= 44, `Add account button must be >= 44px (${JSON.stringify(ov390.minTargets)})`);
-    assert.ok(ov390.minTargets.reportsH >= 44 && ov390.minTargets.reportsW >= 44, `Reports link must be >= 44px (${JSON.stringify(ov390.minTargets)})`);
+    assert.ok(ov390.minTargets.customizeH >= 44 && ov390.minTargets.customizeW >= 44, `Customize button must be >= 44px (${JSON.stringify(ov390.minTargets)})`);
     assert.ok(ov390.minTargets.searchH >= 44 && ov390.minTargets.searchW >= 44, 'Search icon button must be >= 44px');
     assert.ok(ov390.minTargets.seeAllH >= 44, 'See all link must be >= 44px tall on phone');
 

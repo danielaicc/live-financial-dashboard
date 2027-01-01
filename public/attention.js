@@ -1,5 +1,5 @@
-// Needs attention: up to three things worth acting on, at the top of the
-// Overview. Loaded before app.js and uses its helpers ($, h, api, ask, ...),
+// Needs attention: up to three things worth acting on, next to net worth on
+// the Overview. Loaded before app.js and uses its helpers ($, h, api, ask, ...),
 // so nothing here may run until a page is shown.
 
 const ATTENTION_SHOWN = 3;
@@ -12,7 +12,8 @@ const loadAttention = (scope) => (scope === 'all' && meta.accounts.length ? api(
 function drawAttention(a) {
   attentionState.seq++;
   const box = $('ov-attention');
-  box.hidden = !a;
+  box.dataset.empty = String(!a);
+  box.hidden = panelHidden('attention') || (!a && !editing);
   if (!a) return;
   if (a.items.length <= ATTENTION_SHOWN) attentionState.expanded = false;
   const shown = attentionState.expanded ? a.items : a.items.slice(0, ATTENTION_SHOWN);

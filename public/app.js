@@ -125,7 +125,10 @@ function emptyRow(tbody, cols, text) {
 
 // A stable color dot per spending category.
 const CAT_COLORS = ['--s0', '--s1', '--s2', '--s3', '--s4', '--s5'];
+// The common ones get their own, so the biggest categories never share a color.
+const CAT_KNOWN = { RENT_AND_UTILITIES: '--s4', FOOD_AND_DRINK: '--s1', GENERAL_MERCHANDISE: '--s3', TRANSPORTATION: '--s0', GENERAL_SERVICES: '--s5', MEDICAL: '--s2', UNCATEGORIZED: '--muted' };
 const catColor = (c) => {
+  if (CAT_KNOWN[c]) return `var(${CAT_KNOWN[c]})`;
   let n = 0;
   for (const ch of c || '') n = (n * 31 + ch.charCodeAt(0)) >>> 0;
   return `var(${CAT_COLORS[n % CAT_COLORS.length]})`;
@@ -751,15 +754,19 @@ const WIDGETS = {
   accounts: 'Accounts', recent: 'Recent activity', trend: '12-month cash flow',
   categories: 'Spending by category (30d)', merchants: 'Top merchants (30d)', cards: 'Cards',
   credit: 'Credit', upcoming: 'Upcoming payments', loans: 'Loans & gifts',
+  attention: 'Needs attention', keys: 'Key numbers', flow: 'Where your money went',
   payday: 'OK until payday', budget: 'Budget', goals: 'Goals and cushion', briefing: 'Weekly briefing', investments: 'Investments',
 };
-const DEFAULT_LAYOUT = [
+// Home fits one screen: net worth, what needs attention, three numbers and where
+// the money went. Advanced view adds the details below; the rest waits in Customize.
+const HOME_TOP = [
   { id: 'balance', size: 'two-thirds' },
-  { id: 'insights', size: 'third' },
-  { id: 'briefing', size: 'full' },
-  { id: 'payday', size: 'full' },
-  { id: 'budget', size: 'full' },
-  { id: 'goals', size: 'full' },
+  { id: 'attention', size: 'third' },
+  { id: 'keys', size: 'full' },
+  { id: 'flow', size: 'full' },
+];
+const HOME_DETAILS = [
+  { id: 'insights', size: 'full' },
   { id: 'month', size: 'full' },
   { id: 'networth', size: 'full' },
   { id: 'accounts', size: 'full' },
@@ -769,16 +776,26 @@ const DEFAULT_LAYOUT = [
   { id: 'merchants', size: 'half' },
   { id: 'credit', size: 'half' },
   { id: 'upcoming', size: 'half' },
-  { id: 'cards', size: 'full', hidden: true },
   { id: 'loans', size: 'half' },
   { id: 'investments', size: 'half' },
 ];
+const HOME_EXTRAS = [
+  { id: 'briefing', size: 'full', hidden: true },
+  { id: 'payday', size: 'full', hidden: true },
+  { id: 'budget', size: 'full', hidden: true },
+  { id: 'goals', size: 'full', hidden: true },
+  { id: 'cards', size: 'full', hidden: true },
+];
+const defaultLayout = (mode = experienceMode) => structuredClone([...HOME_TOP,
+  ...HOME_DETAILS.map((w) => (mode === 'advanced' ? w : { ...w, hidden: true })), ...HOME_EXTRAS]);
 const SIZES = [['third', '⅓'], ['half', '½'], ['two-thirds', '⅔'], ['full', 'Full']];
-let layout = structuredClone(DEFAULT_LAYOUT);
+let layout = defaultLayout();
+/** Whether each view still has a layout arranged before the one-screen Home. */
+const oldLayout = { simple: false, advanced: false };
 let editing = false;
 
-function normalizeLayout(saved) {
-  if (!Array.isArray(saved?.widgets)) return structuredClone(DEFAULT_LAYOUT);
+function normalizeLayout(saved, mode) {
+  if (!Array.isArray(saved?.widgets)) return defaultLayout(mode);
   const seen = new Set();
   const out = [];
   for (const w of saved.widgets) {
@@ -786,8 +803,10 @@ function normalizeLayout(saved) {
     seen.add(w.id);
     out.push({ id: w.id, size: SIZES.some(([s]) => s === w.size) ? w.size : 'full', hidden: Boolean(w.hidden) });
   }
-  // Panels added in a later version show up at the end.
-  for (const w of DEFAULT_LAYOUT) if (!seen.has(w.id)) out.push({ ...w });
+  // Alerts were always on top before they became a panel.
+  if (!seen.has('attention')) out.unshift({ id: 'attention', size: 'full' });
+  // Panels added in a later version wait under Customize, so an arranged page stays as it was.
+  for (const w of defaultLayout(mode)) if (w.id !== 'attention' && !seen.has(w.id)) out.push({ ...w, hidden: true });
   return out;
 }
 
@@ -796,9 +815,10 @@ async function loadLayout(mode = experienceMode) {
   let loaded;
   try {
     const { value } = await request(`/api/ui-settings/${key}`);
-    loaded = normalizeLayout(value);
+    loaded = normalizeLayout(value, mode);
+    oldLayout[mode] = Array.isArray(value?.widgets) && !value.version;
   } catch {
-    loaded = structuredClone(DEFAULT_LAYOUT);
+    loaded = defaultLayout(mode);
   }
   layoutCache[mode] = structuredClone(loaded);
   if (mode === experienceMode) {
@@ -806,6 +826,9 @@ async function loadLayout(mode = experienceMode) {
     applyLayout();
   }
 }
+
+// Until the new layout is taken or turned down, an old one is saved without a version.
+const layoutValue = (mode, widgets) => (oldLayout[mode] ? { widgets } : { version: Home.LAYOUT_VERSION, widgets });
 
 let saveTimer;
 let pendingSaveMode = null;
@@ -817,7 +840,7 @@ function flushSaveLayout() {
   pendingSaveMode = null;
   const snapshot = structuredClone(layout);
   layoutCache[mode] = snapshot;
-  request(`/api/ui-settings/${layoutKeyForMode(mode)}`, { value: { widgets: snapshot } })
+  request(`/api/ui-settings/${layoutKeyForMode(mode)}`, { value: layoutValue(mode, snapshot) })
     .catch((err) => showMessage(`Couldn't save the layout: ${err.message}`, true));
 }
 
@@ -830,10 +853,36 @@ function saveLayout() {
     const mode = pendingSaveMode || experienceMode;
     pendingSaveMode = null;
     const snapshot = structuredClone(layoutCache[mode] || layout);
-    request(`/api/ui-settings/${layoutKeyForMode(mode)}`, { value: { widgets: snapshot } })
+    request(`/api/ui-settings/${layoutKeyForMode(mode)}`, { value: layoutValue(mode, snapshot) })
       .catch((err) => showMessage(`Couldn't save the layout: ${err.message}`, true));
   }, 400);
 }
+
+/** Shows the new layout to someone who arranged the old one. Nothing is saved until they choose. */
+function offerNewLayout() {
+  const mode = experienceMode;
+  const mine = structuredClone(layout);
+  const show = (next) => {
+    flip(() => { layout = structuredClone(next); applyLayout(); });
+    route();
+  };
+  Home.offer({
+    old: oldLayout[mode] && !editing && meta.accounts.length > 0,
+    mode,
+    preview: (on) => show(on ? defaultLayout(mode) : mine),
+    keep: (useNew) => {
+      oldLayout[mode] = false;
+      if (!useNew) layout = structuredClone(mine);
+      saveLayout();
+      $('ov-new-layout').hidden = true;
+      showMessage(useNew ? 'Home has the new layout now.' : 'Your layout stays as it is.');
+    },
+  });
+}
+
+/** Hidden in Customize, unless one account or group is picked and the panel is about that. */
+const panelHidden = (id) => Boolean(layout.find((w) => w.id === id)?.hidden)
+  && !(!editing && lastOverviewScope && lastOverviewScope !== 'all' && Home.FOCUS.has(id));
 
 const widgetEl = (id) => document.querySelector(`#ov-grid > [data-widget="${id}"]`);
 
@@ -843,7 +892,7 @@ function applyLayout() {
     const el = widgetEl(w.id);
     if (!el) continue;
     el.dataset.size = w.size;
-    el.hidden = w.hidden || ((w.id === 'cards' || w.id === 'upcoming' || w.id === 'accounts' || w.id === 'loans' || w.id === 'investments') && el.dataset.empty === 'true' && !editing);
+    el.hidden = panelHidden(w.id) || (el.dataset.empty === 'true' && !editing);
     grid.append(el);
   }
   renderTray();
@@ -1016,7 +1065,7 @@ $('ov-reset').onclick = async () => {
   const ok = await ask({ title: 'Reset the layout?', text: 'Puts every panel back where it started, on your phone and laptop.', ok: 'Reset' });
   if (!ok) return;
   flip(() => {
-    layout = structuredClone(DEFAULT_LAYOUT);
+    layout = defaultLayout();
     applyLayout();
   });
   for (const el of $('ov-grid').querySelectorAll(':scope > .widget')) {
@@ -1065,14 +1114,10 @@ async function renderOverview(params) {
   $('ov-scope').onchange = (e) => go('overview', { scope: e.target.value });
 
   const titleEl = $('ov-title');
-  if (titleEl) titleEl.textContent = scope === 'all' ? 'Overview' : scopeLabel(scope);
-  const reportsLink = $('ov-reports-link');
-  if (reportsLink) {
-    const rq = new URLSearchParams();
-    if (scope !== 'all') rq.set('scope', scope);
-    reportsLink.href = rq.toString() ? `#/reports?${rq}` : '#/reports';
+  if (titleEl) {
+    titleEl.textContent = scope === 'all' ? 'Overview' : scopeLabel(scope);
+    titleEl.classList.toggle('sr-only', scope === 'all'); // the tab above already says it
   }
-
   // Quick chips: all, all cards, your groups, then accounts.
   const chips = [
     ['all', 'All'], ['cards', 'All cards'],
@@ -1089,6 +1134,14 @@ async function renderOverview(params) {
   }));
 
   const [o, soon, attention] = await Promise.all([api(overviewUrl(scope)), api(upcomingUrl(scope)).catch(() => null), loadAttention(scope)]);
+  // Sync chart account focus when the Overview scope changes to/from a specific account.
+  if (scope !== lastOverviewScope) {
+    lastOverviewScope = scope;
+    nwState.accountId = scope.startsWith('acct:') ? scope.slice(5) : '';
+    if ($('nw-account')) $('nw-account').value = nwState.accountId;
+  }
+  applyLayout();
+
   setViewCurrency(o.currency);
   await Welcome.render(o, scope);
   Welcome.renderLeftOut($('ov-currency'), o);
@@ -1169,10 +1222,11 @@ async function renderOverview(params) {
       h('div', {},
         h('div', { class: 'balance-label', text: Household.person ? `Net worth · ${Household.label()}` : 'Net worth' }),
         h('div', { class: 'balance-figure-row' }, figure, nwDeltaSlot)),
+      h('div', { id: 'ov-spark', hidden: true }),
       bar, legend, Household.split(o),
-      bs.real_estate_cents > 0 ? h('div', { class: 'balance-sub' },
+      bs.real_estate_cents > 0 ? h('div', { class: 'balance-sub advanced-only' },
         'Includes real estate. ', h('a', { href: '#/assets', text: 'View home equity & estimates' })) : null,
-      sel.cards && sel.utilization != null ? h('div', { class: 'balance-foot' },
+      sel.cards && sel.utilization != null ? h('div', { class: 'balance-foot advanced-only' },
         h('span', { class: 'balance-label', text: 'Card limits used' }),
         h('div', { class: 'util-wrap' },
           h('div', { class: 'util' }, h('div', { class: `util-fill${sel.utilization >= 0.9 ? ' bad' : sel.utilization >= 0.3 ? ' warn' : ''}`, style: `transform:scaleX(${Math.min(1, sel.utilization)})` })),
@@ -1201,6 +1255,7 @@ async function renderOverview(params) {
       h('div', {},
         h('div', { class: 'balance-label', text: primaryLabel }),
         h('div', { class: 'balance-figure-row' }, figure, nwDeltaSlot)),
+      singleAcct ? h('div', { id: 'ov-spark', hidden: true }) : null,
       isCards && util != null ? h('div', { class: 'util-wrap' },
         h('div', { class: 'util' }, h('div', { class: `util-fill${util >= 0.9 ? ' bad' : util >= 0.3 ? ' warn' : ''}`, style: `transform:scaleX(${Math.min(1, util)})` })),
         `${pct(util)} of ${money0(sel.credit_limit_cents)} limit`) : null,
@@ -1208,6 +1263,16 @@ async function renderOverview(params) {
       histStart ? h('div', { class: 'balance-sub', text: `History from ${shortDate(histStart)} (${spanLabel(histStart, o.as_of)}) · ${plural(singleAcct.transaction_count || 0, 'transaction')}` }) : null,
       isCards && sel.card_debt_cents === 0 ? h('div', { class: 'paid-off' }, icon('check'), 'Paid off.') : null].filter(Boolean));
   }
+
+  Home.trend(scope, scope !== 'all' && (o.accounts || []).find((a) => `acct:${a.id}` === scope)?.kind === 'liability').catch(() => {});
+
+  // About all the money together, so not for one account.
+  widgetEl('keys').dataset.empty = String(scope !== 'all' || !o.accounts.length);
+  if (!editing) widgetEl('keys').hidden = panelHidden('keys') || widgetEl('keys').dataset.empty === 'true';
+  if (!widgetEl('keys').hidden && widgetEl('keys').dataset.empty !== 'true') Home.keys(o);
+  widgetEl('flow').dataset.empty = String(Home.flow(o, scope));
+  if (!editing) widgetEl('flow').hidden = panelHidden('flow') || widgetEl('flow').dataset.empty === 'true';
+  offerNewLayout();
 
   // Actionable Heads-up
   const insightIcon = { warning: 'alert', good: 'check', info: 'info' };
@@ -1311,7 +1376,7 @@ async function renderOverview(params) {
       accountsBox.replaceChildren(...groupsDom);
     }
     if (!editing && accountsWidget) {
-      accountsWidget.hidden = layout.find((w) => w.id === 'accounts')?.hidden || !acctList.length;
+      accountsWidget.hidden = panelHidden('accounts') || !acctList.length;
     }
   }
 
@@ -1375,25 +1440,25 @@ async function renderOverview(params) {
   }));
   // Keep the order: name, usage, due, balance on laptops; balance next to the name on phones.
   for (const row of $('ov-cards').children) row.insertBefore(row.querySelector('.bal'), row.children[1]);
-  if (!editing) cardsWidget.hidden = layout.find((w) => w.id === 'cards')?.hidden || !o.cards.length;
+  if (!editing) cardsWidget.hidden = panelHidden('cards') || !o.cards.length;
 
   // OK until payday: about all the money together, so not for one account.
-  const paydayHidden = Boolean(layout.find((w) => w.id === 'payday')?.hidden);
+  const paydayHidden = panelHidden('payday');
   if (!editing) widgetEl('payday').hidden = paydayHidden || scope !== 'all' || !o.accounts.length;
   if (!paydayHidden && scope === 'all') renderPaydayPanel();
 
   // Budget and credit: one for the whole household, so not for one person either.
-  const budgetHidden = Boolean(layout.find((w) => w.id === 'budget')?.hidden);
+  const budgetHidden = panelHidden('budget');
   if (!editing) widgetEl('budget').hidden = budgetHidden || scope !== 'all' || Household.person || !o.accounts.length;
   if (!budgetHidden && scope === 'all' && !Household.person) renderBudgetPanel();
 
   // Weekly briefing: about everything together too.
-  const briefingHidden = Boolean(layout.find((w) => w.id === 'briefing')?.hidden);
+  const briefingHidden = panelHidden('briefing');
   if (!editing) widgetEl('briefing').hidden = briefingHidden || scope !== 'all' || Household.person || !o.accounts.length;
   if (!briefingHidden && scope === 'all' && !Household.person) renderBriefingPanel();
 
   // Goals and cushion: also about all the money together.
-  const goalsHidden = Boolean(layout.find((w) => w.id === 'goals')?.hidden);
+  const goalsHidden = panelHidden('goals');
   if (!editing) widgetEl('goals').hidden = goalsHidden || scope !== 'all' || Household.person || !o.accounts.length;
   if (!goalsHidden && scope === 'all' && !Household.person) renderGoalsPanel();
 
@@ -1405,11 +1470,11 @@ async function renderOverview(params) {
     ? upcoming.slice(0, 6).map((p) => paymentRow(p))
     : [h('li', { class: 'muted', text: 'Nothing due in the next 30 days.' })]));
   if (!editing && upcomingWidget) {
-    upcomingWidget.hidden = layout.find((w) => w.id === 'upcoming')?.hidden || !upcoming.length;
+    upcomingWidget.hidden = panelHidden('upcoming') || !upcoming.length;
   }
 
   // Credit summary card (compact on Overview in Simple and Advanced modes)
-  const creditHidden = Boolean(layout.find((w) => w.id === 'credit')?.hidden);
+  const creditHidden = panelHidden('credit');
   if (!editing && widgetEl('credit')) widgetEl('credit').hidden = creditHidden || Boolean(Household.person);
   if (!creditHidden && !Household.person) {
     api('/api/credit-profile').then((cp) => {
@@ -1436,20 +1501,20 @@ async function renderOverview(params) {
     });
   }
 
-  if (!layout.find((w) => w.id === 'investments')?.hidden) {
+  if (!panelHidden('investments')) {
     renderInvestmentsPanel($('ov-investments')).then((empty) => {
       const el = widgetEl('investments');
       el.dataset.empty = String(empty);
-      if (!editing) el.hidden = empty || Boolean(layout.find((w) => w.id === 'investments')?.hidden);
+      if (!editing) el.hidden = empty || panelHidden('investments');
     }).catch(() => {});
   }
 
   // Loans & gifts (only fetched when the panel is showing)
-  if (!layout.find((w) => w.id === 'loans')?.hidden) {
+  if (!panelHidden('loans')) {
     renderLoansPanel($('ov-loans')).then((empty) => {
       const el = widgetEl('loans');
       el.dataset.empty = String(empty);
-      if (!editing) el.hidden = empty || Boolean(layout.find((w) => w.id === 'loans')?.hidden);
+      if (!editing) el.hidden = empty || panelHidden('loans');
     }).catch(() => {});
   }
 
@@ -1460,14 +1525,7 @@ async function renderOverview(params) {
   if (scope !== 'all') seeAllParams.set('scope', scope);
   $('ov-see-all').href = `#/reports?${seeAllParams}`;
 
-  // Sync chart account focus when the Overview scope changes to/from a specific account.
-  if (scope !== lastOverviewScope) {
-    lastOverviewScope = scope;
-    nwState.accountId = scope.startsWith('acct:') ? scope.slice(5) : '';
-    if ($('nw-account')) $('nw-account').value = nwState.accountId;
-  }
-
-  if (!layout.find((w) => w.id === 'networth')?.hidden) {
+  if (!panelHidden('networth')) {
     renderNetWorthChart().catch(() => {});
   }
 }
@@ -7842,32 +7900,6 @@ async function renderNetWorthChart() {
       deltaEl.textContent = diff === 0 ? `Unchanged (${rangeWord})` : `${signedMoney0(diff)}${pctStr} · ${rangeWord}`;
     } else {
       deltaEl.hidden = true;
-    }
-  }
-
-  // Update the hero 30-day trend pill inside #ov-balance when we have >= 2 points.
-  const heroDelta = $('ov-nw-delta');
-  if (heroDelta && points.length >= 2) {
-    const latestPt = points[points.length - 1];
-    const cutoff30 = addDays(latestPt.date, -30);
-    let refPt = points[0];
-    for (let idx = points.length - 1; idx >= 0; idx--) {
-      if (points[idx].date <= cutoff30) {
-        refPt = points[idx];
-        break;
-      }
-    }
-    if (refPt && refPt !== latestPt) {
-      const refVal = metricOf(refPt);
-      const curVal = metricOf(latestPt);
-      const diff30 = curVal - refVal;
-      const daysDiff = Math.max(1, Math.round((Date.parse(`${latestPt.date}T12:00:00Z`) - Date.parse(`${refPt.date}T12:00:00Z`)) / 86400000));
-      const winLabel = daysDiff >= 25 ? 'past 30d' : `past ${daysDiff}d`;
-      const good = isLiab ? diff30 < 0 : diff30 > 0;
-      const bad = isLiab ? diff30 > 0 : diff30 < 0;
-      heroDelta.hidden = false;
-      heroDelta.className = `delta ${diff30 === 0 ? 'muted' : good ? 'good' : bad ? 'bad' : 'muted'}`;
-      heroDelta.textContent = diff30 === 0 ? `Unchanged ${winLabel}` : `${signedMoney0(diff30)} ${winLabel}`;
     }
   }
 
