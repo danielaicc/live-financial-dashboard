@@ -5,7 +5,7 @@ import { createApp } from '../src/app.js';
 import { createFakePlaid } from './fake-plaid.js';
 import { createCdpClient, requireChrome } from './cdp-helper.js';
 
-test('menu: six sections with tabs, old addresses, the Add button and a short laptop screen', { timeout: 60_000 }, async (t) => {
+test('menu: seven sections with tabs, old addresses, the Add button and a short laptop screen', { timeout: 60_000 }, async (t) => {
   const chromePath = requireChrome(t);
   if (!chromePath) return;
   const db = openDatabase(':memory:');

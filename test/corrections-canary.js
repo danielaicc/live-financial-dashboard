@@ -50,6 +50,7 @@ export function correctionRouteCases(db, environment = 'production') {
       expectedStatus: 201,
       body: { date: '2026-12-03', amount: '8', description: 'Canary cash' },
     },
+    'POST /api/transactions/correct': { expectedStatus: 200, body: { transaction_ids: [toFix], category: GROCERIES } },
     'GET /api/transactions/:id': { expectedStatus: 200, params: { id: toFix }, ...missing },
     'POST /api/transactions/:id/correct': { expectedStatus: 200, params: { id: toFix }, body: { note: 'Canary note' } },
     'POST /api/transactions/:id/reset-category': { expectedStatus: 200, params: { id: toFix }, body: {} },

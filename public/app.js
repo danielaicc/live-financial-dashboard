@@ -635,7 +635,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 // Routing
 
 const VIEW_TITLES = {
-  overview: 'Overview', reports: 'Reports', calendar: 'Calendar', payday: 'Until payday', budget: 'Budget', goals: 'Goals', briefing: 'Weekly briefing', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
+  overview: 'Overview', transactions: 'Transactions', reports: 'Reports', calendar: 'Calendar', payday: 'Until payday', budget: 'Budget', goals: 'Goals', briefing: 'Weekly briefing', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
   assets: 'Assets & home', credit: 'Credit profile', loans: 'Loans & gifts', investments: 'Investments', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
@@ -663,6 +663,7 @@ function go(view, params = {}, { replace = false } = {}) {
 
 const VIEWS = {
   overview: renderOverview,
+  transactions: Transactions.render,
   reports: renderReports,
   calendar: renderCalendar,
   payday: renderPayday,
@@ -698,6 +699,7 @@ async function route() {
     $('env-note').hidden = name !== 'settings';
     if (name !== 'overview') setEditing(false);
     if (name !== 'reports') clearTimeout(reportTypeTimer);
+    if (name !== 'transactions') Transactions.leave();
     if (name !== 'settings' && mcpUi.newToken) mcpUi.newToken = null;
   };
   if (switching && document.startViewTransition && !reduceMotion() && currentView) {
@@ -712,7 +714,7 @@ async function route() {
   }
   currentView = name;
   Household.draw(name, params);
-  if (name !== 'overview' && name !== 'reports') setViewCurrency(Household.currency());
+  if (!['overview', 'transactions', 'reports'].includes(name)) setViewCurrency(Household.currency());
   const viewEl = document.querySelector(`.view[data-view="${name}"]`);
   viewEl.classList.add('loading');
   viewEl.setAttribute('aria-busy', 'true');
@@ -1521,9 +1523,9 @@ async function renderOverview(params) {
   // Always show the latest transactions regardless of calendar month boundary.
   const latestRows = o.latest_transactions ?? o.recent_transactions ?? [];
   renderTxRows($('ov-recent'), latestRows, 5, 'No transactions recorded yet.');
-  const seeAllParams = new URLSearchParams({ range: 'last_30' });
+  const seeAllParams = new URLSearchParams();
   if (scope !== 'all') seeAllParams.set('scope', scope);
-  $('ov-see-all').href = `#/reports?${seeAllParams}`;
+  $('ov-see-all').href = seeAllParams.size ? `#/transactions?${seeAllParams}` : '#/transactions';
 
   if (!panelHidden('networth')) {
     renderNetWorthChart().catch(() => {});
@@ -1596,7 +1598,7 @@ function openTransactionSheet(t, triggerEl = null) {
       type: 'button',
       class: 'ghost tx-action-link',
       text: `See all from ${searchTerm.length > 26 ? `${searchTerm.slice(0, 25)}…` : searchTerm}`,
-      onclick: () => { txDlg.close(); go('reports', { range: 'all', text: searchTerm }); },
+      onclick: () => { txDlg.close(); go('transactions', { text: searchTerm }); },
     }));
   }
   if (t.category_primary) {
@@ -1604,7 +1606,7 @@ function openTransactionSheet(t, triggerEl = null) {
       type: 'button',
       class: 'ghost',
       text: `See ${category(t.category_primary)}`,
-      onclick: () => { txDlg.close(); go('reports', { range: 'all', category: t.category_primary }); },
+      onclick: () => { txDlg.close(); go('transactions', { category: t.category_primary }); },
     }));
   }
   actions.push(h('button', { type: 'button', class: 'primary', text: 'Close', onclick: () => txDlg.close() }));
@@ -7593,7 +7595,8 @@ let paletteTxResults = { query: '', transactions: [], total: 0 };
 
 const VIEW_KEYWORDS = {
   overview: 'home dashboard summary balance net worth',
-  reports: 'transactions search history filter spending export csv download',
+  transactions: 'search history filter spending find purchase activity list',
+  reports: 'history filter spending export csv download',
   calendar: 'upcoming payments bills due dates subscriptions recurring payday schedule',
   payday: 'ok until payday free to spend afford forecast cash flow next 30 days paycheck balance low',
   goals: 'savings goal save target emergency fund cushion rainy day months cover trip weekly amount',
@@ -7626,7 +7629,7 @@ function paletteSource() {
   const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
     if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
-    add('Go to', title, { overview: 'overview', reports: 'reports', calendar: 'calendar', payday: 'check', budget: 'budget', goals: 'goal', briefing: 'file', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', investments: 'mark', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
+    add('Go to', title, { overview: 'overview', transactions: 'list', reports: 'reports', calendar: 'calendar', payday: 'check', budget: 'budget', goals: 'goal', briefing: 'file', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', investments: 'mark', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
       () => go(view), { keywords: VIEW_KEYWORDS[view] || '', warm: view === 'overview' ? overviewUrl('all') : view === 'credit' ? '/api/credit-profile' : null });
   }
   for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`) });
@@ -7733,9 +7736,9 @@ function renderPalette({ skipFetch = false } = {}) {
     if (paletteTxResults.total > 0) {
       paletteItems.push({
         group: 'Transactions',
-        label: `See all ${plural(paletteTxResults.total, 'matching transaction')} in Reports`,
+        label: `See all ${plural(paletteTxResults.total, 'matching transaction')}`,
         icon: 'search',
-        run: () => go('reports', { range: 'all', text: raw }),
+        run: () => go('transactions', { text: raw }),
       });
     }
   } else if (q.length >= 2 && !skipFetch) {
