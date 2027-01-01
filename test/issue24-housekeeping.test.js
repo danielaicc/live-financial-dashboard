@@ -249,7 +249,7 @@ test('Issue #24 browser: hide/show account, edit loan & delete repayment, and re
     cdp = await createCdpClient(chromePath, { signal: t.signal });
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 
-    // 1. Accounts & groups: Hide an account, verify it moves to #cd-hidden-section, then Show it back
+    // 1. Names & groups: Hide an account, verify it moves to #cd-hidden-section, then Show it back
     await cdp.send('Page.navigate', { url: `${base}/#/cards` });
     await cdp.waitFor(`document.querySelectorAll('#cd-accounts button[data-focus-key^="hide-acct-"]').length === 2`);
     await cdp.evalJs(`document.querySelector('#cd-accounts button[data-focus-key^="hide-acct-"]').click()`);

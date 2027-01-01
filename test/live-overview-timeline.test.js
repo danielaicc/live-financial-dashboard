@@ -260,6 +260,8 @@ test('browser E2E: live Overview homepage, full reconstructed multi-year timelin
 
   // 2. Clicking an account row in Accounts focuses Overview AND switches the timeline chart to that account's full reconstructed history.
   await cdp.evalJs(`document.querySelector('#ov-accounts .acct-row').click()`);
+  await cdp.waitFor(`document.getElementById('ac-title').textContent.includes('Main Checking')`);
+  await cdp.evalJs(`location.hash = '#/overview?scope=acct:' + new URLSearchParams(location.hash.split('?')[1]).get('id')`);
   await cdp.waitFor(`
     document.getElementById('ov-title')?.textContent?.includes('Main Checking') &&
     document.getElementById('nw-title')?.textContent?.includes('Main Checking timeline')

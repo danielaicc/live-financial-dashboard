@@ -635,7 +635,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 // Routing
 
 const VIEW_TITLES = {
-  overview: 'Overview', transactions: 'Transactions', reports: 'Reports', calendar: 'Calendar', payday: 'Until payday', budget: 'Budget', goals: 'Goals', briefing: 'Weekly briefing', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
+  overview: 'Overview', transactions: 'Transactions', reports: 'Reports', calendar: 'Calendar', payday: 'Until payday', budget: 'Budget', goals: 'Goals', briefing: 'Weekly briefing', categories: 'Categories', interest: 'Interest & fees', accounts: 'Accounts', account: 'Account', cards: 'Names & groups',
   assets: 'Assets & home', credit: 'Credit profile', loans: 'Loans & gifts', investments: 'Investments', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
@@ -672,6 +672,8 @@ const VIEWS = {
   goals: renderGoals,
   categories: renderCategories,
   interest: renderInterest,
+  accounts: Accounts.renderAll,
+  account: Accounts.renderOne,
   cards: renderCards,
   assets: renderAssets,
   credit: renderCredit,
@@ -700,6 +702,7 @@ async function route() {
     if (name !== 'overview') setEditing(false);
     if (name !== 'reports') clearTimeout(reportTypeTimer);
     if (name !== 'transactions') Transactions.leave();
+    if (name !== 'account') Accounts.leave();
     if (name !== 'settings' && mcpUi.newToken) mcpUi.newToken = null;
   };
   if (switching && document.startViewTransition && !reduceMotion() && currentView) {
@@ -714,6 +717,7 @@ async function route() {
   }
   currentView = name;
   Household.draw(name, params);
+  Accounts.drawMenu(name, params);
   if (!['overview', 'transactions', 'reports'].includes(name)) setViewCurrency(Household.currency());
   const viewEl = document.querySelector(`.view[data-view="${name}"]`);
   viewEl.classList.add('loading');
@@ -1358,7 +1362,7 @@ async function renderOverview(params) {
             type: 'button',
             class: `acct-row${isFocused ? ' active' : ''}`,
             'aria-pressed': String(isFocused),
-            onclick: () => go('overview', { scope: isFocused ? 'all' : `acct:${a.id}` }),
+            onclick: () => go('account', { id: a.id }),
           },
             h('span', { class: 'acct-name' },
               h('strong', { text: a.display_name }),
@@ -1428,8 +1432,8 @@ async function renderOverview(params) {
     const u = c.utilization;
     const due = d.next_payment_due_date;
     const paid = c.balance_cents === 0;
-    return h('button', { type: 'button', class: 'card-row', onclick: () => go('overview', { scope: `acct:${c.id}` }),
-      'aria-label': `${c.display_name}, balance ${money(c.balance_cents, c.currency)}. Focus on this card.` },
+    return h('button', { type: 'button', class: 'card-row', onclick: () => go('account', { id: c.id }),
+      'aria-label': `${c.display_name}, balance ${money(c.balance_cents, c.currency)}. See this card.` },
     h('span', { class: 'name' }, c.display_name,
       h('small', { text: [d.purchase_apr != null ? `${d.purchase_apr.toFixed(2)}% APR` : null, c.interest_12m_cents > 0 ? `${money0(c.interest_12m_cents)} interest in 12 mo` : null].filter(Boolean).join(' · ') || ' ' })),
     h('span', { class: 'util-wrap' }, u == null ? '' : [
@@ -2229,7 +2233,7 @@ async function renderCards() {
     }
   };
 
-  // Run payoff planner refresh concurrently so focus restoration on Accounts & groups
+  // Run payoff planner refresh concurrently so focus restoration on Names & groups
   // actions (Create/Delete group, Hide/Show account) is never delayed by its HTTP round-trip.
   renderCardPayoffPlanner().catch(() => {});
 }
@@ -7629,12 +7633,12 @@ function paletteSource() {
   const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
     if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
-    add('Go to', title, { overview: 'overview', transactions: 'list', reports: 'reports', calendar: 'calendar', payday: 'check', budget: 'budget', goals: 'goal', briefing: 'file', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', investments: 'mark', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
+    add('Go to', title, { overview: 'overview', transactions: 'list', reports: 'reports', calendar: 'calendar', payday: 'check', budget: 'budget', goals: 'goal', briefing: 'file', categories: 'edit', interest: 'interest', accounts: 'cards', cards: 'edit', assets: 'home', credit: 'credit', loans: 'loans', investments: 'mark', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
       () => go(view), { keywords: VIEW_KEYWORDS[view] || '', warm: view === 'overview' ? overviewUrl('all') : view === 'credit' ? '/api/credit-profile' : null });
   }
   for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`) });
   for (const a of meta.accounts) {
-    add('Accounts', a.display_name, a.is_card ? 'cards' : 'settings', () => go('overview', { scope: `acct:${a.id}` }),
+    add('Accounts', a.display_name, a.is_card ? 'cards' : 'overview', () => go('account', { id: a.id }),
       { hint: a.institution, keywords: `${a.name} ${a.mask ?? ''}`, warm: overviewUrl(`acct:${a.id}`) });
   }
   for (let i = 0; i < 12; i++) {

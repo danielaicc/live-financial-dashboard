@@ -107,12 +107,12 @@ const Transactions = (() => {
     return new Date(`${date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
   }
 
-  function row(t, showDate) {
+  function row(t, showDate, showAccount = true) {
     const name = t.merchant_name || t.description;
     const color = t.kind === 'interest' || t.kind === 'fee' ? 'var(--c-interest)' : catColor(t.category_primary);
     const kind = transactionCategoryText(t);
     const open = h('button', { type: 'button', class: 'tr-name', text: name, onclick: () => openTransactionSheet(t, open) });
-    const box = selecting ? h('input', {
+    const box = selecting && currentView === 'transactions' ? h('input', {
       type: 'checkbox', checked: selected.has(t.id) || null, 'aria-label': `Select ${name}, ${money(t.amount_cents, t.currency)}, ${shortDate(t.date)}`,
       onchange: (e) => { if (e.target.checked) selected.add(t.id); else selected.delete(t.id); item.classList.toggle('on', e.target.checked); drawBulk(); },
     }) : null;
@@ -123,7 +123,7 @@ const Transactions = (() => {
     box ? h('label', { class: 'tr-check' }, box) : null,
     h('span', { class: 'tr-initial', 'aria-hidden': 'true', style: `--cat-color:${color}`, text: (name.match(/[\p{L}\p{N}]/u)?.[0] ?? '•').toUpperCase() }),
     h('span', { class: 'tr-who' }, h('span', { class: 'tr-title' }, open, t.pending ? h('span', { class: 'pending-tag', text: 'Pending' }) : null),
-      h('small', { class: 'muted', text: [showDate ? shortDate(t.date) : null, t.account_name, t.note].filter(Boolean).join(' · ') })),
+      h('small', { class: 'muted', text: [showDate ? shortDate(t.date) : null, showAccount ? t.account_name : null, t.note].filter(Boolean).join(' · ') })),
     h('button', { type: 'button', class: 'tr-cat', style: `--cat-color:${color}`, 'aria-label': `Change category: ${kind}`, text: kind, onclick: () => openFixTransaction(t.id) }),
     h('span', { class: `num tr-amount${t.amount_cents > 0 ? ' pos' : ''}`, text: `${t.amount_cents > 0 ? '+' : ''}${money(t.amount_cents, t.currency)}` }));
     return item;
@@ -244,5 +244,5 @@ const Transactions = (() => {
     selected.clear();
   }
 
-  return { render, leave };
+  return { render, leave, row };
 })();

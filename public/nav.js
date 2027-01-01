@@ -9,6 +9,7 @@
 
 const Nav = (() => {
   // `advanced`: only offered in Advanced view. `when`: only offered if true.
+  // `under`: has no tab of its own and lights up that one.
   const SECTIONS = {
     home: { label: 'Home', pages: [{ view: 'overview', label: 'Overview' }, { view: 'briefing', label: 'Weekly briefing' }] },
     transactions: { label: 'Transactions', pages: [{ view: 'transactions', label: 'Transactions' }, { view: 'categories', label: 'Categories' }] },
@@ -16,7 +17,7 @@ const Nav = (() => {
     plan: { label: 'Plan', pages: [{ view: 'budget', label: 'Budget' }, { view: 'goals', label: 'Goals' }] },
     accounts: {
       label: 'Accounts',
-      pages: [{ view: 'cards', label: 'Accounts & groups' }, { view: 'investments', label: 'Investments' }, { view: 'assets', label: 'Assets & home' },
+      pages: [{ view: 'accounts', label: 'All accounts' }, { view: 'account', under: 'accounts' }, { view: 'cards', label: 'Names & groups' }, { view: 'investments', label: 'Investments' }, { view: 'assets', label: 'Assets & home' },
         { view: 'loans', label: 'Loans & gifts' }, { view: 'credit', label: 'Credit', advanced: true }],
     },
     reports: { label: 'Reports', pages: [{ view: 'reports', label: 'Reports' }, { view: 'interest', label: 'Interest & fees', advanced: true }] },
@@ -42,15 +43,17 @@ const Nav = (() => {
     }
     document.querySelector('[data-more]').classList.toggle('active', ON_MORE_SHEET.has(section));
 
-    const pages = SECTIONS[section].pages.filter((p) => p.view === view || !p.when || p.when());
+    const under = SECTIONS[section].pages.find((p) => p.view === view)?.under;
+    const open = under ?? view;
+    const pages = SECTIONS[section].pages.filter((p) => !p.under && (p.view === open || !p.when || p.when()));
     const tabs = $('page-tabs');
     tabs.setAttribute('aria-label', `${SECTIONS[section].label} pages`);
     const focused = tabs.contains(document.activeElement);
     tabs.replaceChildren(...pages.map((p) => h('a', {
       href: `#/${p.view}`, text: p.label, 'data-view': p.view,
       // A page opened from a link keeps its tab even in Simple view.
-      class: p.view === view ? 'active' : p.advanced ? 'advanced-only' : null,
-      'aria-current': p.view === view ? 'page' : null,
+      class: p.view === open ? 'active' : p.advanced ? 'advanced-only' : null,
+      'aria-current': p.view === open ? (under ? 'true' : 'page') : null,
     })));
     const active = tabs.querySelector('.active');
     if (focused) active?.focus({ preventScroll: true });

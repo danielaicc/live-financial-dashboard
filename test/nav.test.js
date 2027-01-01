@@ -50,7 +50,7 @@ test('menu: seven sections with tabs, old addresses, the Add button and a short 
   await size(320, 640, true);
   assert.equal(await cdp.evalJs(`document.querySelector('[data-more]').classList.contains('active')`), true);
   await cdp.evalJs(`document.querySelector('.tabbar [data-section="accounts"]').click()`);
-  await shown('cards');
+  await shown('accounts');
   await cdp.evalJs(`location.hash = '#/loans'`);
   await shown('loans');
   const phone = await cdp.evalJs(`(() => { const t = document.querySelector('#page-tabs .active').getBoundingClientRect(); return { left: t.left, right: t.right, height: t.height, wide: document.documentElement.scrollWidth, more: document.querySelector('[data-more]').classList.contains('active') }; })()`);

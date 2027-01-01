@@ -1827,3 +1827,39 @@ button.row-link.cat:hover { color: var(--accent-text); text-decoration: underlin
   #tr-filter { padding: 0 12px; font-size: 0; gap: 4px; }
   #tr-filter .filters-badge { font-size: 11px; }
 }
+
+/* ---------- Accounts ---------- */
+/* A long list scrolls by itself, so the menu and the switches below stay put. */
+.sidebar > .side-accounts { flex: 0 1 auto; min-height: 150px; overflow-y: auto; }
+.side-accounts > * { flex-shrink: 0; }
+.side-accounts { display: flex; flex-direction: column; padding-top: 8px; border-top: 1px solid var(--line); }
+.side-accounts[hidden] { display: none; }
+.sa-group, .side-accounts a { display: flex; justify-content: space-between; gap: 10px; padding: 6px 10px; font-size: 13px; }
+.sa-group { padding-top: 10px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.side-accounts a { border-radius: var(--radius-sm); color: var(--text); text-decoration: none; }
+.side-accounts a:hover { background: var(--surface-3); }
+.side-accounts a.active { background: var(--surface); box-shadow: var(--shadow); font-weight: 560; }
+.sa-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-list { display: grid; gap: 20px; }
+.ac-head { display: flex; justify-content: space-between; align-items: baseline; padding: 0 16px 8px 4px; }
+.ac-head h2 { margin: 0; }
+.ac-group ul { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.ac-group li + li { border-top: 1px solid var(--line); }
+.ac-row { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 10px 12px 10px 16px; color: inherit; text-decoration: none; }
+.ac-row:hover { background: var(--surface-2); }
+.ac-row > .icon { flex: none; width: 16px; height: 16px; color: var(--muted); }
+.ac-name { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.ac-name strong { font-size: 14.5px; font-weight: 560; }
+.ac-name strong, .ac-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-name small, .ac-used { font-size: 12.5px; }
+.ac-bal { display: grid; justify-items: end; font-weight: 600; }
+[data-view="account"] .page-head { flex-wrap: nowrap; align-items: flex-start; }
+.ac-heading { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.view[data-view="account"] .head-actions { flex: none; width: auto; }
+.ac-heading h1, .ac-heading p, .ac-top p { margin: 0; }
+.ac-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+.ac-figure { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.ac-figure strong { font-size: clamp(1.8rem, 1.4rem + 1.6vw, 2.4rem); font-weight: 650; letter-spacing: -0.03em; line-height: 1.15; }
+.ac-figure strong small { display: block; font-size: 12.5px; font-weight: 500; letter-spacing: 0; }
+@media (max-width: 959px) { #ac-ranges button, .head-actions #ac-edit, .head-actions #ac-import { min-height: 44px; } }
+@media (max-width: 480px) { .ac-used { display: none; } #ac-ranges { width: 100%; } #ac-ranges button { flex: 1; } }

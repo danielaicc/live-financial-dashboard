@@ -1,5 +1,5 @@
 // Yours, mine, ours: the row at the top that shows one person's accounts on
-// every page, and the labels on Accounts & groups. Loaded before app.js and
+// every page, and the labels on Names & groups. Loaded before app.js and
 // uses its helpers ($, h, api, meta, ...), so nothing here may run until a
 // page is shown.
 //
@@ -13,7 +13,7 @@ const Household = (() => {
     .map((name) => `/api/${name}`));
   // What a page leaves out of the filter, if anything; null = there is nothing to filter.
   const PAGES = {
-    overview: '', transactions: '', reports: '', interest: '', cards: '', assets: '', investments: '',
+    overview: '', transactions: '', accounts: '', reports: '', interest: '', cards: '', assets: '', investments: '',
     calendar: 'Payments you typed in yourself are not on an account, so they only show under Everyone.',
     payday: '',
     loans: 'Money owed to people, and gifts, are shown for everyone.',
@@ -22,7 +22,7 @@ const Household = (() => {
     briefing: 'The briefing covers everyone, so this page is not filtered.',
     credit: 'The credit page covers everyone, so it is not filtered.',
     categories: 'Categories and rules are for everyone, so this page is not filtered.',
-    import: null, settings: null, diagnostics: null,
+    account: null, import: null, settings: null, diagnostics: null,
   };
   const WHOLE = new Set(['budget', 'goals', 'briefing', 'credit', 'categories']);
 
@@ -73,7 +73,8 @@ const Household = (() => {
   /** Called for every page before it loads. */
   function draw(view, params) {
     // The person was removed, or a link leads to someone else's account.
-    if (person && (!options().some((o) => o.key === person) || !fits(params.get('scope')))) set(null);
+    const scope = view === 'account' ? `acct:${params.get('id')}` : params.get('scope');
+    if (person && (!options().some((o) => o.key === person) || !fits(scope))) set(null);
     const note = PAGES[view];
     const whole = WHOLE.has(view);
     const all = options();
@@ -115,7 +116,7 @@ const Household = (() => {
       owed > 0 ? h('p', { class: 'muted hint', text: `The ${money0(owed)} owed to people is not anyone's account, so it is not in these.` }) : null);
   }
 
-  // --- Accounts & groups ---------------------------------------------------------
+  // --- Names & groups ---------------------------------------------------------
 
   function ownerCell(account) {
     const head = $('cd-owner-head');
