@@ -33,6 +33,8 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 | `manual_entry_repayments` | Repayment against a loan                | Outstanding on a loan = `amount_cents` − sum of its repayments (never below 0). Gifts are never outstanding. |
 | `account_groups`, `account_group_members` | Your groups of accounts | Short names are `accounts.nickname`. |
 | `loan_details` | Loan account | Rate and monthly payment. `bank_*` columns come from Plaid Liabilities, `own_*` columns are typed and win. The payoff math is in `services/payoff.js` (`loanSchedule`) and `services/loans.js`. |
+| `holdings` | Investment an account holds now | `source` is `typed`, `file`, `simplefin` or `plaid`. `as_of_date` is the day the price is from. Cost is the total paid, or NULL when unknown. Explains the account's balance, never adds to it. |
+| `security_details` | Investment whose kind or fee you set | Keyed by ticker (or name). Wins over the built-in list in `services/securities.js`. |
 | `credit_card_details` | Card | APR, statement, minimum payment and due date from Plaid Liabilities. |
 | `import_batches`    | Imported bank file                            | Lets an import be undone. |
 | `scheduled_payments` | Payment added by hand to the Calendar   | `frequency` repeats it from `first_date`. `replaces_key` marks one that corrects a payment the app found. |
@@ -65,9 +67,12 @@ kept.
   (`src/services/accounts.js`). Imported rows are ordinary `transactions`
   with `source = 'import'`, a stable key in `provider_transaction_id`, and
   the batch they came from in `import_batch_id` (`src/services/imports.js`).
-- **Investments.** Investment accounts already fit in `accounts` (type
-  `investment`) and `balance_snapshots`. Holdings and securities would get
-  their own tables, filled from Plaid's Investments product.
+- **Investments.** Net worth reads only `balance_snapshots`; `holdings` say
+  what is inside. Every source saves through `replaceHoldings` in
+  `src/services/investments.js`, and a new broker layout goes in
+  `src/services/holdingsFile.js`. `connections.investments_status` is NULL
+  until the person turns on Plaid's paid Investments product. Purchases, sales
+  and dividends are not saved.
 - **Needs attention.** Alerts are not stored: `src/services/attention.js`
   works them out each time. Each has a key naming the event (this card, this
   due date). Only dismissed and snoozed keys and the chosen kinds are saved,

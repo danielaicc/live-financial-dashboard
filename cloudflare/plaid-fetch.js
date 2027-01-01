@@ -195,6 +195,11 @@ export function createPlaidClient({
       return { credit: credit ?? [], mortgage: mortgage ?? [], student: student ?? [], loan: loan ?? [] };
     },
 
+    async getHoldings(accessToken) {
+      const data = await call('/investments/holdings/get', { access_token: accessToken });
+      return { holdings: data.holdings ?? [], securities: data.securities ?? [] };
+    },
+
     async syncTransactions(accessToken, cursor) {
       const request = { access_token: accessToken, count: 500 };
       if (cursor) request.cursor = cursor;
@@ -297,6 +302,7 @@ export function createDisabledPlaidClient(env = 'production') {
     getInstitution: off,
     getAccounts: off,
     getLiabilities: off,
+    getHoldings: off,
     syncTransactions: off,
     refreshTransactions: off,
   };
