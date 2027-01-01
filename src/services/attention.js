@@ -15,6 +15,7 @@ import { formatMoney, mainCurrency } from './currency.js';
 import { upcomingPayments } from './upcoming.js';
 import { waitingSuggestions } from './suggestions.js';
 import { budgetOverview, hasBudget } from './budget.js';
+import { goalsOverview, hasGoals } from './goals.js';
 import { getUiSetting, setUiSetting } from './uiSettings.js';
 
 export class AttentionError extends Error {}
@@ -26,6 +27,7 @@ export const ATTENTION_KINDS = {
   bank: { label: 'A bank or balance stopped updating', snooze: 3 },
   price_rise: { label: 'A regular bill went up', snooze: 7 },
   budget: { label: 'A budget is over, or heading over', snooze: 3 },
+  goal: { label: 'A savings goal is reached, or falling behind', snooze: 14 },
   card_limit: { label: 'A card is close to its limit', snooze: 7 },
   large_charge: { label: 'An unusually large charge', snooze: 3 },
   suggestion: { label: 'An AI app suggested a change', snooze: 1 },
@@ -353,6 +355,22 @@ function budgetsOver(db, environment, today) {
   ];
 }
 
+/** Goals that are reached, past their date or behind. Each says so once per plan. */
+function goalNews(db, environment, today) {
+  if (!hasGoals(db)) return [];
+  const o = goalsOverview(db, environment, { today });
+  const whole = (cents) => formatMoney(cents, o.currency, { maximumFractionDigits: 0 });
+  const say = {
+    reached: (g) => ({ rank: 5.5, level: 'info', title: `${g.name}: you have saved enough`, detail: `${whole(g.saved_cents)} of ${whole(g.target_cents)}` }),
+    late: (g) => ({ rank: 4.6, level: 'info', title: `${g.name}: the date has come`, detail: `${whole(g.remaining_cents)} still to save. Pick a new date?` }),
+    behind: (g) => ({ rank: 4.7, level: 'info', title: `${g.name} is falling behind`, detail: `${whole(g.weekly_cents)} a week from now gets there by ${shortDate(g.target_date)}` }),
+  };
+  return o.goals.filter((g) => say[g.status]).map((g) => ({
+    key: `goal|${g.status}|${g.id}|${g.target_cents}|${g.target_date ?? ''}|${g.started_on}`, date: today,
+    action: { kind: 'link', label: 'See goals', hash: '#/goals' }, ...say[g.status](g),
+  }));
+}
+
 // ---------------------------------------------------------------------------
 
 /**
@@ -375,6 +393,7 @@ export function needsAttention(db, environment, { today = localDate(), folders =
     bank: () => [...banksBehind(listConnectionsWithLiabilities(db, environment), today), ...oldBalances(accounts)],
     price_rise: () => priceRises(recurring, today),
     budget: () => (accountIds ? [] : budgetsOver(db, environment, today)),
+    goal: () => (accountIds ? [] : goalNews(db, environment, today)),
     card_limit: () => cardsNearLimit(db, accounts, today),
     large_charge: () => largeCharges(db, environment, accounts, items, today, accountIds),
     suggestion: () => suggestionsWaiting(db, today),

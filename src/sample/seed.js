@@ -7,6 +7,8 @@ import { addCreditFactors, addCreditScore } from '../services/creditProfile.js';
 import { addScheduledPayment } from '../services/upcoming.js';
 import { allowSuggestions, suggestChanges } from '../services/suggestions.js';
 import { saveBudget } from '../services/budget.js';
+import { CUSHION_SETTINGS_KEY, addGoal, updateGoal } from '../services/goals.js';
+import { setUiSetting } from '../services/uiSettings.js';
 import { addPropertyValuation, createProperty } from '../services/properties.js';
 
 /** Fills an empty, migrated database with about 14 months of invented activity ending today. */
@@ -180,6 +182,13 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
   const budgetFrom = iso(new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth() - 4, 1)));
   saveBudget(db, [['RENT_AND_UTILITIES', 2100], ['FOOD_AND_DRINK', 1000], ['GENERAL_MERCHANDISE', 450], ['TRANSPORTATION', 200], ['GENERAL_SERVICES', 125], ['ENTERTAINMENT', 110]]
     .map(([category, amount]) => ({ category, amount })), { today: budgetFrom });
+
+  setUiSetting(db, CUSHION_SETTINGS_KEY, { target_months: 6 });
+  // Two goals: one with a date that is going well, one without.
+  const daysFromNow = (days) => iso(new Date(+TODAY + days * 864e5));
+  const trip = addGoal(db, environment, { name: 'Summer trip', target: '3600', date: daysFromNow(190), saved: '600' }, { today: daysFromNow(-120) });
+  updateGoal(db, environment, trip, { add: '1250' }, { today: todayIso });
+  addGoal(db, environment, { name: 'New laptop', target: '1400', saved: '350' }, { today: daysFromNow(-60) });
 
   // Invented credit score history (9 months) and 2 report-factor snapshots.
   const expSeries = [712, 718, 716, 725, 731, 736, 740, 744, 748];

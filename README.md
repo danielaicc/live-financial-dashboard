@@ -21,6 +21,8 @@ all your accounts and transactions in one place.
   "always do this" for that shop. Syncs never undo it, and you can.
 - **A simple budget.** Start with amounts taken from what you usually spend,
   then see one bar per category: on pace, running ahead or over.
+- **Goals and a cushion.** See how many months your savings could cover, and
+  how much to put aside each week for a trip, a car or a deposit.
 - **Cards:** how much of each limit is used, APR, minimum payment and due
   date (when your bank shares them), and what interest is costing you.
 - **Loans made plain:** when your mortgage, car loan or student loan is paid

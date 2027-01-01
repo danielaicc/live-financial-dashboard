@@ -25,6 +25,7 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 | `transactions`      | Transaction                                   | `source` is `plaid`, `simplefin`, `import` or `manual` (typed in by hand). Plaid's category (`category_primary`, `category_detailed`) and the full original record (`raw_json`) are kept. |
 | `category_rules`    | "Always do this" rule                       | Matches a shop name or words in the description; sets a category, a name, or both. Lowest `position` wins. |
 | `budgets`           | Monthly amount per category, from a month on  | `category` is a main or detailed category, or `ALL` for all spending. No amount means the budget ended. |
+| `goals`             | Something being saved for                     | `saved_cents` is typed in, unless `follows_account` is 1: then the account's balance counts. `done_on` means finished. The cushion's choices are in `ui_settings` under `cushion`. |
 | `correction_history` | Change made by hand or to a rule             | What was there before, for undo. The last 50 are kept. |
 | `ai_suggestions`    | Change an AI app suggested                    | Has no effect until approved in the dashboard. `payload_json` holds the before and after and is never edited. `change_id` is the `correction_history` row once approved. |
 | `ai_permissions`    | Thing AI apps may do besides reading          | Empty = AI apps can only read. Left out of portable backups. |

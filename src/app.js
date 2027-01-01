@@ -113,6 +113,7 @@ import {
 } from './services/upcoming.js';
 import { okUntilPayday } from './services/payday.js';
 import { BudgetError, budgetOverview, saveBudget } from './services/budget.js';
+import { GoalError, addGoal, deleteGoal, goalsOverview, updateGoal } from './services/goals.js';
 
 import { AttentionError, needsAttention, putAway, restoreAll, saveAttentionSettings } from './services/attention.js';
 
@@ -669,6 +670,26 @@ export function createApp({
     res.json(saveBudget(db, req.body?.changes));
   });
 
+  // --- Goals and cushion -------------------------------------------------------------
+  // The cushion's choices (months to aim for, accounts to count) are the 'cushion' ui-setting.
+  app.get('/api/goals', (req, res) => {
+    res.json(goalsOverview(db, env));
+  });
+
+  app.post('/api/goals', (req, res) => {
+    res.status(201).json({ id: addGoal(db, env, req.body ?? {}) });
+  });
+
+  app.post('/api/goals/:id/update', (req, res) => {
+    if (!updateGoal(db, env, req.params.id, req.body ?? {})) return res.status(404).json({ error: 'Goal not found.' });
+    res.json({ updated: true });
+  });
+
+  app.post('/api/goals/:id/delete', (req, res) => {
+    if (!deleteGoal(db, req.params.id)) return res.status(404).json({ error: 'Goal not found.' });
+    res.json({ deleted: true });
+  });
+
   // --- Needs attention (Overview) ------------------------------------------------
   app.get('/api/attention', async (req, res, next) => {
     try {
@@ -1150,7 +1171,7 @@ export function createApp({
       return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError || err instanceof BudgetError || err instanceof InvestmentError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError || err instanceof BudgetError || err instanceof GoalError || err instanceof InvestmentError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {

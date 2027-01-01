@@ -87,7 +87,7 @@ test('an existing database is backed up before an update changes it', () => {
   db.prepare(`INSERT INTO connections (provider, environment, provider_item_id, access_token, institution_name) VALUES ('plaid','sandbox','i','t','Kept Bank')`).run();
   assert.deepEqual(backups(), []);
   // Pretend the newest migration has not run yet, as after installing an update.
-  // (Undoes 019 by hand: when you add a migration, undo that one here instead.)
+  // (Undoes 020 by hand: when you add a migration, undo that one here instead.)
   const last = db.prepare('SELECT name FROM schema_migrations ORDER BY name DESC').pluck().get();
   db.prepare('DELETE FROM schema_migrations WHERE name = ?').run(last);
   db.exec('DROP TABLE account_owners; DROP TABLE people;');
@@ -96,7 +96,7 @@ test('an existing database is backed up before an update changes it', () => {
   openDatabase(file).close();
   const made = backups();
   assert.equal(made.length, 1);
-  assert.match(made[0], /^finance-\d{8}T\d{6}-before-019_people\.db$/);
+  assert.match(made[0], /^finance-\d{8}T\d{6}-before-020_people\.db$/);
   const copy = new Database(path.join(dir, 'backups', made[0]), { readonly: true });
   assert.equal(copy.prepare('SELECT institution_name FROM connections').pluck().get(), 'Kept Bank');
   copy.close();

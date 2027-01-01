@@ -137,7 +137,7 @@ test('every page filters by person, and the parts add up to the whole', async (t
   const alerts = await each('/api/attention');
   const due = alerts.parts.map((a) => a.items.some((i) => i.kind === 'bill_due' && /Cash back card/.test(i.title)));
   assert.deepEqual(due, [false, true, false, false]);
-  assert.ok(alerts.parts.every((a) => !a.items.some((i) => i.kind === 'budget')));
+  assert.ok(alerts.parts.every((a) => !a.items.some((i) => ['budget', 'goal'].includes(i.kind))));
 
   assert.equal((await get('/api/overview?person=999')).status, 400);
 });
@@ -193,7 +193,7 @@ test('on a phone: name two people, label accounts, and see one person everywhere
   await cdp.waitFor(`document.querySelectorAll('.who-split button').length === 4`);
   await who('Ben');
   await cdp.waitFor(`/Ben/.test(${text('#ov-balance')}) && /3,129/.test(${text('#ov-balance .balance-figure')})`);
-  assert.equal(await cdp.evalJs(`document.querySelector('[data-widget="budget"]').hidden`), true);
+  assert.equal(await cdp.evalJs(`document.querySelector('[data-widget="budget"]').hidden && document.querySelector('[data-widget="goals"]').hidden`), true);
   await fitsScreen();
 
   await open('#/reports?range=last_12m');

@@ -260,6 +260,14 @@ export const PORTABLE_TABLES = Object.freeze([
     columns: Object.freeze(['category', 'from_month', 'amount_cents', 'updated_at']),
   },
   {
+    // After `accounts`, which `account_id` references.
+    name: 'goals',
+    columns: Object.freeze([
+      'id', 'name', 'target_cents', 'target_date', 'follows_account', 'account_id', 'saved_cents', 'start_cents', 'started_on',
+      'done_on', 'created_at', 'updated_at',
+    ]),
+  },
+  {
     name: 'sync_runs',
     columns: Object.freeze([
       'id',

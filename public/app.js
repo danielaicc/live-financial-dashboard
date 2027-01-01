@@ -632,7 +632,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 // Routing
 
 const VIEW_TITLES = {
-  overview: 'Overview', reports: 'Reports', calendar: 'Calendar', payday: 'Until payday', budget: 'Budget', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
+  overview: 'Overview', reports: 'Reports', calendar: 'Calendar', payday: 'Until payday', budget: 'Budget', goals: 'Goals', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
   assets: 'Assets & home', credit: 'Credit profile', loans: 'Loans & gifts', investments: 'Investments', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
@@ -664,6 +664,7 @@ const VIEWS = {
   calendar: renderCalendar,
   payday: renderPayday,
   budget: renderBudget,
+  goals: renderGoals,
   categories: renderCategories,
   interest: renderInterest,
   cards: renderCards,
@@ -694,7 +695,7 @@ async function route() {
       if (a.dataset.view === navActive) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
-    document.querySelector('[data-more]').classList.toggle('active', ['payday', 'budget', 'assets', 'credit', 'loans', 'investments', 'import', 'settings', 'diagnostics'].includes(name)
+    document.querySelector('[data-more]').classList.toggle('active', ['payday', 'budget', 'goals', 'assets', 'credit', 'loans', 'investments', 'import', 'settings', 'diagnostics'].includes(name)
       || (name === 'calendar' && experienceMode === 'advanced'));
     $('topbar-title').textContent = VIEW_TITLES[name];
     document.title = `${VIEW_TITLES[name]} · Finances`;
@@ -757,13 +758,14 @@ const WIDGETS = {
   accounts: 'Accounts', recent: 'Recent activity', trend: '12-month cash flow',
   categories: 'Spending by category (30d)', merchants: 'Top merchants (30d)', cards: 'Cards',
   credit: 'Credit', upcoming: 'Upcoming payments', loans: 'Loans & gifts',
-  payday: 'OK until payday', budget: 'Budget', investments: 'Investments',
+  payday: 'OK until payday', budget: 'Budget', goals: 'Goals and cushion', investments: 'Investments',
 };
 const DEFAULT_LAYOUT = [
   { id: 'balance', size: 'two-thirds' },
   { id: 'insights', size: 'third' },
   { id: 'payday', size: 'full' },
   { id: 'budget', size: 'full' },
+  { id: 'goals', size: 'full' },
   { id: 'month', size: 'full' },
   { id: 'networth', size: 'full' },
   { id: 'accounts', size: 'full' },
@@ -1390,6 +1392,11 @@ async function renderOverview(params) {
   const budgetHidden = Boolean(layout.find((w) => w.id === 'budget')?.hidden);
   if (!editing) widgetEl('budget').hidden = budgetHidden || scope !== 'all' || Household.person || !o.accounts.length;
   if (!budgetHidden && scope === 'all' && !Household.person) renderBudgetPanel();
+
+  // Goals and cushion: also about all the money together.
+  const goalsHidden = Boolean(layout.find((w) => w.id === 'goals')?.hidden);
+  if (!editing) widgetEl('goals').hidden = goalsHidden || scope !== 'all' || Household.person || !o.accounts.length;
+  if (!goalsHidden && scope === 'all' && !Household.person) renderGoalsPanel();
 
   // Upcoming payments
   const upcoming = (soon?.items ?? []).filter((i) => i.direction === 'out' && ['expected', 'overdue'].includes(i.status));
@@ -7452,6 +7459,7 @@ const VIEW_KEYWORDS = {
   reports: 'transactions search history filter spending export csv download',
   calendar: 'upcoming payments bills due dates subscriptions recurring payday schedule',
   payday: 'ok until payday free to spend afford forecast cash flow next 30 days paycheck balance low',
+  goals: 'savings goal save target emergency fund cushion rainy day months cover trip weekly amount',
   budget: 'monthly plan limit spending category over on pace left to spend',
   categories: 'fix correct wrong category rules rename merchant notes check',
   interest: 'apr fees charges finance credit card',
@@ -7480,7 +7488,7 @@ function paletteSource() {
   const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
     if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
-    add('Go to', title, { overview: 'overview', reports: 'reports', calendar: 'calendar', payday: 'check', budget: 'budget', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', investments: 'mark', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
+    add('Go to', title, { overview: 'overview', reports: 'reports', calendar: 'calendar', payday: 'check', budget: 'budget', goals: 'goal', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', investments: 'mark', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
       () => go(view), { keywords: VIEW_KEYWORDS[view] || '', warm: view === 'overview' ? overviewUrl('all') : view === 'credit' ? '/api/credit-profile' : null });
   }
   for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`) });

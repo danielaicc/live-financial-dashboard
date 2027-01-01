@@ -82,6 +82,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ needs.check.outputs.version }}
+          NOTES: docs/releases/${{ needs.check.outputs.version }}.md
         run: |
           for target in mac win linux; do
             gh run download "$GITHUB_RUN_ID" --name "desktop-$target" --dir installers
@@ -100,4 +101,7 @@ jobs:
           for file in "${files[@]}"; do
             if [ ! -s "$file" ]; then echo "Missing installer: $file" >&2; exit 1; fi
           done
-          gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          # Plain-language notes, when written, go above GitHub's list of changes.
+          notes=()
+          if [ -s "../$NOTES" ]; then notes=(--notes-file "../$NOTES"); fi
+          gh release create "$TAG" "${files[@]}" "${notes[@]}" --target "$GITHUB_SHA" --title "$TAG" --generate-notes

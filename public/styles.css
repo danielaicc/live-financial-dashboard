@@ -507,6 +507,20 @@ button.cal-day[aria-pressed="true"] { border-color: var(--accent); box-shadow: i
 .bg-money input { width: 104px; text-align: right; font-variant-numeric: tabular-nums; }
 .bg-setup-actions { align-items: center; margin-top: 16px; }
 .bg-setup-actions #bg-setup-total { margin-left: auto; font-weight: 600; }
+
+/* ---------- Goals and cushion ---------- */
+.bg-lead.warn { color: var(--warn); }
+.gl-row { align-items: start; }
+.gl-row .bg-amount { justify-self: end; }
+.gl-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.bg-row .gl-actions button:last-child { margin-right: -10px; }
+.bg-row .gl-actions button { margin-right: 0; }
+.gl-from { font-size: 13.5px; }
+.gl-fit { margin: 10px 0 0; font-size: 14px; }
+.gl-fit.warn { color: var(--warn); font-weight: 550; }
+#gl-cushion .bg-list { margin-top: 12px; }
+#gl-accounts-wrap h3 { margin: 18px 0 8px; font-size: 14px; }
+@media (max-width: 720px) { #gl-lines .gl-actions, #gl-lines .bg-status { grid-column: 1 / -1; } }
 .date-chip { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 44px; border-radius: 10px; background: var(--surface-2); font-size: 11px; color: var(--muted); line-height: 1.1; text-transform: uppercase; letter-spacing: 0.04em; }
 .date-chip strong { font-size: 17px; color: var(--text); letter-spacing: -0.02em; text-transform: none; }
 .date-chip.soon { background: var(--warn-soft); }
