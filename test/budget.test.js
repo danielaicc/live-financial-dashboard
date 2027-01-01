@@ -188,8 +188,8 @@ test('Simple view: set the suggested budget, change it, undo, go back a month', 
 
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await cdp.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/#/overview` });
-  await cdp.waitFor(`document.querySelector('#ov-budget a.button')?.textContent === 'See suggested amounts'`);
-  await click('#ov-budget a.button');
+  await cdp.waitFor(`document.querySelector('.key[href="#/budget"] strong')?.textContent === 'Set a budget'`);
+  await click('.key[href="#/budget"]');
   await cdp.waitFor(`document.querySelectorAll('#bg-setup-lines li').length > 3`);
   assert.equal(await cdp.evalJs(`document.documentElement.scrollWidth > window.innerWidth`), false);
   await click('#bg-setup-save');

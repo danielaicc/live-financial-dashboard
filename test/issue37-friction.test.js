@@ -150,10 +150,11 @@ test('Issue #37 browser: transaction detail sheet, expanded Jump palette, defaul
       deviceScaleFactor: 1,
       mobile: false,
     });
+    await fetch(`${base}/api/ui-settings/experience-mode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: 'advanced' }) });
     await cdp.send('Page.navigate', { url: `${base}/#/overview` });
     await cdp.waitFor(`document?.querySelectorAll?.('#ov-recent tr.clickable')?.length > 0`);
 
-    // 1. Upcoming payments widget is visible by default when cards have due dates
+    // 1. Upcoming payments widget is visible by default in Advanced view when cards have due dates
     const upcomingState = await cdp.evalJs(`(() => {
       const w = document.querySelector('[data-widget="upcoming"]');
       return { hidden: w.hidden, items: document.querySelectorAll('#ov-upcoming li').length };

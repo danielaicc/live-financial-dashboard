@@ -221,6 +221,9 @@ test('browser E2E: live Overview homepage, full reconstructed multi-year timelin
 
   cdp = await createCdpClient(chromePath, { signal: t.signal });
 
+  // The details are on the Overview in Advanced view.
+  await fetch(`${base}/api/ui-settings/experience-mode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: 'advanced' }) });
+
   // 1. Desktop (1280x900): live Overview shows no month stepper, live Accounts widget, All-time reconstructed timeline, rolling 30d cash flow.
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp.send('Page.navigate', { url: `${base}/#/overview` });

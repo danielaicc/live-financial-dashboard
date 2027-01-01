@@ -187,8 +187,8 @@ test('Simple view: add a goal, add money, undo, finish it and change the aim', {
 
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await cdp.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/#/overview` });
-  await cdp.waitFor(`/You could cover/.test(document.getElementById('ov-goals')?.textContent)`);
-  await click('#ov-goals a.button');
+  await cdp.waitFor(`/savings could cover/.test(document.querySelector('.key[href="#/goals"]')?.textContent)`);
+  await click('.key[href="#/goals"]');
   await cdp.waitFor(`document.querySelectorAll('#gl-working li').length === 4 && !document.getElementById('gl-empty').hidden`);
 
   await click('#gl-add');

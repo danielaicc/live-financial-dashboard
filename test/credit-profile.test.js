@@ -316,6 +316,8 @@ test('browser: Simple summary card, Advanced Credit view, score add/edit/delete,
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 1280, height: 800, deviceScaleFactor: 1, mobile: false,
     });
+    // The summary card is added to the Overview under Customize.
+    await fetch(`${url}/api/ui-settings/overview-layout`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: { version: 2, widgets: [{ id: 'balance', size: 'half' }, { id: 'credit', size: 'half' }] } }) });
     await cdp.send('Page.navigate', { url: `${url}/#/overview` });
     await cdp.waitFor(`Boolean(document.querySelector('#ov-credit .ov-credit-score'))`);
 

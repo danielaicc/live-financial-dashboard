@@ -109,7 +109,7 @@ const Household = (() => {
   function split(o) {
     if (person || !o.by_person?.some((p) => p.key !== 'none' && p.account_count)) return null;
     const owed = o.balance_sheet.owed_to_people_cents;
-    return h('div', { class: 'who-split' },
+    return h('div', { class: 'who-split advanced-only' },
       o.by_person.map((p) => h('button', { type: 'button', onclick: () => pick(p.key), 'aria-label': `${p.name}: net worth ${money0(p.net_worth_cents)}. Show only these accounts` },
         h('span', { text: p.name }), h('strong', { class: 'num', text: money0(p.net_worth_cents) }))),
       owed > 0 ? h('p', { class: 'muted hint', text: `The ${money0(owed)} owed to people is not anyone's account, so it is not in these.` }) : null);

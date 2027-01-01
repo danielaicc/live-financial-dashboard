@@ -177,6 +177,8 @@ test('browser: the page and the Overview panel, on a phone in Simple view', { ti
   await new Promise((resolve) => server.once('listening', resolve));
   cdp = await createCdpClient(chromePath, { signal: t.signal });
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  // The panel is added to the Overview under Customize.
+  await fetch(`http://127.0.0.1:${server.address().port}/api/ui-settings/overview-layout`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: { version: 2, widgets: [{ id: 'briefing', size: 'full' }] } }) });
   await cdp.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/#/overview` });
   await cdp.waitFor(`document.querySelectorAll('#ov-briefing .wb-title').length >= 2`);
   await cdp.evalJs(`document.querySelector('[data-widget="briefing"] .link-arrow').click()`);

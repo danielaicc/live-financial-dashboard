@@ -31,7 +31,7 @@ export const SCENES = [
     title: 'See your whole picture',
     text: 'Everything added up, with what needs attention at the top.',
     say: 'Anything that needs your attention, like a bill that is due soon, is at the top. Below it, everything you own and owe is added up for you.',
-    steps: [{ hold: 5 }, { scrollTo: '[data-widget="networth"]' }, { hold: 2.5 }],
+    steps: [{ hold: 5 }, { scrollTo: '[data-widget="flow"]' }, { hold: 2.5 }],
     stillFirst: true,
     picture: 'What needs attention, net worth and spending',
   },
