@@ -151,6 +151,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
     );
     const keepStillThere = await cdp.evalJs(`document.getElementById('manual-entries').textContent.includes('Keep me loan')`);
     assert.equal(keepStillThere, true, 'cancelled Delete entry must remain untouched');
+    await cdp.waitFor(`document.activeElement !== document.body`); // focus returns once the whole page is redrawn
     assert.equal(
       await cdp.evalJs(`document.activeElement?.getAttribute('data-focus-key')`),
       `repay-${repayLoan.id}`,
@@ -168,6 +169,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
       f.requestSubmit();
     })()`);
     await cdp.waitFor(`document.getElementById('manual-entries').textContent.includes('Temp loan to delete')`);
+    await cdp.waitFor(`document.activeElement?.tagName === 'SUMMARY'`);
     const afterAddLoanFocus = await cdp.evalJs(`document.activeElement?.tagName + ':' + document.activeElement?.closest('details')?.id`);
     assert.equal(afterAddLoanFocus, 'SUMMARY:me-form-wrap', 'Add a loan must return focus to the disclosure summary');
 
@@ -180,6 +182,7 @@ test('Issue #33 browser: dialogs, race fix, modal trap, real Tab reachability, t
     await cdp.waitFor(`document.getElementById('ask')?.open === true`);
     await cdp.pressKey('Enter', 'Enter', 13);
     await cdp.waitFor(`document.getElementById('ask')?.open === false && !document.getElementById('manual-entries').textContent.includes('Temp loan to delete')`);
+    await cdp.waitFor(`document.activeElement !== document.body`);
     const afterDelLoanFocus = await cdp.evalJs(`({
       tag: document.activeElement?.tagName,
       inManualEntries: Boolean(document.activeElement?.closest('#manual-entries')),
