@@ -23,6 +23,7 @@ import { resolveConfig } from '../src/settings/resolve.js';
 import { createFakePlaid } from './fake-plaid.js';
 import { CANARIES, assertNoCanaries, captureLogs, listRegisteredRoutes, runFullCanarySweep } from './canary.js';
 import { correctionRouteCases } from './corrections-canary.js';
+import { folderRouteCases } from './folders-canary.js';
 import { bankFeedRouteCases, createCanaryBankFeed, FEED_SECRET } from './bank-feeds-canary.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -661,6 +662,7 @@ test('D6 rule 8 & rule 7: malformed JSON logs ONLY the error type; real createPl
       linkSessions: false,
       password: false,
       diagnostics: false,
+      folders: false,
       backups: false,
       bankFeeds: false,
       mcpSetup: false,
@@ -1150,6 +1152,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
         SYNC_INTERVAL_HOURS: '0',
         UPDATE_CHECK: 'false',
       },
+      inDocker: false,
       loadDotenv: false,
       dataDir: dir,
       bankFeedProvider: createCanaryBankFeed(),
@@ -1198,6 +1201,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           'GET /api/budget': { expectedStatus: 200 },
           'POST /api/budget': { expectedStatus: 200, body: { changes: [{ category: 'FOOD_AND_DRINK', amount: '400' }] }, failBody: { changes: [] } },
           ...correctionRouteCases(runtime.current.db),
+          ...folderRouteCases(),
           ...bankFeedRouteCases(() => runtime.current.db),
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
           'GET /api/ui-settings/:key': { params: { key: 'overview-layout' } },
@@ -1339,7 +1343,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 126, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 135, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

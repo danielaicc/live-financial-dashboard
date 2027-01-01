@@ -73,8 +73,12 @@ import {
 import {
   createBackupRoutes,
   createBackupsService,
+  createCleanSnapshotBytes,
   prepareRestoredStagingDb,
 } from './services/backups.js';
+import { createAutoBackup } from './services/autoBackup.js';
+import { browseFolders, createFolderRoutes } from './services/folders.js';
+import { createWatchedFolder } from './services/watchedFolder.js';
 import { createAddressSuggester } from './properties/addressSuggest.js';
 import { createRentCastClient } from './properties/rentcast.js';
 import { createRentCastService, createRentCastSetupRoutes } from './properties/setup.js';
@@ -343,6 +347,7 @@ export function createRuntime({
   reloadLinkWaitMs = DEFAULT_RELOAD_LINK_WAIT_MS,
   selfTestTimeoutMs,
   autoPollLinkSessions = true,
+  autoBackupDelayMs = 60_000,
   log = console.log,
   warn = console.warn,
   error = console.error,
@@ -1113,6 +1118,57 @@ export function createRuntime({
     },
   });
 
+  // The weekly backup and the watched folder belong to this installation, not to
+  // one generation: a settings reload must not restart or lose them.
+  const autoBackup = createAutoBackup({
+    read: () => store.read().folders.backup,
+    save: (value) => store.update((s) => {
+      s.folders.backup = value;
+    }),
+    /** Always the real data, even while practice mode is on screen. */
+    async snapshot() {
+      await reloadQueue.catch(() => {});
+      const prodPath = productionDbPath();
+      if (!current || current.closed || prodPath === ':memory:' || !fs.existsSync(prodPath)) return null;
+      const tempDir = path.join(path.dirname(prodPath), 'backups');
+      if (normalizeDbKey(current.config.databasePath) === normalizeDbKey(prodPath)) {
+        return createCleanSnapshotBytes(current.db, tempDir);
+      }
+      const prodDb = openDb(prodPath);
+      try {
+        return createCleanSnapshotBytes(prodDb, tempDir);
+      } finally {
+        prodDb.close();
+      }
+    },
+    dataDir: resolvedDataDir,
+    appVersion: pkg.version,
+    inDocker,
+    now,
+    onError: (code) => warn('[weekly backup] not saved:', code),
+  });
+  const watchedFolder = createWatchedFolder({
+    read: () => store.read().folders.watch,
+    save: (folder) => store.update((s) => {
+      s.folders.watch = folder;
+    }),
+    inDocker,
+  });
+  let autoBackupTimer = null;
+  /** Looks every hour rather than in a week, so sleep and shutdowns only delay a backup. */
+  function armAutoBackup(delayMs) {
+    clearTimeout(autoBackupTimer);
+    autoBackupTimer = setTimeout(() => {
+      autoBackup
+        .tick()
+        .catch((err) => error('[weekly backup] failed:', err instanceof Error ? err.name : 'Error'))
+        .finally(() => {
+          if (!stopping) armAutoBackup(60 * 60 * 1000);
+        });
+    }, delayMs);
+    autoBackupTimer.unref?.();
+  }
+
   function isPausedLinkRequest(req) {
     if (req.method !== 'POST') return false;
     const rawPath = (req.url || '').split('?')[0];
@@ -1632,6 +1688,14 @@ export function createRuntime({
         now,
       });
       const backupRoutes = createBackupRoutes({ backupsService });
+      const folderRoutes = createFolderRoutes({
+        db,
+        browse: (folder) => browseFolders(folder, { inDocker }),
+        autoBackup,
+        watchedFolder,
+        needsStepUp: (req) =>
+          Boolean(webLogin && (req?.isPublicListener || webLogin.isRemote?.(req)) && !webLogin.checkRecentSignIn(req)),
+      });
       const mcpSetupRoutes = createMcpSetupRoutes({ mcpSetupService });
 
       const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -1849,6 +1913,7 @@ export function createRuntime({
         linkSessionRoutes,
         passwordRoutes,
         backupRoutes,
+        folderRoutes,
         mcpSetupRoutes,
         rentcastRoutes,
         bankFeedRoutes,
@@ -1869,6 +1934,7 @@ export function createRuntime({
         db,
         updates,
         sampleData,
+        folderAlerts: async () => ({ backup: autoBackup.problem(), bank_files: await watchedFolder.waiting(db) }),
         bankFeeds,
         version: pkg.version,
         instanceId: (env.DASHBOARD_INSTANCE_ID || '').trim() || undefined,
@@ -1898,6 +1964,7 @@ export function createRuntime({
           linkSessions: true,
           password: true,
           backups: true,
+          folders: true,
           mcpSetup: true,
           realEstateSetup: true,
           inAppUpdates: true,
@@ -2002,6 +2069,7 @@ export function createRuntime({
         initialGen.startSchedule(nextSyncDueAt);
         log(`Automatic sync every ${config.syncIntervalHours} hour(s).`);
       }
+      armAutoBackup(autoBackupDelayMs);
       initialGen.armFollowUps();
       await initialGen.linkSessions?.onEnterMode?.();
       await linkGuard?.onEnterGeneration?.(initialGen);
@@ -2444,6 +2512,7 @@ export function createRuntime({
     stopped = true;
     started = false;
     nextSyncDueAt = null;
+    clearTimeout(autoBackupTimer);
     pendingFollowUps.clear();
     const stopStartedAt = Date.now();
     // Pause link work immediately so no new poll ticks or exchanges start during socket close.

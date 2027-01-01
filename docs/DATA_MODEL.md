@@ -70,6 +70,9 @@ kept.
   works them out each time. Each has a key naming the event (this card, this
   due date). Only dismissed and snoozed keys and the chosen kinds are saved,
   in `ui_settings` under `attention`.
+- **Weekly backup and watched folder.** Settings of the computer, not of the
+  data: they live in `settings.json` under `folders`. Files hidden from the
+  watched folder are in `ui_settings` under `watched-folder`.
 - **Budgets.** Only the amounts are saved. A row in `budgets` counts from its
   month until the next row for that category, so past months keep the budget
   they had. What was spent is worked out from `transactions` each time

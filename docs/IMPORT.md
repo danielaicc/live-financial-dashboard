@@ -74,6 +74,20 @@ recognized, QFX/OFX is the fallback.
 
 Not supported: PDF statements.
 
+## Watching a folder
+
+On the Import page, **Choose a folder** points the dashboard at the place where
+you save bank files, usually Downloads. New files there show up at the top of
+the page and in **Needs attention**, ready to review. Nothing is imported until
+you say so.
+
+- Only CSV, QFX, OFX and QBO files directly in that folder are read, up to the
+  100 newest, and only those that read as bank files are shown.
+- The files are never changed or deleted. **Hide** stops suggesting one.
+- The folder is on the computer that runs the dashboard. In Docker, use the
+  shared `bank-files` folder ([HOSTING.md](HOSTING.md#folders-in-docker)). It is
+  not available on Cloudflare.
+
 ## Matching a file to an account
 
 In order: the account number inside a QFX/OFX file or a card-number column;

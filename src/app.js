@@ -143,6 +143,7 @@ const CAPABILITY_NAMES = [
   'realEstateSetup',
   'inAppUpdates',
   'sampleData',
+  'folders',
   'bankFeeds',
 ];
 
@@ -178,6 +179,8 @@ function isAllowedOrigin(originHeader, hostHeader, publicHostnames) {
  * the checker from updates.js; without it the app never looks for new versions.
  * `sampleData` ({ start, handle }) answers visits to the made-up data, which
  * lives in a database of its own; without it the choice is not offered.
+ * `folderAlerts` reports on the weekly backup and the watched folder, where
+ * the app runs on a computer with folders (services/folders.js).
  * `bankFeeds` (services/bankFeeds.js) adds banks that arrive through SimpleFIN.
  * `routes` is an optional list of route-group registrars handed in by the
  * runtime (architecture D12), `preAuthRoutes` mounts protocol endpoints such
@@ -200,6 +203,7 @@ export function createApp({
   addressSuggest,
   updates,
   sampleData = null,
+  folderAlerts = null,
   bankFeeds = null,
   version,
   instanceId,
@@ -244,6 +248,9 @@ export function createApp({
       p.startsWith('/api/connections/') ||
       p === '/api/backups' ||
       p.startsWith('/api/backups/') ||
+      p.startsWith('/api/auto-backup') ||
+      p.startsWith('/api/watched-folder') ||
+      p.startsWith('/api/folders/') ||
       p === '/api/version' ||
       p.startsWith('/api/updates/') ||
       p === '/api/mcp' ||
@@ -634,8 +641,13 @@ export function createApp({
   });
 
   // --- Needs attention (Overview) ------------------------------------------------
-  app.get('/api/attention', (req, res) => {
-    res.json(needsAttention(db, env));
+  app.get('/api/attention', async (req, res, next) => {
+    try {
+      const folders = folderAlerts ? await folderAlerts() : null;
+      res.json(needsAttention(db, env, { folders }));
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.post('/api/attention/put-away', (req, res) => {
