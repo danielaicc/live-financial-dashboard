@@ -28,7 +28,7 @@ you would like it.
   do" below
 - Getting text from a bank, shop, file or note to an AI app without the « »
   label, or with a way out of it (see `src/mcp/untrusted.js`)
-- A crafted bank file (CSV, QFX, OFX) that does more than import rows
+- A crafted bank file (CSV, QFX, OFX, PDF) that does more than import rows
 - The weekly backup or watched folder reading, replacing or deleting any file
   it should not, or choosing a folder from another device without a recent
   sign-in

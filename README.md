@@ -8,7 +8,7 @@ all your accounts and transactions in one place.
 - **Start with bank files (recommended):** drop in CSV downloads from Chase,
   Bank of America, Wells Fargo, Capital One, American Express, Citi, Discover,
   Apple Card, U.S. Bank and most other banks, or any QFX/OFX (Quicken) file.
-  No extra account or keys needed.
+  PDF statements work too, with no AI involved. No extra account or keys needed.
 - **Add automatic syncing when you want it (optional):** with **SimpleFIN**
   (about $15 a year) you paste one token and you're done. With **Plaid** it is
   free, using your own keys, but takes more setup. Either way, balances and
@@ -287,8 +287,8 @@ or look around with sample data (a made-up household, kept apart from your own
 data, with an **Exit sample data** button at the top).
 
 1. **Start with bank files (recommended):** choose **Add a file** and drop in a
-   CSV or QFX/OFX file downloaded from your bank. The page has the download
-   steps for the big US banks, asks which account the file belongs to, and
+   CSV, QFX/OFX or PDF statement downloaded from your bank. The page has the
+   download steps for the big US banks, asks which account the file belongs to, and
    shows you a preview before anything is saved.
    Details: [docs/IMPORT.md](docs/IMPORT.md).
 2. **Optional: automatic syncing with SimpleFIN.** Open **Banks & sync**, link

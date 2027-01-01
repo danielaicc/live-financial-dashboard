@@ -4,19 +4,23 @@
  * until they say so, and the files themselves are never changed or deleted.
  *
  * The folder is looked at when a page asks, not all the time. Only the names
- * of CSV, QFX, OFX and QBO files directly inside it are considered, and only
- * files that read as bank files are shown.
+ * of CSV, QFX, OFX, QBO and PDF files directly inside it are considered, and
+ * only files that read as bank files are shown. A PDF is turned into text first
+ * (pdfReader.js), and from then on that text stands in for the file.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FolderError, checkFolder, plainFsError, soon } from './folders.js';
 import { readFile } from './imports.js';
+import { createPdfReader } from './pdfReader.js';
 import { getUiSetting, setUiSetting } from './uiSettings.js';
 
-const BANK_FILE = /\.(csv|qfx|ofx|qbo)$/i;
+const BANK_FILE = /\.(csv|qfx|ofx|qbo|pdf)$/i;
+const PDF_FILE = /\.pdf$/i;
 const MAX_BYTES = 12 * 1024 * 1024; // as on the Import page
 const NEWEST = 100;
+const NEWEST_PDFS = 30; // slower to read, and Downloads is full of other PDFs
 const STILL_SAVING_MS = 2000;
 const SETTING = 'watched-folder';
 const MAX_HIDDEN = 400;
@@ -24,7 +28,11 @@ const ID = 16;
 // Reports > Export CSV: these transactions are already here.
 const OWN_EXPORT = 'Date,Account,Description,Merchant,Category,Detailed category,Kind,Amount,Pending';
 
-const decode = (bytes) => new TextDecoder().decode(bytes); // as the browser reads a dropped file
+/** The file's text, as the browser reads a dropped file. null when a PDF is not a statement. */
+async function readText(file, pdfs) {
+  const bytes = await fs.promises.readFile(file);
+  return PDF_FILE.test(file) ? pdfs.read(new Uint8Array(bytes)) : new TextDecoder().decode(bytes);
+}
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
 function readBankFile(filename, content) {
@@ -32,6 +40,8 @@ function readBankFile(filename, content) {
   try {
     const parsed = readFile({ filename, content });
     if (!parsed.rows.length && !parsed.balance) return null;
+    // Bills and receipts have dates and amounts too; a statement also has both balances.
+    if (parsed.statement && (parsed.statement.opening_cents == null || parsed.statement.closing_cents == null)) return null;
     const dates = parsed.rows.map((r) => r.date).sort();
     return { bank: parsed.bank ?? null, rows: parsed.rows.length, first_date: dates[0] ?? null, last_date: dates.at(-1) ?? null };
   } catch {
@@ -59,18 +69,23 @@ export function createWatchedFolder({ read, save, inDocker = false }) {
       if (st?.isFile() && st.size > 0 && st.size <= MAX_BYTES && Math.abs(Date.now() - st.mtimeMs) > STILL_SAVING_MS) found.push({ name, st });
     }
     found.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs || a.name.localeCompare(b.name));
+    const isPdf = (f) => PDF_FILE.test(f.name);
+    const looked = [...found.filter((f) => !isPdf(f)).slice(0, NEWEST), ...found.filter(isPdf).slice(0, NEWEST_PDFS)];
+    looked.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs || a.name.localeCompare(b.name));
     const next = new Map();
-    for (const { name, st } of found.slice(0, NEWEST)) {
+    const pdfs = createPdfReader();
+    for (const { name, st } of looked) {
       const stamp = `${st.mtimeMs}|${st.size}|${st.ino}`;
       let known = seen.get(name);
       if (known?.stamp !== stamp) {
-        const content = await fs.promises.readFile(path.join(folder, name)).then(decode).catch(() => null);
-        if (content == null) continue;
-        const info = readBankFile(name, content);
+        const content = await readText(path.join(folder, name), pdfs).catch(() => undefined);
+        if (content === undefined) continue;
+        const info = content && readBankFile(name, content);
         known = { stamp, file: info && { sha: sha256(content), filename: name, saved_at: st.mtime.toISOString(), ...info } };
       }
       next.set(name, known);
     }
+    pdfs.close();
     seen = next;
     const files = [...next.values()].map((k) => k.file).filter(Boolean);
     return { files, others: next.size - files.length };
@@ -125,10 +140,11 @@ export function createWatchedFolder({ read, save, inDocker = false }) {
     /** The file's text, for the same preview a dropped file gets. */
     async open(db, id) {
       const { folder, file } = await find(db, id);
-      const content = await fs.promises.readFile(path.join(folder, file.filename)).then(decode).catch((err) => {
+      const pdfs = createPdfReader();
+      const content = await readText(path.join(folder, file.filename), pdfs).catch((err) => {
         throw plainFsError(err);
-      });
-      if (sha256(content) !== file.sha) throw new FolderError('That file just changed. Try again.', 'FILE_CHANGED', 409);
+      }).finally(() => pdfs.close());
+      if (content == null || sha256(content) !== file.sha) throw new FolderError('That file just changed. Try again.', 'FILE_CHANGED', 409);
       return { filename: file.filename, content };
     },
 

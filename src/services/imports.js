@@ -11,6 +11,7 @@
  *   - American Express, Citi, Discover, Apple Card, U.S. Bank
  *   - Most other bank CSVs with a date, a description and either an amount or debit/credit columns
  *   - QFX / OFX ("Quicken" / "Money") downloads from any bank
+ *   - PDF statements, once turned into text (see statements.js)
  * The layouts are listed in CSV_FORMATS below; adding a bank is one entry.
  *
  * Idempotent: every row gets a stable key (the bank's own id in QFX/OFX; for
@@ -30,8 +31,10 @@
 import { applyRules } from './corrections.js';
 import crypto from 'node:crypto';
 import { applyBalance, planBalance, readRunningBalance, undoBalances } from './fileBalances.js';
+import { ImportError } from './importError.js';
+import { STATEMENT_FORMAT, isStatementText, readStatement } from './statements.js';
 
-export class ImportError extends Error {}
+export { ImportError };
 
 const MAX_ROWS = 50000;
 const BOUNDARY_DAYS = 3;
@@ -406,8 +409,9 @@ const decodeEntities = (s) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').rep
 export function readFile({ filename = '', content = '' }, opts = {}) {
   if (typeof content !== 'string' || !content.trim()) throw new ImportError('The file is empty.');
   if (/^%PDF/.test(content)) {
-    throw new ImportError('PDF statements are not supported yet. Download the CSV or QFX version of your activity instead (see the tips on this page).');
+    throw new ImportError('Choose the PDF on the Import page, which reads it in your browser first. If you already did, reload the page and try again.');
   }
+  if (isStatementText(content)) return readStatement(content, { filename, ...opts });
   const looksOfx = /\.(qfx|ofx|qbo)$/i.test(filename) || /<OFX>|OFXHEADER/i.test(content.slice(0, 2000));
   return looksOfx ? readOfx(content) : readCsv(content, opts);
 }
@@ -618,6 +622,28 @@ const addDays = (date, n) => {
 };
 
 /**
+ * Pairs each row with at most one of the transactions `find` offers for it.
+ * Same-day pairs are made first, so a daily coffee is not paired a day off.
+ * Returns the rows that found a partner.
+ */
+function matchOnce(rows, find) {
+  const used = new Set();
+  const matched = new Set();
+  const offers = new Map(rows.map((r) => [r, find(r)]));
+  const gap = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+  for (let days = 0; days <= BOUNDARY_DAYS; days++) {
+    for (const r of rows) {
+      if (matched.has(r)) continue;
+      const m = offers.get(r).find((t) => gap(t.date, r.date) === days && !used.has(t.id));
+      if (!m) continue;
+      used.add(m.id);
+      matched.add(r);
+    }
+  }
+  return matched;
+}
+
+/**
  * Works out what importing a file into an account would do, without saving:
  * which rows are new, already imported, inside the bank link's date range
  * (or matched to a synced bank row), or duplicated inside the file.
@@ -634,7 +660,19 @@ export function planImport(db, { accountId, parsed, includeSyncedOverlap = false
     .prepare(`SELECT MIN(date) FROM transactions WHERE account_id = ? AND ${FROM_BANK_LINK}`)
     .pluck()
     .get(account.id);
+  // The same transaction reads differently in a PDF statement and in a CSV or
+  // QFX, so between those two kinds of file it is matched by amount and date.
+  const isStatement = parsed.format === STATEMENT_FORMAT;
+  const otherKind = db.prepare(
+    `SELECT t.id, t.date FROM transactions t JOIN import_batches b ON b.id = t.import_batch_id
+      WHERE t.account_id = ? AND (b.format = '${STATEMENT_FORMAT}') = ? AND t.amount_cents = ? AND t.date BETWEEN ? AND ?`
+  );
   const existingKey = db.prepare(`SELECT 1 FROM transactions WHERE source = 'import' AND provider_transaction_id = ?`);
+  const hasOtherKind = db
+    .prepare(`SELECT 1 FROM import_batches WHERE account_id = ? AND (format = '${STATEMENT_FORMAT}') = ? LIMIT 1`)
+    .get(account.id, isStatement ? 0 : 1);
+  const sameInOtherKind = matchOnce(hasOtherKind ? rows.filter((r) => !existingKey.get(r.key)) : [], (r) =>
+    otherKind.all(account.id, isStatement ? 0 : 1, r.amount_cents, addDays(r.date, -BOUNDARY_DAYS), addDays(r.date, BOUNDARY_DAYS)));
   // Look for a synced transaction with the same amount within a few days.
   const nearPlaid = db.prepare(
     `SELECT id FROM transactions WHERE account_id = ? AND ${FROM_BANK_LINK} AND amount_cents = ? AND date BETWEEN ? AND ?`
@@ -643,7 +681,7 @@ export function planImport(db, { accountId, parsed, includeSyncedOverlap = false
 
   const plan = { new: [], already_imported: 0, already_synced: 0, synced_range_unmatched: 0 };
   for (const r of rows) {
-    if (existingKey.get(r.key)) {
+    if (existingKey.get(r.key) || sameInOtherKind.has(r)) {
       plan.already_imported++;
       continue;
     }
