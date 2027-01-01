@@ -19,11 +19,12 @@ const Household = (() => {
     loans: 'Money owed to people, and gifts, are shown for everyone.',
     budget: 'The budget covers everyone, so this page is not filtered.',
     goals: 'Goals and the cushion cover everyone, so this page is not filtered.',
+    briefing: 'The briefing covers everyone, so this page is not filtered.',
     credit: 'The credit page covers everyone, so it is not filtered.',
     categories: 'Categories and rules are for everyone, so this page is not filtered.',
     import: null, settings: null, diagnostics: null,
   };
-  const WHOLE = new Set(['budget', 'goals', 'credit', 'categories']);
+  const WHOLE = new Set(['budget', 'goals', 'briefing', 'credit', 'categories']);
 
   let person = null;
   try { person = sessionStorage.getItem(KEY) || null; } catch { /* no storage: starts at Everyone */ }

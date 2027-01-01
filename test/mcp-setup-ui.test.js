@@ -135,7 +135,7 @@ test('Issue #76 browser UI: toggle, tabs/copy cards, one-time token cleared on r
   });
   assert.equal(connect.target, '_blank');
   assert.match(connect.rel, /noopener/);
-  assert.deepEqual(connect.prompts, ['monthly_review', 'find_waste', 'prepare_for_taxes']);
+  assert.deepEqual(connect.prompts, ['weekly_briefing', 'monthly_review', 'find_waste', 'prepare_for_taxes']);
   assert.deepEqual(connect.tools, TOOLS.map((x) => x.name), 'the page lists exactly the tools the server has');
   assert.equal(connect.moreOpen, false, 'manual setup stays out of the way');
 

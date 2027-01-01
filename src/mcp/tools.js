@@ -37,9 +37,11 @@ import { investmentsOverview } from '../services/investments.js';
 import { getCreditProfile } from '../services/creditProfile.js';
 import { okUntilPayday } from '../services/payday.js';
 import { budgetOverview } from '../services/budget.js';
+import { moneyBriefing } from '../services/briefing.js';
+import { quoteUntrusted } from './untrusted.js';
 import { goalsOverview } from '../services/goals.js';
 import { upcomingPayments } from '../services/upcoming.js';
-import { budgetSummary, dashboardMarkdown, dollarsToCents, goalsSummary, investmentsSummary, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
+import { briefingText, budgetSummary, dashboardMarkdown, dollarsToCents, goalsSummary, investmentsSummary, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).describe('A month, like 2026-11');
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -485,6 +487,33 @@ export const TOOLS = [
     run: ({ db, environment, today }, { month: m }) => {
       const { usual, ...b } = budgetOverview(db, environment, { month: m, today });
       return { data: b, summary: budgetSummary(b), basis: monthRange(b.month) };
+    },
+  },
+
+  {
+    name: 'weekly_briefing',
+    label: 'Weekly briefing',
+    summary: 'What changed in the last 7 days, what is due in the next 7, and one suggested step.',
+    title: 'Weekly money briefing',
+    description:
+      'The weekly briefing the dashboard shows: what changed in the last 7 full days (spending split into regular bills and the rest, compared with a usual week, plus income, interest, price rises, net worth and budget), what is due in the next 7 days, how much is free until payday, and one suggested step. Fixed rules write it. Use it for "how was my week", "read me my briefing" or a scheduled weekly summary, and keep to its figures.',
+    input: {},
+    run: ({ db, environment, manual, today }) => {
+      const b = moneyBriefing(db, environment, { today, manual, name: quoteUntrusted });
+      // The sentences are in the text part. The figures behind them are the data.
+      const { state, changes, due, free, step, ...facts } = b;
+      const { title, detail, ...dueFacts } = due ?? {};
+      return {
+        data: {
+          status: state, ...facts,
+          other_changes: changes.filter((c) => ['category', 'price_rise', 'budget'].includes(c.kind)).map(({ title: t, detail: d, hash, tone, ...rest }) => rest),
+          due: due && dueFacts,
+          free_to_spend: free && (({ text, ...rest }) => rest)(free),
+          suggested_step: step && { kind: step.kind },
+        },
+        summary: briefingText(b),
+        basis: { from: b.from, to: b.to },
+      };
     },
   },
 
