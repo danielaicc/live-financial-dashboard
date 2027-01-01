@@ -28,6 +28,7 @@ import {
 } from './classification.js';
 import { report } from './reports.js';
 import { needsAttention } from './attention.js';
+import { budgetOverview } from './budget.js';
 
 export { currentMonth, assertMonth, assertDate, monthRange, shiftMonth, accountGroup, balanceSheet, categoryLabel };
 
@@ -450,6 +451,18 @@ export function dataStatus(db, environment) {
   };
 }
 
+/** The month's budgets in short, for the dashboard data. The `budget` AI tool has the rest. */
+function budgetSummary(db, environment, { month, today }) {
+  if (month > currentMonth(today)) return { installed: true, is_set: false, categories: [] };
+  const b = budgetOverview(db, environment, { month, today });
+  return {
+    installed: true,
+    is_set: b.is_set,
+    categories: [b.all_spending, ...b.lines].filter(Boolean).map(({ category, label, budget_cents, spent_cents, status }) =>
+      ({ category, label, budget_cents, spent_cents, status })),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // The whole dashboard
 
@@ -542,8 +555,7 @@ export function buildDashboard(db, environment, { manual = null, month, today = 
             })),
         }
       : { installed: false },
-    // Placeholder for a feature on the roadmap, so agents can say so plainly.
-    budgets: { installed: false },
+    budgets: budgetSummary(db, environment, { month: thisMonth, today }),
     // What the Overview shows under "Needs attention", without what was dismissed.
     alerts: {
       installed: true,
