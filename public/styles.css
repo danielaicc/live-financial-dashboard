@@ -186,8 +186,10 @@ main { min-width: 0; padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-ins
   .shell { display: grid; grid-template-columns: var(--sidebar) 1fr; }
   .sidebar {
     display: flex; flex-direction: column; gap: 14px; position: sticky; top: 0; height: 100dvh;
-    padding: 18px 12px; border-right: 1px solid var(--line); background: var(--surface-2);
+    padding: 18px 12px; border-right: 1px solid var(--line); background: var(--surface-2); overflow-y: auto;
   }
+  /* A short screen scrolls the menu instead of squashing its buttons. */
+  .sidebar > * { flex-shrink: 0; }
   main { padding: 28px 36px 56px; width: 100%; }
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 4px; }
@@ -230,10 +232,30 @@ main { min-width: 0; padding: 16px 16px calc(var(--tabbar-h) + env(safe-area-ins
 .sheet-grip { width: 36px; height: 4px; border-radius: 4px; background: var(--line-strong); margin: 4px auto 12px; }
 .sheet-nav { display: flex; flex-direction: column; }
 .sheet-nav a { display: flex; align-items: center; gap: 12px; padding: 14px 6px; color: var(--text); text-decoration: none; font-weight: 500; border-bottom: 1px solid var(--line); }
+.sheet-nav button { justify-content: flex-start; gap: 12px; height: auto; padding: 14px 6px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; box-shadow: none; color: var(--text); font-size: inherit; font-weight: 500; }
 .sheet-nav a.active { color: var(--accent-text); }
 .sheet-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 6px 0; }
 
+/* The Add button's menu: a sheet on a phone, a small menu under the button on a laptop */
+.add-menu .sheet-nav > :last-child { border-bottom: 0; }
+@media (min-width: 960px) {
+  .add-menu { inset: var(--menu-top, 150px) auto auto var(--menu-left, 12px); width: 236px; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); transform: none; transition: none; }
+  .add-menu .sheet-grip { display: none; }
+  .add-menu .sheet-nav :is(a, button) { padding: 9px 10px; gap: 10px; border: 0; border-radius: var(--radius-sm); }
+  .add-menu .sheet-nav :is(a, button):hover { background: var(--surface-2); }
+  .add-menu::backdrop { background: none; }
+}
+
 /* ---------- Page structure ---------- */
+/* The pages inside a section. Scrolls sideways when a phone is too narrow. */
+.page-tabs { position: relative; display: flex; gap: 4px; margin: 0 0 18px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.page-tabs::-webkit-scrollbar { display: none; }
+.page-tabs a { flex: none; display: flex; align-items: center; min-height: 40px; padding: 0 12px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 550; transition: color var(--t-fast); }
+.page-tabs a:hover { color: var(--text); }
+.page-tabs a.active { color: var(--text); border-bottom-color: var(--accent); }
+.page-tabs a:focus-visible { outline-offset: -3px; }
+@media (max-width: 959px) { .page-tabs a { min-height: 44px; } }
+@media print { .page-tabs { display: none; } }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 4px 0 16px; }
 .head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .month-nav { display: flex; align-items: center; gap: 4px; margin-left: -8px; }

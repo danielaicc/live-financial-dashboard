@@ -14,6 +14,21 @@ or taking screenshots.
 
 ## The pages
 
+The menu has six sections. Pages that belong together are tabs at the top of
+their section, and every page keeps its own address.
+
+| Section | Pages |
+| --- | --- |
+| **Home** | Overview, Weekly briefing |
+| **Upcoming** | Calendar, Until payday |
+| **Plan** | Budget, Goals |
+| **Accounts** | Accounts & groups, Investments, Assets & home, Loans & gifts, and Credit in Advanced view |
+| **Reports** | Reports, Categories, and Interest & fees in Advanced view |
+| **Settings** | Banks & sync, Import, and Diagnostics where available |
+
+On a phone, Reports and Settings are under **More**. The **Add** button
+connects a bank, imports a bank file, or adds a transaction you type in.
+
 **Overview.** The big picture for this month, for everything or for just
 what you pick: all cards, one of your groups, or a single card (use the row
 of buttons or the "Show" menu). It shows:
