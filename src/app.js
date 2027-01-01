@@ -110,6 +110,7 @@ import {
   updateScheduledPayment,
 } from './services/upcoming.js';
 import { okUntilPayday } from './services/payday.js';
+import { BudgetError, budgetOverview, saveBudget } from './services/budget.js';
 
 import { AttentionError, needsAttention, putAway, restoreAll, saveAttentionSettings } from './services/attention.js';
 
@@ -633,6 +634,16 @@ export function createApp({
     res.json({ hidden: false });
   });
 
+  // --- Budget ----------------------------------------------------------------------
+  app.get('/api/budget', (req, res) => {
+    res.json(budgetOverview(db, env, { month: req.query.month || undefined }));
+  });
+
+  // Sets, changes and removes amounts, from this month on.
+  app.post('/api/budget', (req, res) => {
+    res.json(saveBudget(db, req.body?.changes));
+  });
+
   // --- Needs attention (Overview) ------------------------------------------------
   app.get('/api/attention', (req, res) => {
     res.json(needsAttention(db, env));
@@ -1085,7 +1096,7 @@ export function createApp({
       return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError || err instanceof InvestmentError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError || err instanceof BudgetError || err instanceof InvestmentError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {

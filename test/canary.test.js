@@ -341,6 +341,8 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         markers,
         requireExpectedStatus: true,
         routeCases: {
+          'GET /api/budget': { expectedStatus: 200 },
+          'POST /api/budget': { expectedStatus: 200, body: { changes: [{ category: 'FOOD_AND_DRINK', amount: '400' }] }, failBody: { changes: [] } },
           ...correctionRouteCases(db),
           ...bankFeedRouteCases(() => runtime.current.db),
           'GET /healthz': { expectedStatus: 200 },
@@ -790,7 +792,7 @@ test('Before PR-06 / PR-06 (D6): full canary sweep over succeeding responses thr
         },
       });
 
-      assert.equal(routeCount, 132, `expected all 132 routes to succeed and be checked (got ${routeCount})`);
+      assert.equal(routeCount, 134, `expected all 134 routes to succeed and be checked (got ${routeCount})`);
 
       // Re-sign-in because runFullCanarySweep exercises POST /logout.
       const freshLogin = await fetch(`${base}/login`, {

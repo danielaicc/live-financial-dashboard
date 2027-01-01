@@ -127,6 +127,7 @@ test('lists tools, all read-only, and the dashboard links its visual UI', async 
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
     'balance_history',
+    'budget',
     'card_details',
     'card_payoff_plan',
     'cash_flow',

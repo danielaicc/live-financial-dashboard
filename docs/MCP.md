@@ -134,6 +134,7 @@ If you prefer managing AI access in `.env` instead of the UI:
 | `loan_payoff` | When each mortgage, car loan or student loan is paid off, the interest left, and what paying extra each month saves (default $100). |
 | `investments` | What investment and retirement accounts hold, the mix, gains since bought and yearly fund fees, with the day each price is from. |
 | `upcoming_payments` | What is due and when (default: the next 30 days): card due dates, repeating bills and subscriptions, expected paychecks, and payments you added. |
+| `budget` | The monthly budget per category against what was spent, what is on pace, running ahead or over, how earlier months ended, and suggested amounts. |
 | `ok_until_payday` | About how much is free to spend before payday (a range), the expected bank balance for the next 30 days, and whether a purchase fits. |
 | `interest_report` | Interest and fees between two dates, per card and per month, with the yearly pace and every charge. |
 | `report` | Any dates and filters (account, group, type, category, text, amount): totals, breakdowns and transactions. |
@@ -202,7 +203,7 @@ set `MCP_ENABLED=false` and restart.
 To add a ready-made prompt, add an entry to `PROMPTS` in `src/mcp/prompts.js`.
 
 `alerts` in the dashboard data lists what the Overview shows under Needs
-attention. A placeholder exists for what's next: `budgets` says `installed: false`.
+attention, and `budgets` has this month's budget in short.
 
 Code map: `src/mcp/tools.js` (tools), `src/mcp/prompts.js` (prompts),
 `src/mcp/core.js` (what happens to every answer), `src/mcp/untrusted.js`
