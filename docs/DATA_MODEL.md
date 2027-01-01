@@ -17,16 +17,17 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 
 | Table               | One row per                                   | Notes |
 | ------------------- | --------------------------------------------- | ----- |
-| `connections`       | Linked login at a provider (a Plaid "Item")   | Holds the access token, sync cursor, and status (`active`, `needs_reauth`, `error`). `environment` is `sandbox` or `production`. |
+| `connections`       | Linked login at a provider (a Plaid "Item")   | Holds the access token, sync cursor, and status (`active`, `needs_reauth`, `error`). `environment` is `sandbox` or `production`. SimpleFIN has one row for all its banks and an empty token, because its key is in settings. |
+| `feed_accounts`     | Account that SimpleFIN offers                 | What the person chose to do with it (`waiting`, `added`, `skipped`), and which way round its balance is sent. |
 | `accounts`          | Account (checking, card, loan, brokerage, …)  | `connection_id` is NULL for accounts you add yourself. `type`/`subtype` use Plaid's vocabulary. |
 | `balance_snapshots` | Account per day                               | Gives balance history for net-worth-over-time charts. |
 | `balance_entries` | Balance typed in or taken from an imported file | For your own accounts. The newest entry for a day is that day's snapshot, so undoing an import brings the earlier one back. |
-| `transactions`      | Transaction                                   | `source` is `plaid`, `import` or `manual` (typed in by hand). Plaid's category (`category_primary`, `category_detailed`) and the full original record (`raw_json`) are kept. |
+| `transactions`      | Transaction                                   | `source` is `plaid`, `simplefin`, `import` or `manual` (typed in by hand). Plaid's category (`category_primary`, `category_detailed`) and the full original record (`raw_json`) are kept. |
 | `category_rules`    | "Always do this" rule                       | Matches a shop name or words in the description; sets a category, a name, or both. Lowest `position` wins. |
 | `correction_history` | Change made by hand or to a rule             | What was there before, for undo. The last 50 are kept. |
 | `ai_suggestions`    | Change an AI app suggested                    | Has no effect until approved in the dashboard. `payload_json` holds the before and after and is never edited. `change_id` is the `correction_history` row once approved. |
 | `ai_permissions`    | Thing AI apps may do besides reading          | Empty = AI apps can only read. Left out of portable backups. |
-| `sync_runs`         | Sync attempt per connection                   | For troubleshooting. |
+| `sync_runs`         | Sync attempt per connection                   | For troubleshooting. `requests` counts against SimpleFIN's daily limit. |
 | `manual_entries`    | Loan or gift entered by hand                  | `entry_type` is `loan` (to be repaid) or `gift` (not repaid). `counterparty` is who paid or gave it, `category` uses Plaid's style (e.g. `EDUCATION`). Amounts are positive cents. |
 | `manual_entry_repayments` | Repayment against a loan                | Outstanding on a loan = `amount_cents` − sum of its repayments (never below 0). Gifts are never outstanding. |
 | `account_groups`, `account_group_members` | Your groups of accounts | Short names are `accounts.nickname`. |
@@ -72,5 +73,6 @@ kept.
   in `ui_settings` under `attention`.
 - **Budgets.** A `budgets` table (category + monthly amount) would read from
   `transactions` and `balance_snapshots`. The category index on `transactions` is there for this.
-- **Another aggregator.** `connections.provider` allows a second provider
-  alongside Plaid without changing the other tables.
+- **Another aggregator.** One where a single key covers many banks needs one
+  file like `src/providers/simplefin.js`; `src/services/bankFeeds.js` does the
+  rest. `connections.provider` and `transactions.source` hold its id.

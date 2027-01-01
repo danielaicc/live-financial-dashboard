@@ -22,7 +22,7 @@ you would like it.
 ## What is in scope
 
 - Getting past the password sign-in, or reading data without signing in
-- Reading the database, Plaid keys, bank access tokens or the password
+- Reading the database, Plaid keys, the SimpleFIN access address, bank access tokens or the password
   through the web app or the AI (MCP) server
 - Making the AI (MCP) server change anything by itself: see "What AI apps can
   do" below

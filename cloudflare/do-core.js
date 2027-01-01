@@ -11,6 +11,8 @@ import { syncAll } from '../src/services/sync.js';
 import { createAddressSuggester } from '../src/properties/addressSuggest.js';
 import { createRentCastClient } from '../src/properties/rentcast.js';
 import { createRentCastSetupRoutes, createRentCastService } from '../src/properties/setup.js';
+import { createSimpleFinClient } from '../src/providers/simplefin.js';
+import { createBankFeedRoutes, createBankFeeds } from '../src/services/bankFeeds.js';
 import { promptCatalog, toolCatalog } from '../src/mcp/core.js';
 import { allowSuggestions, suggestionsAllowed } from '../src/services/suggestions.js';
 import { createMcpSetupRoutes, createMcpSetupService } from '../src/services/mcpSetup.js';
@@ -117,6 +119,7 @@ function defaultCfSettings() {
       monthlyCap: DEFAULT_RENTCAST_MONTHLY_CAP,
       autoRefresh: false,
     },
+    simplefin: { accessUrl: null },
     updates: {
       githubToken: null,
       deployRepo: null,
@@ -208,6 +211,7 @@ function createDoSettingsStore(db) {
         },
       },
       rentcast: { ...base.rentcast, ...(raw.rentcast || {}) },
+      simplefin: { ...base.simplefin, ...(raw.simplefin || {}) },
       updates: { ...base.updates, ...(raw.updates || {}) },
       mcp: {
         ...base.mcp,
@@ -445,6 +449,23 @@ export function createDashboardController(
       autoRefresh: Boolean(s.rentcast.autoRefresh),
     };
   }
+
+  const simplefin = createSimpleFinClient({ fetchImpl });
+  const buildBankFeeds = (cfg) =>
+    createBankFeeds({
+      db,
+      provider: simplefin,
+      environment: cfg.plaidEnv,
+      mode: cfg.mode,
+      now,
+      readSecret: () => store.read().simplefin.accessUrl,
+      saveSecret(accessUrl) {
+        store.update((s) => {
+          s.simplefin.accessUrl = accessUrl;
+        });
+      },
+    });
+  const hasBankFeed = () => Boolean(store.read().simplefin.accessUrl);
 
   function buildState(reqHostname) {
     const pwdState = resolvePasswordState();
@@ -928,8 +949,10 @@ export function createDashboardController(
       isRecentSignIn: isRecentReq,
     });
 
+    const bankFeeds = buildBankFeeds(cfg);
     const app = createApp({
       db,
+      bankFeeds,
       plaid,
       allowedHosts,
       webLogin,
@@ -957,6 +980,7 @@ export function createDashboardController(
           getCurrentLinkSessions: () => activeState?.linkSessions ?? linkSessions,
         }),
         createRentCastSetupRoutes({ rentcastService }),
+        createBankFeedRoutes({ bankFeeds, isRemoteRequest: isRemoteReq, isRecentSignIn: isRecentReq }),
         createMcpSetupRoutes({ mcpSetupService }),
         createBackupRoutes({ backupsService }),
         createDiagnosticsRoutes({ diagnosticsService }),
@@ -974,7 +998,7 @@ export function createDashboardController(
       },
     });
 
-    return { app, plaid, webLogin, linkSessions, cfg };
+    return { app, plaid, webLogin, linkSessions, cfg, bankFeeds };
   }
 
   function ensureState(hostname) {
@@ -1101,7 +1125,7 @@ export function createDashboardController(
     }
     if (!resolvePasswordState().ok) return false;
     const cfg = resolvePlaidConfig(store.read());
-    if (!cfg.enabled) return false;
+    if (!cfg.enabled && !hasBankFeed()) return false;
     const existing = await ctx.storage.getAlarm();
     if (existing == null) {
       await ctx.storage.setAlarm(now() + AUTO_SYNC_INTERVAL_MS);
@@ -1112,14 +1136,19 @@ export function createDashboardController(
     return false;
   }
 
+  async function syncBanks(cfg) {
+    // The running app's own feed, when there is one, so two syncs never overlap.
+    const bankFeeds = activeState?.bankFeeds ?? buildBankFeeds(cfg);
+    return [...(await syncAll(db, buildPlaidClient(cfg), { now: new Date(now()) })), ...(await bankFeeds.sync())];
+  }
+
   async function runScheduledSync() {
     const settings = store.read();
     const cfg = resolvePlaidConfig(settings);
-    if (!cfg.enabled) {
+    if (!cfg.enabled && !hasBankFeed()) {
       return { ok: true, skipped: true, reason: 'plaid_not_configured', results: [] };
     }
-    const plaid = buildPlaidClient(cfg);
-    const results = await syncAll(db, plaid, { now: new Date(now()) });
+    const results = await syncBanks(cfg);
     return { ok: true, skipped: false, results };
   }
 
@@ -1130,7 +1159,7 @@ export function createDashboardController(
     }
     const settings = store.read();
     const cfg = resolvePlaidConfig(settings);
-    if (!cfg.enabled) {
+    if (!cfg.enabled && !hasBankFeed()) {
       return { ok: true, skipped: true, reason: 'plaid_not_configured', results: [] };
     }
     if (ctx?.storage && typeof ctx.storage.setAlarm === 'function') {
@@ -1138,8 +1167,7 @@ export function createDashboardController(
       alarmCheckedInIsolate = true;
     }
     try {
-      const plaid = buildPlaidClient(cfg);
-      const results = await syncAll(db, plaid, { now: new Date(now()) });
+      const results = await syncBanks(cfg);
       return { ok: true, skipped: false, results };
     } catch (err) {
       console.error('[personal-finance-dashboard] scheduled sync alarm failed:', err?.message || err);

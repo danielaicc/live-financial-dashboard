@@ -18,6 +18,13 @@ async function focusElement(cdp, selector) {
   await cdp.waitFor(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`);
 }
 
+/** Plaid's steps start folded under SimpleFIN's (issue #25): open them the way a person does. */
+async function unfoldPlaid(cdp) {
+  await cdp.waitFor(`document.querySelector('#plaid-wizard-fold summary').hidden === false`);
+  await cdp.evalJs(`document.querySelector('#plaid-wizard-fold summary').click()`);
+  await cdp.waitFor(`document.querySelector('#plaid-wizard').getClientRects().length > 0`);
+}
+
 async function clearAndType(cdp, selector, text) {
   await focusElement(cdp, selector);
   await cdp.evalJs(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -127,6 +134,7 @@ test('PR-07 (Browser): 7-step Plaid setup wizard keyboard flow, focus preservati
   assert.equal(initialCheck.sbSecretType, 'password', 'Sandbox secret field must be type="password"');
   assert.equal(initialCheck.sbSecretAuto, 'off', 'Sandbox secret field must have autocomplete="off"');
 
+  await unfoldPlaid(cdp);
   // 0. Blank/spaces-only client_id guard: shows "client_id is required" immediately, focuses #wiz-sb-client-id, and calls nothing on Plaid.
   const callsBeforeBlank = fakeAcct.state.calls.length;
   await clearAndType(cdp, '#wiz-sb-client-id', '   ');
@@ -739,6 +747,7 @@ test('PR-07 (#65 Browser): spaces-only client_id keeps secret, failed mode switc
   await cdp.send('Page.navigate', { url: `${base}/#/settings` });
   await cdp.waitFor(`Boolean(document.getElementById('wiz-sb-client-id'))`);
 
+  await unfoldPlaid(cdp);
   // 1. Spaces-only client_id shows client_id help and focuses client_id WITHOUT clearing the typed Sandbox secret.
   await clearAndType(cdp, '#wiz-sb-client-id', '   ');
   await clearAndType(cdp, '#wiz-sb-secret', fakeAcct.account.sandboxSecret);

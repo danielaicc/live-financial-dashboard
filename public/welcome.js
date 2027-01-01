@@ -82,7 +82,7 @@
           title: 'Connect a bank',
           text: status?.plaidEnabled
             ? 'Sign in to your bank once, and balances and transactions keep themselves up to date.'
-            : 'Balances and transactions keep themselves up to date. This needs your own account with Plaid, the service that links banks. We walk you through it.',
+            : 'Balances and transactions keep themselves up to date. The simplest way is SimpleFIN, a separate service for about $15 a year: you paste one token. Plaid is free but takes more setup.',
           action: h('a', { class: 'button', href: '#/settings', id: 'welcome-connect', text: 'Connect a bank' }),
         }),
         canSample ? choice({

@@ -8,7 +8,9 @@
  */
 import { createApp } from '../app.js';
 import { PlaidApiError } from '../plaid/client.js';
+import { createBankFeedRoutes, createBankFeeds } from '../services/bankFeeds.js';
 import { seedDemo, seedSuggestion } from './seed.js';
+import { createSampleSimpleFin } from './simplefin.js';
 
 const ENVIRONMENT = 'sandbox';
 export const SAMPLE_LINK_MESSAGE =
@@ -45,13 +47,25 @@ export function createSampleApp({
     });
     app.get('/api/link/sessions', (req, res) => res.json({ recent: [] }));
   };
+  let feedKey = null;
+  const bankFeeds = createBankFeeds({
+    db,
+    provider: createSampleSimpleFin(),
+    environment: ENVIRONMENT,
+    mode: 'demo',
+    readSecret: () => feedKey,
+    saveSecret(key) {
+      feedKey = key;
+    },
+  });
   return createApp({
     db,
     plaid,
+    bankFeeds,
     mode: 'demo',
     allowedHosts,
     addressSuggest,
-    routes: [linkRoutes, ...routes],
+    routes: [linkRoutes, createBankFeedRoutes({ bankFeeds }), ...routes],
     capabilities: { linkSessions: true, ...capabilities },
   });
 }

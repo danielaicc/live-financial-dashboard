@@ -79,6 +79,8 @@ import {
 import { createAddressSuggester } from './properties/addressSuggest.js';
 import { createRentCastClient } from './properties/rentcast.js';
 import { createRentCastService, createRentCastSetupRoutes } from './properties/setup.js';
+import { createSimpleFinClient } from './providers/simplefin.js';
+import { createBankFeedRoutes, createBankFeeds } from './services/bankFeeds.js';
 import { createUpdateActionRoutes, createUpdateActionService } from './updates/service.js';
 import { applyLocalGitUpdate, detectGitOriginRepo, inspectLocalGitUpdate } from './updates/localApply.js';
 
@@ -321,6 +323,7 @@ export function createRuntime({
   plaidFactory = createPlaid,
   createPlaidSetup = createPlaidSetupService,
   propertyProvider = createRentCastClient(),
+  bankFeedProvider = createSimpleFinClient(),
   addressSuggester = createAddressSuggester(),
   createMcpApp = createMcpHttpApp,
   createRouteGroups,
@@ -654,6 +657,7 @@ export function createRuntime({
             Object.keys(cur.counters.productionConnections).length > 0 ||
             Object.keys(cur.counters.rentcastCalls || {}).length > 0 ||
             Boolean(cur.rentcast?.apiKey) ||
+            Boolean(cur.simplefin?.accessUrl) ||
             Boolean(cur.updates?.githubToken || cur.updates?.deployRepo) ||
             Boolean(cur.password) ||
             Boolean(cur.web.publicUrl) ||
@@ -712,6 +716,7 @@ export function createRuntime({
             Object.keys(cur.counters.productionConnections).length > 0 ||
             Object.keys(cur.counters.rentcastCalls || {}).length > 0 ||
             Boolean(cur.rentcast?.apiKey) ||
+            Boolean(cur.simplefin?.accessUrl) ||
             Boolean(cur.updates?.githubToken || cur.updates?.deployRepo) ||
             Boolean(cur.plaid.clientId) ||
             Boolean(cur.plaid.secrets.sandbox) ||
@@ -1741,6 +1746,25 @@ export function createRuntime({
       }
       const rentcastRoutes = createRentCastSetupRoutes({ rentcastService });
 
+      const bankFeeds = createBankFeeds({
+        db,
+        provider: bankFeedProvider,
+        environment: config.plaid.env,
+        mode: config.mode,
+        now,
+        readSecret: () => store.read().simplefin.accessUrl,
+        saveSecret(accessUrl) {
+          store.update((s) => {
+            s.simplefin.accessUrl = accessUrl;
+          });
+        },
+      });
+      const bankFeedRoutes = createBankFeedRoutes({
+        bankFeeds,
+        isRemoteRequest: (req) => Boolean(req?.isPublicListener || webLogin?.isRemote?.(req)),
+        isRecentSignIn: (req) => !webLogin || Boolean(webLogin.checkRecentSignIn(req)),
+      });
+
       const envGithubUpdateToken =
         typeof env.GITHUB_UPDATE_TOKEN === 'string' && env.GITHUB_UPDATE_TOKEN.trim()
           ? env.GITHUB_UPDATE_TOKEN.trim()
@@ -1835,6 +1859,7 @@ export function createRuntime({
         backupRoutes,
         mcpSetupRoutes,
         rentcastRoutes,
+        bankFeedRoutes,
         updateActionRoutes,
       ];
       const extra = createRouteGroups
@@ -1852,6 +1877,7 @@ export function createRuntime({
         db,
         updates,
         sampleData,
+        bankFeeds,
         version: pkg.version,
         instanceId: (env.DASHBOARD_INSTANCE_ID || '').trim() || undefined,
         plaid,

@@ -76,23 +76,29 @@ export function getConnection(db, id) {
 export function setConnectionNickname(db, connectionId, nickname) {
   const value = nickname == null ? '' : String(nickname).trim();
   if (value.length > 60) throw new SettingsError('Keep the connection name to 60 characters or fewer.');
+  // Naming a feed would put that name on every bank behind it.
   const res = db
-    .prepare('UPDATE connections SET nickname = ? WHERE id = ?')
+    .prepare(`UPDATE connections SET nickname = ? WHERE id = ? AND provider = 'plaid'`)
     .run(value || null, Number(connectionId));
   return res.changes > 0;
 }
+
+// A feed such as SimpleFIN covers many banks, so its own name stays out of
+// institution_name: its accounts then show the bank kept on each of them.
+const FEED_NAME_SQL = `CASE c.provider WHEN 'simplefin' THEN 'SimpleFIN' END`;
 
 /** Connections for the current environment, without access tokens. */
 export function listConnections(db, environment) {
   return db
     .prepare(
-      `SELECT c.id, c.institution_id, c.institution_name, c.nickname,
-              COALESCE(NULLIF(c.nickname, ''), c.institution_name) AS display_name,
+      `SELECT c.id, c.provider, c.institution_id, COALESCE(c.institution_name, ${FEED_NAME_SQL}) AS institution_name, c.nickname,
+              COALESCE(NULLIF(c.nickname, ''), c.institution_name, ${FEED_NAME_SQL}) AS display_name,
               c.status, c.last_error_code, c.last_error_message, c.created_at, c.last_synced_at,
-              (SELECT COUNT(*) FROM accounts a WHERE a.connection_id = c.id) AS account_count
+              (SELECT COUNT(*) FROM accounts a WHERE a.connection_id = c.id) AS account_count,
+              (SELECT COUNT(*) FROM feed_accounts f WHERE f.connection_id = c.id AND f.choice = 'waiting') AS waiting_accounts
          FROM connections c
-        WHERE c.provider = 'plaid' AND c.environment = ?
-        ORDER BY COALESCE(NULLIF(c.nickname, ''), c.institution_name), c.id`
+        WHERE c.environment = ?
+        ORDER BY display_name, c.id`
     )
     .all(environment);
 }
@@ -192,6 +198,36 @@ export function otherAccountProductionConnections(db, plaidClient, { includeUnas
     .get(plaidClient);
 }
 
+/**
+ * Deletes a connection here. Its accounts either stay, as ordinary accounts
+ * fed by files, or go with all their history.
+ */
+export function detachConnection(db, conn, { keepHistory = true, institution }) {
+  return db.transaction(() => {
+    const accountCount = db.prepare('SELECT COUNT(*) FROM accounts WHERE connection_id = ?').pluck().get(conn.id);
+    if (keepHistory) {
+      db.prepare(
+        `UPDATE accounts
+            SET connection_id = NULL,
+                provider_account_id = NULL,
+                manual_institution = COALESCE(NULLIF(manual_institution, ''), ?),
+                updated_at = datetime('now')
+          WHERE connection_id = ?`
+      ).run(institution, conn.id);
+    }
+    if (hasTable(db, 'link_sessions')) {
+      db.prepare('DELETE FROM link_sessions WHERE connection_id = ? OR result_connection_id = ?').run(conn.id, conn.id);
+    }
+    db.prepare('DELETE FROM connections WHERE id = ?').run(conn.id);
+    return {
+      removed: true,
+      kept_history: Boolean(keepHistory),
+      accounts_kept: keepHistory ? accountCount : 0,
+      accounts_deleted: keepHistory ? 0 : accountCount,
+    };
+  })();
+}
+
 const wait = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 
 /**
@@ -271,28 +307,7 @@ export async function removePlaidConnection(
       incrementRemovedProductionCount(db, null);
       if (conn.plaid_client) incrementRemovedProductionCount(db, conn.plaid_client);
     }
-    const accountCount = db.prepare('SELECT COUNT(*) FROM accounts WHERE connection_id = ?').pluck().get(conn.id);
-    if (keepHistory) {
-      db.prepare(
-        `UPDATE accounts
-            SET connection_id = NULL,
-                provider_account_id = NULL,
-                manual_institution = COALESCE(NULLIF(manual_institution, ''), ?),
-                updated_at = datetime('now')
-          WHERE connection_id = ?`
-      ).run(institutionLabel, conn.id);
-    }
-    if (hasTable(db, 'link_sessions')) {
-      db.prepare('DELETE FROM link_sessions WHERE connection_id = ? OR result_connection_id = ?').run(conn.id, conn.id);
-    }
-    db.prepare('DELETE FROM connections WHERE id = ?').run(conn.id);
-    return {
-      removed: true,
-      plaid_revoked: plaidRevoked,
-      kept_history: Boolean(keepHistory),
-      accounts_kept: keepHistory ? accountCount : 0,
-      accounts_deleted: keepHistory ? 0 : accountCount,
-    };
+    return { ...detachConnection(db, conn, { keepHistory, institution: institutionLabel }), plaid_revoked: plaidRevoked };
   })();
 
   return summary;

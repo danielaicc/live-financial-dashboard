@@ -9,10 +9,11 @@ all your accounts and transactions in one place.
   Bank of America, Wells Fargo, Capital One, American Express, Citi, Discover,
   Apple Card, U.S. Bank and most other banks, or any QFX/OFX (Quicken) file.
   No extra account or keys needed.
-- **Add automatic syncing later with Plaid (optional):** **Plaid** is the
-  service many finance apps use for the "connect your bank" window. Using your
-  own free Plaid keys, balances and transactions update by themselves every few
-  hours and go straight from Plaid to your own machine.
+- **Add automatic syncing when you want it (optional):** with **SimpleFIN**
+  (about $15 a year) you paste one token and you're done. With **Plaid** it is
+  free, using your own keys, but takes more setup. Either way, balances and
+  transactions update by themselves and go straight to your own machine.
+  [Compare them](docs/SIMPLEFIN.md#which-way-is-right-for-me).
 - **See the big picture:** net worth, cash, card balances, spending by
   category and merchant, income, interest and fees, month by month.
 - **Reports** over any dates with filters and a CSV download.
@@ -156,7 +157,7 @@ Prefer running directly from source without the desktop app installer?
 Everything stays on your own computer in one private database file.
 
 - **Where the data lives:** on your computer, inside the app's `data/` folder.
-  Nothing is sent to any third party unless you choose to add Plaid later.
+  Nothing is sent to any third party unless you choose to connect a bank later.
 - **What it costs:** free.
 - **Computer must stay on?** Yes — the dashboard and automatic bank syncing
   only run while your computer is awake and the app is open.
@@ -275,7 +276,10 @@ data, with an **Exit sample data** button at the top).
    steps for the big US banks, asks which account the file belongs to, and
    shows you a preview before anything is saved.
    Details: [docs/IMPORT.md](docs/IMPORT.md).
-2. **Optional — automatic syncing with Plaid:** when you want balances and
+2. **Optional: automatic syncing with SimpleFIN.** Open **Banks & sync**, link
+   your banks on SimpleFIN's site and paste the token it gives you
+   (guide: [docs/SIMPLEFIN.md](docs/SIMPLEFIN.md)).
+3. **Or automatic syncing with Plaid:** when you want balances and
    transactions to update automatically, open **Banks & sync** inside the
    dashboard and follow the 7 steps (guide: [docs/PLAID.md](docs/PLAID.md)).
    - You paste your Plaid `client_id` and Sandbox secret into the page — the
@@ -336,6 +340,7 @@ the data folder. Do not expose the app to the internet unless I ask for it.
 | Guide | What it covers |
 | --- | --- |
 | [docs/IMPORT.md](docs/IMPORT.md) | Bank files: where to download them, which banks are recognized, how duplicates are avoided |
+| [docs/SIMPLEFIN.md](docs/SIMPLEFIN.md) | Connecting banks with one token, and how bank files, SimpleFIN and Plaid compare |
 | [docs/PLAID.md](docs/PLAID.md) | Setting up Plaid in Banks & sync, Practice mode, going live on Trial or paid plans, connection limits, banks that log in on their own site |
 | [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md) | 1-click free-tier Cloudflare Workers deployment (SQLite Durable Object, Cron sync, Plaid Hosted Link, RentCast BYOK, `/mcp`, optional Cloudflare Access) |
 | [docs/DESKTOP.md](docs/DESKTOP.md) | 1-click local desktop app installers (`.dmg` / `.exe` / `.AppImage`), first-launch steps, tray actions, data folder locations, and packaging notes |
@@ -434,7 +439,7 @@ characters by hand.
 | `npm start` | Start the app at http://localhost:3000 |
 | `npm run sync` | Pull the latest data for every linked bank, then exit |
 | `npm run status` | Print connections, balances and transaction count |
-| `npm test` | Run the automated tests (they use a fake Plaid) |
+| `npm test` | Run the automated tests (they use a fake Plaid and a fake SimpleFIN) |
 | `npm run mcp:setup` | Turn on AI app access |
 | `npm run mcp:revoke` | List AI apps with access (`-- --all` signs them out) |
 | `npm run service:install` | macOS: keep the app running in the background |
@@ -445,7 +450,8 @@ characters by hand.
 
 - Node.js 22+, Express, SQLite (`better-sqlite3`), the official `plaid` SDK.
   Plain JavaScript, no build step. `npm test` runs everything offline.
-- `src/plaid/client.js` is the only file that talks to Plaid.
+- `src/plaid/client.js` is the only file that talks to Plaid, and
+  `src/providers/simplefin.js` the only one that talks to SimpleFIN.
 - `src/services/sync.js` syncs with `/accounts/get` and `/transactions/sync`.
 - `src/services/imports.js` reads bank files. Bank layouts are one entry each
   in `CSV_FORMATS`; see [docs/IMPORT.md](docs/IMPORT.md#adding-a-bank).

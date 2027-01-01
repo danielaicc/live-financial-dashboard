@@ -19,6 +19,7 @@ import {
   encryptBackupBuffer,
 } from '../src/services/backups.js';
 import { PORTABLE_TABLES, decryptBackupEnvelope } from '../src/services/backupPortable.js';
+import { createFakeSimpleFin, FEED_SECRET, feedAccount, feedTxn, SETUP_TOKEN } from './fake-simplefin.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(HERE);
@@ -242,7 +243,7 @@ function extractCookie(response, name = 'pfd_session') {
   return null;
 }
 
-test('sqlite-do-adapter: named params ignore quoted literals/comments, transactions, pluck, and all 15 migrations', () => {
+test('sqlite-do-adapter: named params ignore quoted literals/comments, transactions, pluck, and all 16 migrations', () => {
   const rewritten = rewriteNamedParams(
     "SELECT 'foo@bar', 'it''s :nope', \"col@name\", [tbl$1] -- @comment\n/* :block */\nFROM t WHERE a = @a AND b = :b AND c = $c"
   );
@@ -257,12 +258,12 @@ test('sqlite-do-adapter: named params ignore quoted literals/comments, transacti
   const storage = createFakeDoStorage();
   const db = createDoDatabase(storage);
   const migrations = loadMigrations();
-  assert.equal(migrations.length, 15);
+  assert.equal(migrations.length, 16);
 
   applyDoMigrations(db, migrations);
   applyDoMigrations(db, migrations); // idempotent second run
   const applied = db.prepare('SELECT name FROM schema_migrations ORDER BY name').pluck().all();
-  assert.equal(applied.length, 15);
+  assert.equal(applied.length, 16);
 
   // Positional + named + lastInsertRowid + pluck + iterate + transaction commit/rollback
   const ins = db
@@ -1521,6 +1522,35 @@ test('bidirectional portable backup migration (Node <-> Cloudflare Workers) + CL
     const nodeCnt = runtime.current.db.prepare(`SELECT COUNT(*) FROM "${spec.name}"`).pluck().get();
     assert.equal(nodeCnt, cfCnt, `Row count mismatch after reverse restore for table ${spec.name}`);
   }
+});
+
+test('Cloudflare: SimpleFIN connects without Plaid and updates on the schedule', async (t) => {
+  const { createDashboardController, cleanup } = await loadBundledControllerFactory();
+  t.after(() => cleanup());
+  const fake = createFakeSimpleFin({ accounts: [feedAccount('A1', 'Checking (1234)', '50.00', [feedTxn('t1', '2026-12-18', '-4.20', 'KIOSK')])] });
+  let nowMs = Date.parse('2026-12-20T18:00:00Z');
+  const storage = createFakeDoStorage();
+  t.after(() => storage.raw.close());
+  const ctrl = createDashboardController(
+    { storage },
+    { ASSETS: createFakeAssets(), APP_PASSWORD: PASSWORD },
+    { migrations: loadMigrations(), fetchImpl: fake.fetchImpl, now: () => nowMs }
+  );
+  const login = await ctrl.fetch(makeReq('/login', { method: 'POST', body: { password: PASSWORD }, headers: { 'cf-connecting-ip': '5.6.7.8', Origin: ORIGIN } }));
+  const cookie = extractCookie(login);
+  const post = async (path, body) => (await ctrl.fetch(makeReq(path, { method: 'POST', cookie, body }))).json();
+  const view = await post('/api/setup/simplefin/connect', { token: SETUP_TOKEN });
+  assert.equal(view.accounts?.length, 1, JSON.stringify(view));
+  assert.ok(!JSON.stringify(view).includes(FEED_SECRET));
+  const done = await post('/api/setup/simplefin/accounts', { accounts: [{ id: view.accounts[0].id, choice: 'new', kind: 'checking' }] });
+  assert.equal(done.result.added, 1);
+
+  fake.accounts[0].transactions.push(feedTxn('t2', '2026-12-21', '-1.00', 'PARKING'));
+  nowMs += 24 * 3_600_000;
+  await ctrl.alarm();
+  assert.equal(ctrl.db.prepare('SELECT COUNT(*) FROM transactions').pluck().get(), 2);
+  const connections = await (await ctrl.fetch(makeReq('/api/status', { cookie }))).text();
+  assert.ok(!connections.includes(FEED_SECRET));
 });
 
 test('Cloudflare diagnostics endpoints report Workers metadata and leak zero secrets or PII', async (t) => {
