@@ -507,6 +507,20 @@ button.cal-day[aria-pressed="true"] { border-color: var(--accent); box-shadow: i
 .bg-money input { width: 104px; text-align: right; font-variant-numeric: tabular-nums; }
 .bg-setup-actions { align-items: center; margin-top: 16px; }
 .bg-setup-actions #bg-setup-total { margin-left: auto; font-weight: 600; }
+
+/* ---------- Goals and cushion ---------- */
+.bg-lead.warn { color: var(--warn); }
+.gl-row { align-items: start; }
+.gl-row .bg-amount { justify-self: end; }
+.gl-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.bg-row .gl-actions button:last-child { margin-right: -10px; }
+.bg-row .gl-actions button { margin-right: 0; }
+.gl-from { font-size: 13.5px; }
+.gl-fit { margin: 10px 0 0; font-size: 14px; }
+.gl-fit.warn { color: var(--warn); font-weight: 550; }
+#gl-cushion .bg-list { margin-top: 12px; }
+#gl-accounts-wrap h3 { margin: 18px 0 8px; font-size: 14px; }
+@media (max-width: 720px) { #gl-lines .gl-actions, #gl-lines .bg-status { grid-column: 1 / -1; } }
 .date-chip { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 44px; border-radius: 10px; background: var(--surface-2); font-size: 11px; color: var(--muted); line-height: 1.1; text-transform: uppercase; letter-spacing: 0.04em; }
 .date-chip strong { font-size: 17px; color: var(--text); letter-spacing: -0.02em; text-transform: none; }
 .date-chip.soon { background: var(--warn-soft); }
@@ -1523,6 +1537,30 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .setup-list .done .icon { color: var(--pos); }
 .todo-dot { flex: none; width: 18px; height: 18px; border: 1.75px solid var(--line-strong); border-radius: 50%; }
 
+/* ---------- PDF statements on the Import page (statements.js) ---------- */
+.st-review, .st-edit { display: grid; gap: 10px; min-width: 0; }
+.st-review p { margin: 0; }
+.st-check { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; align-items: start; padding: 10px 12px; border-radius: var(--radius-sm); font-size: 14px; }
+.st-check .icon { width: 18px; height: 18px; margin-top: 1px; }
+.st-check.ok { background: var(--pos-soft); color: var(--pos); }
+.st-check.off { background: var(--warn-soft); color: var(--warn); }
+.st-rows { max-height: 420px; overflow: auto; }
+.st-ends { display: flex; flex-wrap: wrap; gap: 12px; }
+.st-ends label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.st-ends input { width: 10rem; max-width: 100%; font-variant-numeric: tabular-nums; }
+.st-edit-rows { display: grid; gap: 6px; max-height: 460px; overflow: auto; padding: 3px; }
+.st-edit-row { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr) 9.5rem 7rem auto; gap: 6px; align-items: center; }
+.st-edit-row > * { min-width: 0; width: 100%; }
+.st-edit-row input[inputmode="decimal"] { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  .st-edit-rows { max-height: none; }
+  .st-edit-row { grid-template-columns: 10.5rem minmax(0, 1fr); padding: 10px 0; border-bottom: 1px solid var(--line); }
+  /* Description; date and Remove; direction and amount. */
+  .st-edit-row > :nth-child(1) { order: -2; }
+  .st-edit-row > :nth-child(2) { grid-column: 1 / -1; order: -3; }
+  .st-edit-row > :nth-child(5) { order: -1; }
+}
+
 /* ---------- Weekly backup, watched folder and folder picker (look-after.js) ---------- */
 .auto-backup { display: grid; gap: 12px; }
 .auto-backup p, .auto-backup .section-head { margin: 0; }
@@ -1610,3 +1648,31 @@ button.row-link.cat:hover { color: var(--accent-text); text-decoration: underlin
 #bank-feeds-panel .wizard-steps { margin-bottom: 14px; }
 #bank-feeds-panel .wizard-step-head { flex-wrap: nowrap; }
 #bank-feeds-panel td { white-space: normal; vertical-align: top; }
+
+/* Yours, mine, ours (household.js) */
+.who-bar { margin-bottom: 16px; }
+.who-pick { display: inline-flex; max-width: 100%; overflow-x: auto; padding: 3px; gap: 2px; border-radius: 10px; background: var(--surface-3); scrollbar-width: none; }
+.who-pick::-webkit-scrollbar { display: none; }
+.who-pick button { flex: none; height: 32px; padding: 0 14px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 13.5px; font-weight: 550; box-shadow: none; }
+.who-pick button:hover { background: color-mix(in oklch, var(--surface) 60%, transparent); color: var(--text); }
+.who-pick button.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px oklch(0 0 0 / 0.08); }
+.who-bar.on .who-pick button.active { background: var(--accent); color: var(--on-accent); }
+.who-bar .hint { margin: 6px 2px 0; }
+.who-bar .hint:empty { display: none; }
+.who-split { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.who-split button { display: inline-flex; align-items: baseline; gap: 8px; height: auto; min-height: 34px; padding: 6px 12px; font-size: 13.5px; }
+.who-split button span { color: var(--muted); }
+.who-split .hint { flex-basis: 100%; margin: 0; }
+.pp-list { display: grid; gap: 8px; }
+.pp-list:not(:empty) { margin-bottom: 14px; }
+.pp-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pp-row input { width: 220px; max-width: 100%; }
+.pp-form, .pp-names { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.owner-select { min-width: 120px; }
+@media (max-width: 720px) {
+  .who-pick { display: flex; }
+  .who-pick button, .who-split button { min-height: 44px; }
+  .pp-names, .pp-names .field { flex: 1 1 100%; }
+  .pp-row { flex-wrap: nowrap; min-width: 0; }
+  .pp-row input { flex: 1; width: 0; min-width: 0; }
+}

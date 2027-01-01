@@ -8,7 +8,7 @@ all your accounts and transactions in one place.
 - **Start with bank files (recommended):** drop in CSV downloads from Chase,
   Bank of America, Wells Fargo, Capital One, American Express, Citi, Discover,
   Apple Card, U.S. Bank and most other banks, or any QFX/OFX (Quicken) file.
-  No extra account or keys needed.
+  PDF statements work too, with no AI involved. No extra account or keys needed.
 - **Add automatic syncing when you want it (optional):** with **SimpleFIN**
   (about $15 a year) you paste one token and you're done. With **Plaid** it is
   free, using your own keys, but takes more setup. Either way, balances and
@@ -21,10 +21,14 @@ all your accounts and transactions in one place.
   "always do this" for that shop. Syncs never undo it, and you can.
 - **A simple budget.** Start with amounts taken from what you usually spend,
   then see one bar per category: on pace, running ahead or over.
+- **Goals and a cushion.** See how many months your savings could cover, and
+  how much to put aside each week for a trip, a car or a deposit.
 - **Cards:** how much of each limit is used, APR, minimum payment and due
   date (when your bank shares them), and what interest is costing you.
 - **Loans made plain:** when your mortgage, car loan or student loan is paid
   off, the interest still to come, and what an extra $100 a month saves.
+- **Yours, mine, ours.** Label each account as one person's or shared, then see
+  any page for one of you, or for everyone.
 - **Investments in full:** what your brokerage, IRA and 401(k) accounts hold,
   the mix of stocks, bonds and cash, what you gained, and what the funds cost
   you a year. From your bank, a broker's file, or typed in.
@@ -285,8 +289,8 @@ or look around with sample data (a made-up household, kept apart from your own
 data, with an **Exit sample data** button at the top).
 
 1. **Start with bank files (recommended):** choose **Add a file** and drop in a
-   CSV or QFX/OFX file downloaded from your bank. The page has the download
-   steps for the big US banks, asks which account the file belongs to, and
+   CSV, QFX/OFX or PDF statement downloaded from your bank. The page has the
+   download steps for the big US banks, asks which account the file belongs to, and
    shows you a preview before anything is saved.
    Details: [docs/IMPORT.md](docs/IMPORT.md).
 2. **Optional: automatic syncing with SimpleFIN.** Open **Banks & sync**, link

@@ -22,7 +22,7 @@ of buttons or the "Show" menu). It shows:
   cards, each with one button. A bill or card payment due in the next few days
   or overdue, a checking account that is low or may not cover a bill, a bank
   that stopped updating or a balance over a month old, a regular bill that went up, a budget that is
-  over or heading there, a card at 90% of its limit, an unusually large charge, new files in the
+  over or heading there, a savings goal that is reached or falling behind, a card at 90% of its limit, an unusually large charge, new files in the
   watched folder, or a weekly backup that stopped working. A card goes away by itself once the
   cause is gone. **Later** hides it for a few days (one day for bills and low
   balances), **Dismiss** hides it for good, and the next bill or price rise
@@ -127,6 +127,25 @@ old, there is no answer until you sync or import a newer file.
 The amounts spent are the same as "Spending by category" in Reports. Refunds
 are taken off. Unspent money is not carried into the next month.
 
+**Goals.** What you are saving for, and your cushion: how long your money
+would last if no more came in.
+
+- **"You could cover 2.4 months"** is the money in your checking and savings
+  accounts, minus what is set aside for goals, divided by what you usually
+  spend in a month (the average of the last three full months). It is rounded
+  down. CDs, health and education accounts are left out unless you choose them.
+  A second figure counts only the basics, such as housing and groceries. Card
+  debt is shown next to it, not taken off. You choose how many months to aim for.
+- **Add a goal** with an amount and, if you like, a date. Type in what you put
+  aside, or let the goal follow the whole balance of one account.
+- **A weekly amount for each.** With a date, it is what the date needs. Without
+  one, it is a share of half the money you usually have left over, after the
+  goals with dates. The page says so when the dates need more than you have.
+- **Needs attention** shows a goal that is reached, falls behind, or whose date
+  has come. **Finish** a goal when you spend the money.
+
+Goals only keep count. They never move money at your bank.
+
 **Interest & fees.** Interest charged and fees, per card and per month, with
 the yearly pace if the last 3 full months continue, each card's APR when the
 bank shares it, and every single charge.
@@ -135,6 +154,18 @@ bank shares it, and every single charge.
 "Joint checking"); it is used everywhere, including your AI apps. Make groups
 like "Business cards" or "Household"; each group then appears in every
 account picker.
+
+**Yours, mine, ours.** On **Accounts & groups**, add the names of the people in
+your home and choose who each account belongs to: one person, or shared. A row
+of names then appears at the top of the pages. Press one to see only those
+accounts, on the Overview, Reports, Calendar, Until payday, Investments, loans
+and the rest. The Overview also shows each person's part of the net worth.
+
+- The budget, goals, credit profile and categories always cover everyone.
+- Money owed to people and payments you typed in are not on an account, so they
+  only show under **Everyone**.
+- Each new tab starts at **Everyone**.
+- Labels are for looking, not for privacy: everyone who signs in sees everything.
 
 **Investments.** What each investment or retirement account holds, the mix of
 stocks, bonds and cash, how much it gained since you bought it, and what the
@@ -252,7 +283,8 @@ recognized, and how duplicates are avoided.
 - API: `GET /api/overview`, `/api/report`, `/api/report.csv`, `/api/interest`,
   `/api/meta`; `POST /api/accounts/:id/nickname`, `/api/groups`,
   `/api/groups/:id/update`, `/api/groups/:id/delete`. Selection params:
-  `accounts=1,2`, `group=<id or name>`, `scope=cards|cash`.
+  `accounts=1,2`, `group=<id or name>`, `scope=cards|cash`,
+  `person=<id or name>|shared|none`.
 - Page: `public/app.js` (views and hash routing), `public/charts.js` (SVG
   charts, no libraries), `public/styles.css`.
 - Imports: `src/services/imports.js` (readers, account guess, categories,
@@ -263,8 +295,13 @@ recognized, and how duplicates are avoided.
   among identical rows in the file. Rows dated 3+ days into Plaid's history
   for that account are skipped; within 3 days of its start they are matched
   by amount.
+- People: `src/services/people.js`, `public/household.js` (the filter; a new page
+  or route that takes `person` is added to its lists), tests in
+  `test/people.test.js`.
 - Budget: `src/services/budget.js`, `public/budget.js`, tests in
   `test/budget.test.js`.
+- Goals and cushion: `src/services/goals.js`, `public/goals.js`, tests in
+  `test/goals.test.js`.
 - Corrections and rules: `src/services/corrections.js`, `public/categories.js`,
   tests in `test/corrections.test.js`.
 - Changes AI apps suggest: `src/services/suggestions.js`,

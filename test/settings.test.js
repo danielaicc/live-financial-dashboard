@@ -23,6 +23,8 @@ import { resolveConfig } from '../src/settings/resolve.js';
 import { createFakePlaid } from './fake-plaid.js';
 import { CANARIES, assertNoCanaries, captureLogs, listRegisteredRoutes, runFullCanarySweep } from './canary.js';
 import { correctionRouteCases } from './corrections-canary.js';
+import { goalRouteCases } from './goals-canary.js';
+import { peopleRouteCases } from './people-canary.js';
 import { folderRouteCases } from './folders-canary.js';
 import { bankFeedRouteCases, createCanaryBankFeed, FEED_SECRET } from './bank-feeds-canary.js';
 
@@ -1199,8 +1201,10 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
         ],
         routeCases: {
           'GET /api/budget': { expectedStatus: 200 },
+          ...goalRouteCases(runtime.current.db),
           'POST /api/budget': { expectedStatus: 200, body: { changes: [{ category: 'FOOD_AND_DRINK', amount: '400' }] }, failBody: { changes: [] } },
           ...correctionRouteCases(runtime.current.db),
+          ...peopleRouteCases(runtime.current.db),
           ...folderRouteCases(),
           ...bankFeedRouteCases(() => runtime.current.db),
           'POST /login': { body: { password: CANARIES.appPassword }, failBody: { password: 'wrong-password' } },
@@ -1343,7 +1347,7 @@ test('D6 canary test (Invariant I1): every registered route exercised signed out
           },
         },
       });
-      assert.equal(routeCount, 146, `expected exact count of registered web routes (got ${routeCount})`);
+      assert.equal(routeCount, 154, `expected exact count of registered web routes (got ${routeCount})`);
     } finally {
       await runtime.stop();
     }

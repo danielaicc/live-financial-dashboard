@@ -30,7 +30,7 @@
         steps.replaceChildren(...(bank ? [
           h('ol', {}, h('li', { text: "Sign in on the website, not the phone app." }), bank.steps.map((s) => h('li', { text: s }))),
           bank.note ? h('p', { class: 'muted', text: bank.note }) : null,
-          h('p', { class: 'muted', text: "Banks move their buttons, so the names may differ a little. Download each card and account separately. PDF statements can't be read." }),
+          h('p', { class: 'muted', text: "Banks move their buttons, so the names may differ a little. Download each card and account separately. If your bank only offers PDF statements, those work too." }),
         ].filter(Boolean) : []));
       },
     },

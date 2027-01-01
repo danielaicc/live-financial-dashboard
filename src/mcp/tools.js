@@ -29,21 +29,24 @@ import {
 } from '../services/dashboard.js';
 import { listProperties, netWorthBreakdown } from '../services/properties.js';
 import { displayName, listGroups } from '../services/accountSettings.js';
-import { REPORT_TYPES, accountsDetailed, interestReport, overview, report } from '../services/reports.js';
+import { accountOwners } from '../services/people.js';
+import { REPORT_TYPES, accountsDetailed, interestReport, netWorthByPerson, overview, report } from '../services/reports.js';
 import { cardPayoffPlan } from '../services/payoff.js';
 import { loansOverview } from '../services/loans.js';
 import { investmentsOverview } from '../services/investments.js';
 import { getCreditProfile } from '../services/creditProfile.js';
 import { okUntilPayday } from '../services/payday.js';
 import { budgetOverview } from '../services/budget.js';
+import { goalsOverview } from '../services/goals.js';
 import { upcomingPayments } from '../services/upcoming.js';
-import { budgetSummary, dashboardMarkdown, dollarsToCents, investmentsSummary, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
+import { budgetSummary, dashboardMarkdown, dollarsToCents, goalsSummary, investmentsSummary, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).describe('A month, like 2026-11');
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const accountInput = {
   account: z.string().max(80).optional().describe('One account: its nickname, last 4 digits, bank name or id'),
   group: z.string().max(60).optional().describe('One of your account groups, by name'),
+  person: z.string().max(60).optional().describe('Only accounts labelled as belonging to this person, by name; "shared" for joint accounts, "none" for accounts with no label'),
 };
 
 export const TOOLS = [
@@ -68,12 +71,13 @@ export const TOOLS = [
   {
     name: 'list_accounts',
     label: 'Accounts & balances',
-    summary: 'Every linked or file-imported account and its latest balance and credit limit.',
+    summary: 'Every linked or file-imported account, its latest balance and credit limit, and who it belongs to.',
     title: 'List accounts',
     description:
-      'Every account with its latest balance and group (cash, investments, real_estate, other_assets, credit_cards, loans). Credit card and loan balances are amounts owed.',
+      'Every account with its latest balance and group (cash, investments, real_estate, other_assets, credit_cards, loans). Credit card and loan balances are amounts owed. If the owner labels accounts by person, belongs_to says whose each one is ("Shared" for joint accounts, null for no label) and by_person gives each person\'s share of net worth.',
     input: {},
     run: ({ db, environment }) => {
+      const owners = accountOwners(db);
       const accounts = accountsWithGroups(db, environment).map((a) => ({
         id: a.id,
         name: displayName(a),
@@ -85,12 +89,14 @@ export const TOOLS = [
         type: a.type,
         subtype: a.subtype,
         group: a.group,
+        belongs_to: owners.get(a.id)?.name ?? null,
         balance_cents: a.current_cents,
         available_cents: a.available_cents,
         credit_limit_cents: a.credit_limit_cents,
         balance_date: a.balance_date,
       }));
-      return { data: { accounts }, basis: {} };
+      const byPerson = netWorthByPerson(db, accountsDetailed(db, environment)).map(({ key, ...p }) => p);
+      return { data: { accounts, ...(byPerson.length ? { by_person: byPerson } : {}) }, basis: {} };
     },
   },
 
@@ -367,8 +373,8 @@ export const TOOLS = [
       ...accountInput,
       start_month: month.optional().describe('Starting month, like 2026-11 (defaults to this month)'),
     },
-    run: ({ db, environment, today, pickAccounts }, { monthly_budget: monthlyBudget, extra_delta: extraDelta, apr_overrides: aprOverrides, account, group, start_month: startMonth }) => {
-      const ids = account || group ? pickAccounts({ account, group, cards_only: true }) : null;
+    run: ({ db, environment, today, pickAccounts }, { monthly_budget: monthlyBudget, extra_delta: extraDelta, apr_overrides: aprOverrides, account, group, person, start_month: startMonth }) => {
+      const ids = account || group || person ? pickAccounts({ account, group, person, cards_only: true }) : null;
       const plan = cardPayoffPlan(db, environment, {
         monthlyBudget,
         extraDelta,
@@ -400,8 +406,8 @@ export const TOOLS = [
       extra_monthly: z.number().nonnegative().optional().describe('Extra dollars a month to compare (default 100)'),
       ...accountInput,
     },
-    run: ({ db, environment, today, pickAccounts }, { extra_monthly: extra, account, group }) => {
-      const o = loansOverview(db, environment, { extra, accountIds: account || group ? pickAccounts({ account, group }) : null, today });
+    run: ({ db, environment, today, pickAccounts }, { extra_monthly: extra, account, group, person }) => {
+      const o = loansOverview(db, environment, { extra, accountIds: pickAccounts({ account, group, person }), today });
       return { data: o, summary: loansSummary(o), basis: { accountIds: o.loans.map((l) => l.id) } };
     },
   },
@@ -413,8 +419,8 @@ export const TOOLS = [
     description:
       'What each investment and retirement account holds: shares, price and the day it is from, value, what was paid and the gain. Also the mix by kind (stock funds, single companies, bonds, cash), yearly fund fees, and any single company that is a large part. Prices are the last ones saved, not live. Describe, do not advise on buying or selling.',
     input: accountInput,
-    run: ({ db, environment, today, pickAccounts }, { account, group }) => {
-      const { kinds, ...o } = investmentsOverview(db, environment, { accountIds: account || group ? pickAccounts({ account, group }) : null, today });
+    run: ({ db, environment, today, pickAccounts }, { account, group, person }) => {
+      const { kinds, ...o } = investmentsOverview(db, environment, { accountIds: pickAccounts({ account, group, person }), today });
       return { data: o, summary: investmentsSummary(o), basis: { accountIds: o.accounts.map((a) => a.id) } };
     },
   },
@@ -483,6 +489,21 @@ export const TOOLS = [
   },
 
   {
+    name: 'goals_and_cushion',
+    label: 'Goals and cushion',
+    summary: 'How many months your savings could cover, and how each savings goal is going, with a weekly amount.',
+    title: 'Savings goals and cushion',
+    description:
+      'How many months of usual spending the owner could cover from cash (the cushion: money in bank accounts minus what is set aside for goals), also counting only basics such as housing, groceries and loan payments. And each savings goal: saved, target, date, a status of on_track, behind, late (its date has come), reached, no_date or no_balance, and a suggested weekly amount. Goals with a date need that amount; the others share half of what is usually left over. Credit card debt is given as cards_owed and not taken off.',
+    input: {},
+    run: ({ db, environment, today }) => {
+      const { can_follow: _pageOnly, cushion: { state, ...cushion }, ...o } = goalsOverview(db, environment, { today });
+      const accountIds = [...cushion.accounts.filter((a) => a.counted).map((a) => a.id), ...o.goals.map((g) => g.account_id).filter(Boolean)];
+      return { data: { ...o, cushion: { status: state, ...cushion } }, summary: goalsSummary({ ...o, cushion: { state, ...cushion } }), basis: { accountIds } };
+    },
+  },
+
+  {
     name: 'interest_report',
     label: 'Interest & fees',
     summary: 'Interest and bank fees over time, per card and per month, with yearly pace.',
@@ -523,8 +544,8 @@ export const TOOLS = [
       detailed: z.boolean().optional().describe('Detailed categories in the breakdown'),
       limit: z.number().int().min(0).max(500).optional().describe('How many transactions to list (default 50)'),
     },
-    run: ({ db, environment, pickAccounts }, { from, to, account, group, type, category, text, min_amount: min, max_amount: max, detailed, limit = 50 }) => {
-      const accountIds = pickAccounts({ account, group });
+    run: ({ db, environment, pickAccounts }, { from, to, account, group, person, type, category, text, min_amount: min, max_amount: max, detailed, limit = 50 }) => {
+      const accountIds = pickAccounts({ account, group, person });
       const r = report(db, environment, {
         from, to, type, category, text, detailed,
         accountIds,

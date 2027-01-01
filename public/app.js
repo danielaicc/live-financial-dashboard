@@ -208,7 +208,9 @@ function api(path, body) {
   }
   const hit = cache.get(path);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.promise;
-  const promise = request(path);
+  const person = Household.person;
+  // An answer for the person picked before is the wrong one: ask again.
+  const promise = request(Household.url(path)).then((data) => (person === Household.person ? data : api(path)));
   cache.set(path, { at: Date.now(), promise });
   promise.catch(() => cache.delete(path));
   return promise;
@@ -607,15 +609,17 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
   if (!cardsOnly) opts.push(h('option', { value: 'all', text: 'All accounts' }));
   opts.push(h('option', { value: 'cards', text: 'All cards' }));
   if (!cardsOnly) opts.push(h('option', { value: 'cash', text: 'Bank accounts (checking & savings)' }));
-  if (meta.groups.length) {
+  const accounts = meta.accounts.filter(Household.includes);
+  const groups = meta.groups.filter(Household.includesGroup);
+  if (groups.length) {
     opts.push(h('optgroup', { label: 'Your groups' },
-      meta.groups.map((g) => h('option', { value: `group:${g.id}`, text: g.name }))));
+      groups.map((g) => h('option', { value: `group:${g.id}`, text: g.name }))));
   }
-  const cards = meta.accounts.filter((a) => a.is_card);
+  const cards = accounts.filter((a) => a.is_card);
   if (cards.length) {
     opts.push(h('optgroup', { label: 'Cards' }, cards.map((a) => h('option', { value: `acct:${a.id}`, text: a.display_name }))));
   }
-  const others = meta.accounts.filter((a) => !a.is_card);
+  const others = accounts.filter((a) => !a.is_card);
   if (others.length && !cardsOnly) {
     opts.push(h('optgroup', { label: 'Other accounts' }, others.map((a) => h('option', { value: `acct:${a.id}`, text: a.display_name }))));
   }
@@ -628,7 +632,7 @@ function fillScopeSelect(select, value, { cardsOnly = false } = {}) {
 // Routing
 
 const VIEW_TITLES = {
-  overview: 'Overview', reports: 'Reports', calendar: 'Calendar', payday: 'Until payday', budget: 'Budget', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
+  overview: 'Overview', reports: 'Reports', calendar: 'Calendar', payday: 'Until payday', budget: 'Budget', goals: 'Goals', categories: 'Categories', interest: 'Interest & fees', cards: 'Accounts & groups',
   assets: 'Assets & home', credit: 'Credit profile', loans: 'Loans & gifts', investments: 'Investments', import: 'Import', settings: 'Banks & sync', diagnostics: 'Diagnostics',
 };
 
@@ -660,6 +664,7 @@ const VIEWS = {
   calendar: renderCalendar,
   payday: renderPayday,
   budget: renderBudget,
+  goals: renderGoals,
   categories: renderCategories,
   interest: renderInterest,
   cards: renderCards,
@@ -690,7 +695,7 @@ async function route() {
       if (a.dataset.view === navActive) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
-    document.querySelector('[data-more]').classList.toggle('active', ['payday', 'budget', 'assets', 'credit', 'loans', 'investments', 'import', 'settings', 'diagnostics'].includes(name)
+    document.querySelector('[data-more]').classList.toggle('active', ['payday', 'budget', 'goals', 'assets', 'credit', 'loans', 'investments', 'import', 'settings', 'diagnostics'].includes(name)
       || (name === 'calendar' && experienceMode === 'advanced'));
     $('topbar-title').textContent = VIEW_TITLES[name];
     document.title = `${VIEW_TITLES[name]} · Finances`;
@@ -710,7 +715,8 @@ async function route() {
     if (name === 'diagnostics') $('dg-heading')?.focus({ preventScroll: true });
   }
   currentView = name;
-  if (name !== 'overview' && name !== 'reports') setViewCurrency(meta.currency);
+  Household.draw(name, params);
+  if (name !== 'overview' && name !== 'reports') setViewCurrency(Household.currency());
   const viewEl = document.querySelector(`.view[data-view="${name}"]`);
   viewEl.classList.add('loading');
   viewEl.setAttribute('aria-busy', 'true');
@@ -752,13 +758,14 @@ const WIDGETS = {
   accounts: 'Accounts', recent: 'Recent activity', trend: '12-month cash flow',
   categories: 'Spending by category (30d)', merchants: 'Top merchants (30d)', cards: 'Cards',
   credit: 'Credit', upcoming: 'Upcoming payments', loans: 'Loans & gifts',
-  payday: 'OK until payday', budget: 'Budget', investments: 'Investments',
+  payday: 'OK until payday', budget: 'Budget', goals: 'Goals and cushion', investments: 'Investments',
 };
 const DEFAULT_LAYOUT = [
   { id: 'balance', size: 'two-thirds' },
   { id: 'insights', size: 'third' },
   { id: 'payday', size: 'full' },
   { id: 'budget', size: 'full' },
+  { id: 'goals', size: 'full' },
   { id: 'month', size: 'full' },
   { id: 'networth', size: 'full' },
   { id: 'accounts', size: 'full' },
@@ -1075,8 +1082,8 @@ async function renderOverview(params) {
   // Quick chips: all, all cards, your groups, then accounts.
   const chips = [
     ['all', 'All'], ['cards', 'All cards'],
-    ...meta.groups.map((g) => [`group:${g.id}`, g.name]),
-    ...meta.accounts.map((a) => [`acct:${a.id}`, a.display_name]),
+    ...meta.groups.filter(Household.includesGroup).map((g) => [`group:${g.id}`, g.name]),
+    ...meta.accounts.filter(Household.includes).map((a) => [`acct:${a.id}`, a.display_name]),
   ];
   $('ov-chips').replaceChildren(...chips.map(([value, label]) => {
     const b = h('button', { type: 'button', class: `chip${value === scope ? ' active' : ''}`, text: label, 'aria-pressed': String(value === scope),
@@ -1166,9 +1173,9 @@ async function renderOverview(params) {
     const paidOff = sel.cards > 0 && sel.card_debt_cents === 0;
     balance.replaceChildren(...[
       h('div', {},
-        h('div', { class: 'balance-label', text: 'Net worth' }),
+        h('div', { class: 'balance-label', text: Household.person ? `Net worth · ${Household.label()}` : 'Net worth' }),
         h('div', { class: 'balance-figure-row' }, figure, nwDeltaSlot)),
-      bar, legend,
+      bar, legend, Household.split(o),
       bs.real_estate_cents > 0 ? h('div', { class: 'balance-sub' },
         'Includes real estate. ', h('a', { href: '#/assets', text: 'View home equity & estimates' })) : null,
       sel.cards && sel.utilization != null ? h('div', { class: 'balance-foot' },
@@ -1381,10 +1388,15 @@ async function renderOverview(params) {
   if (!editing) widgetEl('payday').hidden = paydayHidden || scope !== 'all' || !o.accounts.length;
   if (!paydayHidden && scope === 'all') renderPaydayPanel();
 
-  // Budget: like payday, about all the money together.
+  // Budget and credit: one for the whole household, so not for one person either.
   const budgetHidden = Boolean(layout.find((w) => w.id === 'budget')?.hidden);
-  if (!editing) widgetEl('budget').hidden = budgetHidden || scope !== 'all' || !o.accounts.length;
-  if (!budgetHidden && scope === 'all') renderBudgetPanel();
+  if (!editing) widgetEl('budget').hidden = budgetHidden || scope !== 'all' || Household.person || !o.accounts.length;
+  if (!budgetHidden && scope === 'all' && !Household.person) renderBudgetPanel();
+
+  // Goals and cushion: also about all the money together.
+  const goalsHidden = Boolean(layout.find((w) => w.id === 'goals')?.hidden);
+  if (!editing) widgetEl('goals').hidden = goalsHidden || scope !== 'all' || Household.person || !o.accounts.length;
+  if (!goalsHidden && scope === 'all' && !Household.person) renderGoalsPanel();
 
   // Upcoming payments
   const upcoming = (soon?.items ?? []).filter((i) => i.direction === 'out' && ['expected', 'overdue'].includes(i.status));
@@ -1398,7 +1410,9 @@ async function renderOverview(params) {
   }
 
   // Credit summary card (compact on Overview in Simple and Advanced modes)
-  if (!layout.find((w) => w.id === 'credit')?.hidden) {
+  const creditHidden = Boolean(layout.find((w) => w.id === 'credit')?.hidden);
+  if (!editing && widgetEl('credit')) widgetEl('credit').hidden = creditHidden || Boolean(Household.person);
+  if (!creditHidden && !Household.person) {
     api('/api/credit-profile').then((cp) => {
       const box = $('ov-credit');
       if (!box) return;
@@ -1862,7 +1876,7 @@ async function renderReports(params) {
   if (seq !== reportRenderSeq) return;
   setViewCurrency(r.currency);
   Welcome.renderLeftOut($('rp-currency'), r);
-  $('rp-csv').href = `/api/report.csv?${reportQuery(s)}`;
+  $('rp-csv').href = Household.url(`/api/report.csv?${reportQuery(s)}`);
   const sum = r.summary;
   const csvNote = $('rp-csv-note');
   if (csvNote) {
@@ -2024,8 +2038,9 @@ async function renderInterest(params) {
 
 async function renderCards() {
   await loadMeta();
+  Household.renderPeople();
   if (!meta.accounts.length) {
-    const td = h('td', { class: 'empty', colSpan: 7 },
+    const td = h('td', { class: 'empty', colSpan: 8 },
       'No accounts yet. ',
       status?.plaidEnabled
         ? [h('a', { href: '#/settings', text: 'Link a bank in Banks & sync' }), ' or ', h('a', { href: '#/import', text: 'add an account in Import' }), '.']
@@ -2033,7 +2048,7 @@ async function renderCards() {
     );
     $('cd-accounts').replaceChildren(h('tr', {}, td));
   } else {
-    $('cd-accounts').replaceChildren(...meta.accounts.map((a) => {
+    $('cd-accounts').replaceChildren(...meta.accounts.filter(Household.includes).map((a) => {
       const input = h('input', { value: a.nickname ?? '', placeholder: a.display_name, maxlength: 40, class: 'nickname', 'aria-label': `Short name for ${a.name}` });
       input.onchange = async () => {
         try {
@@ -2069,6 +2084,7 @@ async function renderCards() {
         cell(a.institution),
         cell(`${a.name}${a.mask ? ` ••${a.mask}` : ''}`),
         h('td', {}, input),
+        Household.ownerCell(a),
         cell(money(a.balance_cents, a.currency), 'num'),
         cell(a.credit_limit_cents != null ? money(a.credit_limit_cents, a.currency) : '—', 'num'),
         cell(a.groups.map((g) => g.name).join(', ') || '—'),
@@ -2348,6 +2364,7 @@ async function fetchAndRenderPayoffPlan({ useInputBudget = false } = {}) {
     aprOverrides,
   };
   if (payoffState.budget !== '') body.monthlyBudget = payoffState.budget;
+  if (Household.person) body.person = Household.person;
 
   try {
     const plan = await request('/api/cards/payoff-plan', body);
@@ -2369,7 +2386,7 @@ async function fetchAndRenderPayoffPlan({ useInputBudget = false } = {}) {
 async function renderCardPayoffPlanner() {
   const section = $('cd-payoff-section');
   if (!section) return;
-  const hasCardDebt = (meta?.accounts || []).some((a) => a.is_card && a.balance_cents > 0);
+  const hasCardDebt = (meta?.accounts || []).some((a) => a.is_card && a.balance_cents > 0 && Household.includes(a));
   if (!hasCardDebt) {
     section.hidden = true;
     return;
@@ -3003,6 +3020,7 @@ const FORMAT_NAMES = {
   us_bank_csv: 'U.S. Bank CSV',
   generic_csv: 'Bank CSV',
   ofx: 'QFX/OFX',
+  pdf_statement: 'PDF statement',
 };
 
 // "as of Mar 3" under a balance only the person can refresh, flagged once it is old.
@@ -3168,9 +3186,12 @@ function importBalance(b, typed, currency, onInput) {
   };
 }
 
-async function previewFile(file) {
-  const box = h('div', { class: 'import-card' }, h('strong', { text: file.name }), h('div', { class: 'skel' }), h('div', { class: 'skel', style: 'width:60%' }));
-  $('im-previews').prepend(box);
+// `more` is set for the second and later accounts in one PDF statement.
+async function previewFile(file, more = null) {
+  let title = file.name;
+  const box = h('div', { class: 'import-card' }, h('strong', { text: title }), h('div', { class: 'skel' }), h('div', { class: 'skel', style: 'width:60%' }));
+  if (more) more.after.after(box);
+  else $('im-previews').prepend(box);
   const removeBox = () => {
     delete box._refreshPreview;
     box.remove();
@@ -3184,7 +3205,15 @@ async function previewFile(file) {
     );
     return;
   }
-  const content = await file.text();
+  let content;
+  try {
+    content = more?.content ?? (await (Statements.isPdf(file) ? Statements.read(file) : file.text()));
+  } catch (err) {
+    box.replaceChildren(h('strong', { text: file.name }), h('p', { class: 'error', text: err.message }),
+      h('div', {}, h('button', { type: 'button', class: 'ghost', text: 'Remove', onclick: removeBox })));
+    return;
+  }
+  const pdf = Statements.isPdf(file) ? Statements.review(more?.part ?? 0) : null; // the checking step
   let currentAccountId = null;
   let includeSyncedOverlap = false;
   let inlineAddOpen = !meta.accounts.length; // First file: go straight to naming its account.
@@ -3192,7 +3221,15 @@ async function previewFile(file) {
 
   const show = async (accountId) => {
     try {
-      const p = await api('/api/import/preview', { filename: file.name, content, accountId, includeSyncedOverlap });
+      const p = await api('/api/import/preview', { filename: file.name, content, accountId, includeSyncedOverlap, statement: pdf?.fixes() });
+      pdf?.see(p);
+      if (p.statement?.parts > 1) {
+        title = `${file.name} (account ${p.statement.part + 1} of ${p.statement.parts})`;
+        if (!more) {
+          more = { after: box };
+          for (let part = p.statement.parts - 1; part > 0; part--) previewFile(file, { after: box, part, content });
+        }
+      }
       currentAccountId = p.account_id != null ? String(p.account_id) : null;
       const select = h('select', { 'aria-label': 'Account' },
         h('option', { value: '', text: 'Pick the account…' }),
@@ -3253,7 +3290,7 @@ async function previewFile(file) {
       }
 
       const lines = [];
-      lines.push(`${FORMAT_NAMES[p.format] || p.format}${p.bank && p.format === 'ofx' ? ` from ${p.bank}` : ''} · ${plural(p.rows_in_file, 'transaction')}` +
+      lines.push(`${FORMAT_NAMES[p.format] || p.format}${p.bank && ['ofx', 'pdf_statement'].includes(p.format) ? ` from ${p.bank}` : ''} · ${plural(p.rows_in_file, 'transaction')}` +
         (p.first_date ? ` from ${shortDate(p.first_date)} to ${shortDate(p.last_date)}` : ''));
       if (p.account_id != null && p.suggested_account_id === p.account_id) lines.push(`Matched to this account by ${p.suggestion_reason}.`);
       else if (p.account_id == null && !meta.accounts.length) lines.push('Your file is ready. First, check the name of the account it belongs to and click Save account.');
@@ -3282,7 +3319,7 @@ async function previewFile(file) {
           'Import anyway (adds rows inside the bank-link dates that are missing from synced history)');
       }
 
-      const sample = p.sample?.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tx' },
+      const sample = pdf?.editing(p) ? null : p.sample?.length ? h('div', { class: `table-wrap${pdf ? ' st-rows' : ''}` }, h('table', { class: 'tx' },
         h('thead', {}, h('tr', {}, h('th', { text: 'Date' }), h('th', { text: 'Description' }), h('th', { text: 'Category' }), h('th', { text: '' }), h('th', { class: 'num', text: 'Amount' }))),
         h('tbody', {}, p.sample.map((r) => h('tr', {}, cell(shortDate(r.date)), cell(r.description, 'desc'),
           cell(r.category_detailed === 'BANK_FEES_INTEREST_CHARGE' ? 'Interest' : category(r.category_primary)), cell(''),
@@ -3294,20 +3331,22 @@ async function previewFile(file) {
       });
       const goLabel = () => (p.account_id == null
         ? 'Choose an account first'
+        : pdf && !pdf.ready(p) ? 'Check the rows first'
         : p.new_count ? `Import ${plural(p.new_count, 'transaction')}` : bal.changes() ? 'Update balance' : 'Nothing new to import');
       const updateGo = () => {
         goBtn.textContent = goLabel();
-        goBtn.disabled = p.account_id == null || (!p.new_count && !bal.changes());
+        goBtn.disabled = blocked();
       };
+      const blocked = () => p.account_id == null || (pdf && !pdf.ready(p)) || (!p.new_count && !bal.changes());
       const goBtn = h('button', { type: 'button', class: 'primary', text: goLabel(),
-        disabled: p.account_id == null || (!p.new_count && !bal.changes()),
+        disabled: blocked(),
         onclick: () => busy(goBtn, async () => {
           try {
-            const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value, includeSyncedOverlap, balance: bal.value() });
+            const r = await api('/api/import/commit', { filename: file.name, content, accountId: select.value, includeSyncedOverlap, balance: bal.value(), statement: pdf?.fixes() });
             cache.clear();
             await loadMeta();
             delete box._refreshPreview;
-            box.replaceChildren(h('strong', { text: file.name }),
+            box.replaceChildren(h('strong', { text: title }),
               h('p', { class: 'paid-off' }, icon('check'), `Added ${plural(r.added, 'transaction')} to ${accountName(r.account_id)}.` +
                 (r.balance_saved && r.balance?.is_latest ? ` Balance is now ${money(r.balance_saved.balance_cents, accountCurrency)} as of ${shortDate(r.balance_saved.balance_date)}.` : '')),
               h('a', { href: '#/overview', class: 'link-arrow', text: 'See your overview' }));
@@ -3318,12 +3357,16 @@ async function previewFile(file) {
           }
         }) });
       box.replaceChildren(...[
-        h('strong', { text: file.name }),
+        h('strong', { text: title }),
         ...lines.map((t) => h('p', { class: 'muted', text: t })),
         h('div', { class: 'import-account-row' }, h('label', { class: 'picker' }, 'Account ', select), addToggleBtn),
         inlineAddForm,
         counts,
         overlapToggle,
+        pdf?.panel(p, { currency: accountCurrency, update: updateGo, redraw: async () => {
+          await show(select.value || null);
+          box.querySelector('.st-edit input, .st-review input, .st-review button')?.focus();
+        } }),
         bal.el,
         sample,
         p.skipped_lines?.length ? h('p', { class: 'muted', text: `Skipped unreadable lines: ${p.skipped_lines.join(', ')}` }) : null,
@@ -7442,6 +7485,7 @@ const VIEW_KEYWORDS = {
   reports: 'transactions search history filter spending export csv download',
   calendar: 'upcoming payments bills due dates subscriptions recurring payday schedule',
   payday: 'ok until payday free to spend afford forecast cash flow next 30 days paycheck balance low',
+  goals: 'savings goal save target emergency fund cushion rainy day months cover trip weekly amount',
   budget: 'monthly plan limit spending category over on pace left to spend',
   categories: 'fix correct wrong category rules rename merchant notes check',
   interest: 'apr fees charges finance credit card',
@@ -7450,7 +7494,7 @@ const VIEW_KEYWORDS = {
   credit: 'score fico utilization bureau report',
   loans: 'mortgage car student loan payoff interest gifts debt owed family repayments',
   investments: 'stocks funds bonds etf holdings portfolio shares retirement 401k ira brokerage gain fees expense ratio',
-  import: 'csv qfx ofx upload file statement',
+  import: 'csv qfx ofx pdf upload file statement',
   settings: 'settings banks sync plaid password backup restore mcp ai connect',
   diagnostics: 'health logs support debug',
 };
@@ -7458,7 +7502,7 @@ const VIEW_KEYWORDS = {
 function triggerCsvDownload() {
   const url = currentView === 'reports' && $('rp-csv')?.getAttribute('href')?.startsWith('/api/report.csv')
     ? $('rp-csv').getAttribute('href')
-    : '/api/report.csv';
+    : Household.url('/api/report.csv');
   const a = h('a', { href: url, download: 'finances-report.csv', hidden: true });
   document.body.append(a);
   a.click();
@@ -7470,7 +7514,7 @@ function paletteSource() {
   const add = (group, label, iconName, run, extra = {}) => items.push({ group, label, icon: iconName, run, ...extra });
   for (const [view, title] of Object.entries(VIEW_TITLES)) {
     if (view === 'diagnostics' && !status?.capabilities?.diagnostics) continue;
-    add('Go to', title, { overview: 'overview', reports: 'reports', calendar: 'calendar', payday: 'check', budget: 'budget', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', investments: 'mark', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
+    add('Go to', title, { overview: 'overview', reports: 'reports', calendar: 'calendar', payday: 'check', budget: 'budget', goals: 'goal', categories: 'edit', interest: 'interest', cards: 'cards', assets: 'home', credit: 'credit', loans: 'loans', investments: 'mark', import: 'import', settings: 'settings', diagnostics: 'info' }[view] || 'overview',
       () => go(view), { keywords: VIEW_KEYWORDS[view] || '', warm: view === 'overview' ? overviewUrl('all') : view === 'credit' ? '/api/credit-profile' : null });
   }
   for (const g of meta.groups) add('Accounts', g.name, 'cards', () => go('overview', { scope: `group:${g.id}` }), { hint: 'Group', warm: overviewUrl(`group:${g.id}`) });
@@ -7507,6 +7551,8 @@ function paletteSource() {
   }
   add('Actions', 'Export transactions (CSV)', 'download', () => triggerCsvDownload(), { keywords: 'export csv download spreadsheet transactions report' });
   add('Actions', 'Add a transaction by hand', 'plus', () => openTypedTransaction(), { keywords: 'cash manual spent expense' });
+  for (const p of Household.options()) add('Actions', p.key ? `Show ${p.name}` : 'Show everyone', 'loans', () => Household.pick(p.key), { keywords: 'yours mine ours person household filter whose' });
+  add('Actions', 'Label accounts by person', 'cards', () => { go('cards'); setTimeout(() => $('cd-people-section').scrollIntoView(), 50); }, { keywords: 'yours mine ours partner spouse joint shared household' });
   add('Actions', 'Add account', 'plus', () => triggerAddAccount(), { keywords: 'bank link plaid simplefin connect' });
   if (versionInfo?.checking) add('Actions', 'Check for updates', 'info', () => checkForUpdatesNow(), { keywords: 'version release upgrade' });
   add('Actions', 'Log a credit score', 'credit', () => { go('credit'); setTimeout(() => { resetCreditScoreForm(); $('cr-score-wrap').open = true; $('cr-score-form').score.focus(); }, 50); });
@@ -8390,6 +8436,7 @@ function bindAssetsControls() {
       }
       try {
         const created = await api('/api/properties', body);
+        await Household.claim(created.property.id);
         let msg = 'Property added.';
         let isWarn = false;
         if (shouldAutoFetch && created?.property?.id) {

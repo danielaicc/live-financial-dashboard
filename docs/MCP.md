@@ -161,6 +161,7 @@ If you prefer managing AI access in `.env` instead of the UI:
 | `investments` | What investment and retirement accounts hold, the mix, gains since bought and yearly fund fees, with the day each price is from. |
 | `upcoming_payments` | What is due and when (default: the next 30 days): card due dates, repeating bills and subscriptions, expected paychecks, and payments you added. |
 | `budget` | The monthly budget per category against what was spent, what is on pace, running ahead or over, how earlier months ended, and suggested amounts. |
+| `goals_and_cushion` | How many months of usual spending your savings could cover, and how each savings goal is going, with a suggested weekly amount. |
 | `ok_until_payday` | About how much is free to spend before payday (a range), the expected bank balance for the next 30 days, and whether a purchase fits. |
 | `interest_report` | Interest and fees between two dates, per card and per month, with the yearly pace and every charge. |
 | `report` | Any dates and filters (account, group, type, category, text, amount): totals, breakdowns and transactions. |
@@ -179,8 +180,9 @@ Only while you let AI apps suggest changes:
 | `list_suggestions` | The latest suggestions, and whether you approved, dismissed or undid them. |
 
 Tools that take `account` accept a card's short name, last 4 digits, bank
-name or id; `group` takes a group name. Set short names and groups in the web
-app's **Accounts & groups** page.
+name or id; `group` takes a group name, and `person` takes a person's
+name, `shared` or `none`. Set short names, groups and people in the web app's
+**Accounts & groups** page.
 
 How the numbers work:
 

@@ -39,6 +39,7 @@ import {
 import * as manualEntries from './services/manualEntries.js';
 import { ACCOUNT_KINDS, addFileAccount, deleteFileAccount, setFileAccountBalance } from './services/accounts.js';
 import { UiSettingsError, getUiSetting, setUiSetting } from './services/uiSettings.js';
+import { correctStatement } from './services/statements.js';
 import { ImportError, commitImport, guessAccount, listImports, planImport, readFile, undoImport } from './services/imports.js';
 import { mainCurrency } from './services/currency.js';
 import { cardPayoffPlan } from './services/payoff.js';
@@ -74,6 +75,7 @@ import {
   undoChange,
   updateTransaction,
 } from './services/corrections.js';
+import { addPeople, deletePerson, listPeople, renamePerson, setAccountOwner } from './services/people.js';
 import { approveSuggestion, dismissSuggestion, listSuggestions } from './services/suggestions.js';
 import { CATEGORY_OPTIONS } from './services/classification.js';
 import { balanceHistoryDetailed } from './services/dashboard.js';
@@ -112,6 +114,7 @@ import {
 } from './services/upcoming.js';
 import { okUntilPayday } from './services/payday.js';
 import { BudgetError, budgetOverview, saveBudget } from './services/budget.js';
+import { GoalError, addGoal, deleteGoal, goalsOverview, updateGoal } from './services/goals.js';
 
 import { AttentionError, needsAttention, putAway, restoreAll, saveAttentionSettings } from './services/attention.js';
 
@@ -130,7 +133,7 @@ function filterFromQuery(db, q) {
   return {
     from: q.from || undefined,
     to: q.to || undefined,
-    accountIds: resolveAccountIds(db, { accounts: q.accounts, group: q.group, scope: q.scope }),
+    accountIds: resolveAccountIds(db, { accounts: q.accounts, group: q.group, scope: q.scope, person: q.person }),
     type: q.type || 'all',
     category: q.category || undefined,
     text: q.text ? String(q.text).slice(0, 100) : undefined,
@@ -616,20 +619,21 @@ export function createApp({
 
   // --- Dashboard and reports -------------------------------------------------
   app.get('/api/overview', (req, res) => {
-    const accountIds = resolveAccountIds(db, { accounts: req.query.accounts, group: req.query.group, scope: req.query.scope });
-    res.json(overview(db, env, { month: req.query.month || undefined, accountIds, manual: manualEntries }));
+    const accountIds = resolveAccountIds(db, { accounts: req.query.accounts, group: req.query.group, scope: req.query.scope, person: req.query.person });
+    res.json(overview(db, env, { month: req.query.month || undefined, accountIds, ownerAccountIds: resolveAccountIds(db, { person: req.query.person }), manual: manualEntries }));
   });
 
   // --- Upcoming payments (Calendar) --------------------------------------------
   app.get('/api/upcoming', (req, res) => {
-    const { month, from, to, accounts, group, scope } = req.query;
-    const accountIds = resolveAccountIds(db, { accounts, group, scope });
+    const { month, from, to, accounts, group, scope, person } = req.query;
+    const accountIds = resolveAccountIds(db, { accounts, group, scope, person });
     res.json(upcomingPayments(db, env, { month: month || undefined, from: from || undefined, to: to || undefined, accountIds }));
   });
 
   // Its choices (amount to keep, accounts to count) are the 'payday' ui-setting.
   app.get('/api/payday', (req, res) => {
-    res.json(okUntilPayday(db, env, { amountCents: toCentsParam(req.query.amount, 'amount') ?? null }));
+    const accountIds = resolveAccountIds(db, { person: req.query.person });
+    res.json(okUntilPayday(db, env, { amountCents: toCentsParam(req.query.amount, 'amount') ?? null, accountIds }));
   });
 
   app.post('/api/upcoming/scheduled', (req, res) => {
@@ -667,11 +671,31 @@ export function createApp({
     res.json(saveBudget(db, req.body?.changes));
   });
 
+  // --- Goals and cushion -------------------------------------------------------------
+  // The cushion's choices (months to aim for, accounts to count) are the 'cushion' ui-setting.
+  app.get('/api/goals', (req, res) => {
+    res.json(goalsOverview(db, env));
+  });
+
+  app.post('/api/goals', (req, res) => {
+    res.status(201).json({ id: addGoal(db, env, req.body ?? {}) });
+  });
+
+  app.post('/api/goals/:id/update', (req, res) => {
+    if (!updateGoal(db, env, req.params.id, req.body ?? {})) return res.status(404).json({ error: 'Goal not found.' });
+    res.json({ updated: true });
+  });
+
+  app.post('/api/goals/:id/delete', (req, res) => {
+    if (!deleteGoal(db, req.params.id)) return res.status(404).json({ error: 'Goal not found.' });
+    res.json({ deleted: true });
+  });
+
   // --- Needs attention (Overview) ------------------------------------------------
   app.get('/api/attention', async (req, res, next) => {
     try {
       const folders = folderAlerts ? await folderAlerts() : null;
-      res.json(needsAttention(db, env, { folders }));
+      res.json(needsAttention(db, env, { folders, accountIds: resolveAccountIds(db, { person: req.query.person }) }));
     } catch (err) {
       next(err);
     }
@@ -708,18 +732,20 @@ export function createApp({
   });
 
   app.get('/api/interest', (req, res) => {
-    const accountIds = resolveAccountIds(db, { accounts: req.query.accounts, group: req.query.group, scope: req.query.scope });
+    const accountIds = resolveAccountIds(db, { accounts: req.query.accounts, group: req.query.group, scope: req.query.scope, person: req.query.person });
     res.json(interestReport(db, env, { from: req.query.from || undefined, to: req.query.to || undefined, accountIds }));
   });
 
   app.post('/api/cards/payoff-plan', (req, res) => {
     const b = req.body ?? {};
-    const accountIds =
+    const own = resolveAccountIds(db, { person: b.person });
+    const asked =
       b.accounts || b.group
         ? resolveAccountIds(db, { accounts: b.accounts, group: b.group, scope: 'cards' })
         : Array.isArray(b.accountIds)
           ? b.accountIds.map(Number).filter(Number.isInteger)
           : null;
+    const accountIds = own && asked ? asked.filter((id) => own.includes(id)) : own ?? asked;
     res.json(
       cardPayoffPlan(db, env, {
         monthlyBudget: b.monthlyBudget,
@@ -735,7 +761,7 @@ export function createApp({
 
   // --- Loan payoff (mortgages, car loans, student loans) -----------------------
   app.get('/api/loans', (req, res) => {
-    res.json(loansOverview(db, env, { extra: req.query.extra }));
+    res.json(loansOverview(db, env, { extra: req.query.extra, accountIds: resolveAccountIds(db, { person: req.query.person }) }));
   });
 
   app.post('/api/loans', (req, res) => {
@@ -749,7 +775,7 @@ export function createApp({
 
   // --- Investments: what each account holds ------------------------------------
   app.get('/api/investments', (req, res) => {
-    res.json(investmentsOverview(db, env));
+    res.json(investmentsOverview(db, env, { accountIds: resolveAccountIds(db, { person: req.query.person }) }));
   });
 
   app.post('/api/investments/holdings', (req, res) => {
@@ -801,6 +827,7 @@ export function createApp({
       accounts: visible,
       hidden_accounts: all.filter((a) => a.is_hidden),
       groups: listGroups(db),
+      people: listPeople(db),
       categories: categoriesInUse(db, env),
       category_options: CATEGORY_OPTIONS,
       report_types: REPORT_TYPES,
@@ -840,6 +867,26 @@ export function createApp({
       accounts: all.filter((a) => !a.is_hidden),
       hidden_accounts: all.filter((a) => a.is_hidden),
     });
+  });
+
+  // --- Yours, mine, ours: who each account belongs to ---------------------------
+  app.post('/api/people', (req, res) => {
+    res.status(201).json({ people: addPeople(db, req.body?.names) });
+  });
+
+  app.post('/api/people/:id/update', (req, res) => {
+    if (!renamePerson(db, req.params.id, req.body?.name)) return res.status(404).json({ error: 'Person not found.' });
+    res.json({ people: listPeople(db) });
+  });
+
+  app.post('/api/people/:id/delete', (req, res) => {
+    if (!deletePerson(db, req.params.id)) return res.status(404).json({ error: 'Person not found.' });
+    res.json({ people: listPeople(db) });
+  });
+
+  app.post('/api/accounts/:id/owner', (req, res) => {
+    if (!setAccountOwner(db, req.params.id, req.body?.owner)) return res.status(404).json({ error: 'Account not found.' });
+    res.json({ accounts: accountsDetailed(db, env) });
   });
 
   app.post('/api/connections/:id/nickname', (req, res) => {
@@ -903,20 +950,25 @@ export function createApp({
     res.json({ deleted: true });
   });
 
-  // --- Importing older history from bank files (CSV, QFX/OFX) ---------------
+  // --- Importing older history from bank files (CSV, QFX/OFX, PDF text) -----
   const prepareImport = (body) => {
     const { filename = '', content = '', accountId, includeSyncedOverlap = false, balance } = body ?? {};
     const accounts = accountsDetailed(db, env);
-    const guessed = readFile({ filename, content });
+    const fixes = body?.statement ?? {}; // a PDF statement: which account in it, and corrections
+    const guessed = readFile({ filename, content }, { part: fixes.part });
     const isCard = accounts.find((a) => a.id === Number(accountId))?.is_card ?? null;
-    const parsed = guessed.format === 'generic_csv' && isCard != null ? readFile({ filename, content }, { isCard }) : guessed;
-    if (!parsed.rows.length && !parsed.balance) {
+    const reread = guessed.format === 'generic_csv' || (guessed.statement && !guessed.statement.adds_up && guessed.is_card !== isCard);
+    const parsed = reread && isCard != null ? readFile({ filename, content }, { isCard, part: fixes.part }) : guessed;
+    if (parsed.statement) correctStatement(parsed, fixes);
+    // A statement whose rows could not be read can still be typed in.
+    if (!parsed.rows.length && parsed.statement?.opening_cents == null && parsed.statement?.closing_cents == null && !parsed.balance) {
       throw new ImportError('No transactions found in this file (check that dates use YYYY-MM-DD, MM/DD/YYYY, or DD/MM/YYYY and amounts are numeric).');
     }
     const guess = guessAccount(accounts, { filename, parsed });
     const chosen = accountId != null && accountId !== '' ? Number(accountId) : guess.account_id;
     const plan = chosen != null ? planImport(db, { accountId: chosen, parsed, includeSyncedOverlap: Boolean(includeSyncedOverlap) }) : null;
-    return { filename, content, parsed, guess, plan, balance };
+    if (parsed.statement && plan && parsed.is_card !== (plan.account.type === 'credit')) Object.assign(parsed.statement, { wrong_kind: true, ready: false });
+    return { filename, content, parsed, guess, plan, balance, checked: fixes.checked === true };
   };
   const describePlan = ({ parsed, guess, plan }) => ({
     format: parsed.format,
@@ -937,7 +989,9 @@ export function createApp({
     already_synced: plan?.already_synced ?? null,
     synced_range_unmatched: plan?.synced_range_unmatched ?? null,
     balance: plan?.balance ? { ...plan.balance, daily: undefined, history_days: plan.balance.daily.length } : null,
-    sample: previewRules(db, plan?.account.id, (plan?.new ?? []).slice(0, 15).map(({ key, fitid, ...r }) => r)),
+    statement: parsed.statement
+      ? { ...parsed.statement, rows: parsed.rows.map((r) => ({ date: r.date, description: r.description, amount_cents: r.amount_cents })) } : null,
+    sample: previewRules(db, plan?.account.id, (plan?.new ?? []).slice(0, parsed.statement ? 500 : 15).map(({ key, fitid, ...r }) => r)),
   });
 
   app.post('/api/import/preview', (req, res) => {
@@ -947,6 +1001,9 @@ export function createApp({
   app.post('/api/import/commit', (req, res) => {
     const prepared = prepareImport(req.body);
     if (!prepared.plan) throw new ImportError('Pick which account this file belongs to.');
+    if (prepared.parsed.statement && !prepared.parsed.statement.ready && !prepared.checked) {
+      throw new ImportError('This statement does not add up yet. Check its rows first.');
+    }
     const saved = commitImport(db, prepared);
     res.json({ ...describePlan(prepared), ...saved });
   });
@@ -1004,12 +1061,13 @@ export function createApp({
     if (accountId != null && (!Number.isInteger(accountId) || accountId <= 0)) {
       throw new SettingsError('Account id must be a positive whole number.');
     }
-    res.json(balanceHistoryDetailed(db, env, { days, accountId, manual: manualEntries }));
+    res.json(balanceHistoryDetailed(db, env, { days, accountId, accountIds: resolveAccountIds(db, { person: req.query.person }), manual: manualEntries }));
   });
 
   app.get('/api/properties', (req, res) => {
-    const properties = listProperties(db, env);
-    const summary = netWorthBreakdown(db, env, { manual: manualEntries });
+    const own = resolveAccountIds(db, { person: req.query.person });
+    const properties = listProperties(db, env).filter((p) => !own || own.includes(p.id));
+    const summary = netWorthBreakdown(db, env, { manual: manualEntries, accountIds: own });
     const liabilityAccounts = accountsDetailed(db, env)
       .filter((a) => a.kind === 'liability')
       .map((a) => ({
@@ -1124,7 +1182,7 @@ export function createApp({
       return res.status(err.status || 400).json({ error: err.message, code: err.code });
     }
     if (err instanceof ManualEntryError || err instanceof SettingsError || err instanceof RangeError || err instanceof ImportError
-      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError || err instanceof BudgetError || err instanceof InvestmentError) {
+      || err instanceof UiSettingsError || err instanceof CreditProfileError || err instanceof UpcomingError || err instanceof AttentionError || err instanceof LoanError || err instanceof BudgetError || err instanceof GoalError || err instanceof InvestmentError) {
       return res.status(400).json({ error: err.message });
     }
     if (err instanceof PlaidApiError) {

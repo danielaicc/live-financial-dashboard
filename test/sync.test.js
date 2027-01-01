@@ -161,5 +161,7 @@ test('migrations are applied once and re-opening is safe', async () => {
     '016_budgets.sql',
     '017_ai_suggestions.sql',
     '018_holdings.sql',
+    '019_goals.sql',
+    '020_people.sql',
   ]);
 });

@@ -25,6 +25,7 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 | `transactions`      | Transaction                                   | `source` is `plaid`, `simplefin`, `import` or `manual` (typed in by hand). Plaid's category (`category_primary`, `category_detailed`) and the full original record (`raw_json`) are kept. |
 | `category_rules`    | "Always do this" rule                       | Matches a shop name or words in the description; sets a category, a name, or both. Lowest `position` wins. |
 | `budgets`           | Monthly amount per category, from a month on  | `category` is a main or detailed category, or `ALL` for all spending. No amount means the budget ended. |
+| `goals`             | Something being saved for                     | `saved_cents` is typed in, unless `follows_account` is 1: then the account's balance counts. `done_on` means finished. The cushion's choices are in `ui_settings` under `cushion`. |
 | `correction_history` | Change made by hand or to a rule             | What was there before, for undo. The last 50 are kept. |
 | `ai_suggestions`    | Change an AI app suggested                    | Has no effect until approved in the dashboard. `payload_json` holds the before and after and is never edited. `change_id` is the `correction_history` row once approved. |
 | `ai_permissions`    | Thing AI apps may do besides reading          | Empty = AI apps can only read. Left out of portable backups. |
@@ -32,6 +33,8 @@ Everything is stored in one SQLite file (`data/finance-sandbox.db` or
 | `manual_entries`    | Loan or gift entered by hand                  | `entry_type` is `loan` (to be repaid) or `gift` (not repaid). `counterparty` is who paid or gave it, `category` uses Plaid's style (e.g. `EDUCATION`). Amounts are positive cents. |
 | `manual_entry_repayments` | Repayment against a loan                | Outstanding on a loan = `amount_cents` − sum of its repayments (never below 0). Gifts are never outstanding. |
 | `account_groups`, `account_group_members` | Your groups of accounts | Short names are `accounts.nickname`. |
+| `people` | Person in the household | Names only, not logins. |
+| `account_owners` | Account with a label | Whose the account is. `person_id` NULL means shared. |
 | `loan_details` | Loan account | Rate and monthly payment. `bank_*` columns come from Plaid Liabilities, `own_*` columns are typed and win. The payoff math is in `services/payoff.js` (`loanSchedule`) and `services/loans.js`. |
 | `holdings` | Investment an account holds now | `source` is `typed`, `file`, `simplefin` or `plaid`. `as_of_date` is the day the price is from. Cost is the total paid, or NULL when unknown. Explains the account's balance, never adds to it. |
 | `security_details` | Investment whose kind or fee you set | Keyed by ticker (or name). Wins over the built-in list in `services/securities.js`. |
@@ -84,6 +87,11 @@ kept.
   month until the next row for that category, so past months keep the budget
   they had. What was spent is worked out from `transactions` each time
   (`src/services/budget.js`). Change budgets with `saveBudget`.
+- **Yours, mine, ours.** `people` holds names. A row in `account_owners` labels
+  an account: with a person, or with `person_id` NULL for shared. No row means
+  no label. An account has one label, so the parts add up to the whole. Turn a
+  person into account ids with `resolveAccountIds(db, { person })`. Labels only
+  filter what is shown; they do not limit access.
 - **Another aggregator.** One where a single key covers many banks needs one
   file like `src/providers/simplefin.js`; `src/services/bankFeeds.js` does the
   rest. `connections.provider` and `transactions.source` hold its id.

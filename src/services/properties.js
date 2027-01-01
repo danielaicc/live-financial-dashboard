@@ -692,11 +692,12 @@ export function deleteProperty(db, accountId) {
 /**
  * Single source of truth for net worth buckets + real-estate equity summary.
  */
-export function netWorthBreakdown(db, environment, { manual = null, today = localDate() } = {}) {
-  const accounts = listAccounts(db, environment);
-  const owedToPeopleCents = manual ? manual.manualEntriesSummary(db)?.loansOutstandingCents ?? 0 : 0;
+export function netWorthBreakdown(db, environment, { manual = null, accountIds = null, today = localDate() } = {}) {
+  const chosen = (id) => !accountIds || accountIds.includes(id);
+  const accounts = listAccounts(db, environment).filter((a) => chosen(a.id));
+  const owedToPeopleCents = manual && !accountIds ? manual.manualEntriesSummary(db)?.loansOutstandingCents ?? 0 : 0;
   const sheet = balanceSheet(accounts, owedToPeopleCents);
-  const properties = listProperties(db, environment, { today });
+  const properties = listProperties(db, environment, { today }).filter((p) => chosen(p.id));
   const totalPropertyValueCents = properties.reduce((s, p) => s + (p.best_estimate.value_cents ?? 0), 0);
   const totalLinkedMortgageCents = properties.reduce((s, p) => s + (p.linked_mortgage?.balance_cents ?? 0), 0);
   const firstSnap = db
