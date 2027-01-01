@@ -206,6 +206,10 @@ account), and its latest transactions. **Edit** there changes its short name,
 who it belongs to, or hides it. On a laptop the same list stays in the menu, so
 any account is one press away from any page.
 
+**Plan a goal.** Under Plan, Goals, press **Plan** on a goal and slide how much you put
+aside each week. It draws the way there and names the day; **Use this date** makes
+that day the goal's date.
+
 **This month so far.** Reports opens on this month, with its spending drawn day
 by day next to a usual month: the average of the three full months before it.
 It says how much more or less you spent than usual by this day. Pick other

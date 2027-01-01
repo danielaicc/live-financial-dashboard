@@ -73,6 +73,7 @@ function goalRow(g, o = null) {
       g.follows_account && g.account_name ? h('span', { class: 'muted gl-from', text: `Balance of ${g.account_name}${g.balance_date ? `, ${shortDate(g.balance_date)}` : ''}` }) : null,
       g.status === 'reached' ? h('button', { type: 'button', class: 'small', text: 'Finish', 'aria-label': `Finish ${g.name}`, onclick: () => finishGoal(g) }) : null,
       g.follows_account ? null : h('button', { type: 'button', class: 'small', text: 'Add money', 'aria-label': `Add money to ${g.name}`, onclick: () => moveGoalMoney(g) }),
+      g.remaining_cents > 0 && g.saved_cents != null ? h('button', { type: 'button', class: 'small ghost', text: 'Plan', 'aria-label': `Plan ${g.name}`, onclick: () => planGoal(g) }) : null,
       h('button', { type: 'button', class: 'small ghost', text: 'Edit', 'aria-label': `Edit ${g.name}`, onclick: () => editGoal(o, g) })) : null);
 }
 
@@ -258,6 +259,61 @@ function moveGoalMoney(g) {
   });
   amount.focus();
   amount.select();
+}
+
+const PLAN_WEEKS = 520; // ten years; further away than that, a date means little
+
+/** When a goal is reached at `weekly` a week: the running total per step, for a chart, and the day. Null if it takes over ten years. */
+function goalPath(saved, target, weekly, from) {
+  const weeks = weekly > 0 ? Math.ceil((target - saved) / weekly) : Infinity;
+  if (weeks > PLAN_WEEKS) return null;
+  const step = Math.max(1, Math.ceil(weeks / 60));
+  const points = [];
+  for (let w = 0; w < weeks; w += step) points.push({ date: addDays(from, w * 7), cents: saved + weekly * w });
+  points.push({ date: addDays(from, weeks * 7), cents: target });
+  return { points, date: points.at(-1).date };
+}
+
+/** Slide a weekly amount and see when the goal is reached. Saving makes that day its date. */
+function planGoal(g) {
+  const nice = (cents) => Math.max(500, Math.round(cents / 500) * 500);
+  const start = nice(g.weekly_cents || g.remaining_cents / 26);
+  const most = nice(Math.max(start * 3, g.remaining_cents / 8));
+  const slider = h('input', { type: 'range', min: 5, max: most / 100, step: 5, value: start / 100, 'aria-label': 'Amount to put aside each week' });
+  const amount = h('strong', { class: 'num' });
+  const answer = h('p', { class: 'bg-lead', role: 'status' });
+  const compared = h('p', { class: 'muted hint' });
+  const chart = h('div', { class: 'chart' });
+  let path = null;
+  const draw = () => {
+    const weekly = Number(slider.value) * 100;
+    path = goalPath(g.saved_cents, g.target_cents, weekly, today());
+    amount.textContent = `${money0(weekly)} a week`;
+    slider.setAttribute('aria-valuetext', amount.textContent);
+    answer.textContent = path ? `You get there ${shortDate(path.date)}` : 'That would take more than 10 years';
+    const late = path && g.target_date ? Math.round((Date.parse(path.date) - Date.parse(g.target_date)) / 604800000) : null;
+    compared.textContent = late == null ? '' : Math.abs(late) < 1 ? 'Right on the date you chose.' : `${plural(Math.abs(late), 'week')} ${late < 0 ? 'before' : 'after'} the date you chose, ${shortDate(g.target_date)}.`;
+    chart.hidden = !path;
+    if (path) {
+      Charts.lines(chart, { points: path.points, height: 190, ariaLabel: `${g.name}: savings at ${amount.textContent}`,
+        series: [{ name: 'Goal', className: 'c-usual', dashed: true, values: path.points.map(() => g.target_cents) },
+          { name: 'Saved', className: 'c-net', area: true, values: path.points.map((p) => p.cents) }] });
+    }
+  };
+  openFixDialog({
+    title: `Plan ${g.name}`,
+    sub: `${money0(g.saved_cents)} saved of ${money0(g.target_cents)}.`,
+    okLabel: 'Use this date',
+    body: h('div', { class: 'bg-fields gl-plan' }, h('label', { class: 'field' }, h('span', {}, 'Put aside ', amount), slider), answer, compared, chart),
+    onSave: async () => {
+      if (!path) throw new Error('Choose a larger amount first.');
+      await api(`/api/goals/${g.id}/update`, { date: path.date });
+      await route();
+      showMessage(`${g.name} is now planned for ${shortDate(path.date)}.`, false, { label: 'Undo', run: () => changeGoal(g.id, { date: g.target_date ?? '' }, 'Put back as it was.') });
+    },
+  });
+  slider.oninput = draw;
+  draw();
 }
 
 /** Adds a goal, or changes `g`. */

@@ -1895,6 +1895,11 @@ button.row-link.cat:hover { color: var(--accent-text); text-decoration: underlin
 .sw-fill.c-income { background: var(--c-income); } .sw-fill.c-spend { background: var(--c-spend); }
 .sw-fill.c-interest { background: var(--c-interest); } .sw-fill.c-s1 { background: var(--s1); }
 
+/* ---------- Planning a goal (goals.js) ---------- */
+.gl-plan input[type="range"] { width: 100%; min-height: 32px; accent-color: var(--accent); }
+.gl-plan p { margin: 0; }
+.gl-plan .hint:empty { display: none; }
+
 /* ---------- This month next to a usual one (Reports) ---------- */
 .pace-text { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
 .pace-text strong { color: var(--text); font-size: 16px; }
