@@ -33,8 +33,9 @@ import { cardPayoffPlan } from '../services/payoff.js';
 import { loansOverview } from '../services/loans.js';
 import { getCreditProfile } from '../services/creditProfile.js';
 import { okUntilPayday } from '../services/payday.js';
+import { budgetOverview } from '../services/budget.js';
 import { upcomingPayments } from '../services/upcoming.js';
-import { dashboardMarkdown, dollarsToCents, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
+import { budgetSummary, dashboardMarkdown, dollarsToCents, loansSummary, money, paydaySummary, upcomingSummary } from './format.js';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).describe('A month, like 2026-11');
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -449,6 +450,20 @@ export const TOOLS = [
         summary: paydaySummary({ state, ...p }),
         basis: { accountIds: p.accounts.filter((a) => a.counted).map((a) => a.id) },
       };
+    },
+  },
+
+  {
+    name: 'budget',
+    label: 'Budget',
+    summary: 'Your monthly budget per category against what was spent, and which are running ahead or over.',
+    title: 'Monthly budget',
+    description:
+      'The monthly budget the owner set per category, against spending in one month (default: this month): spent, left, what is usual by today, and a status of on_pace, ahead (on course to go over) or over; within or over for a month that has ended. Also spending outside the budget, how earlier months ended, and suggested amounts from the last full months. If is_set is false there is no budget for that month.',
+    input: { month: month.optional().describe('Month, like 2026-10. Defaults to this month.') },
+    run: ({ db, environment, today }, { month: m }) => {
+      const { usual, ...b } = budgetOverview(db, environment, { month: m, today });
+      return { data: b, summary: budgetSummary(b), basis: monthRange(b.month) };
     },
   },
 

@@ -4,6 +4,7 @@ import { addManualEntry, addRepayment } from '../services/manualEntries.js';
 import { saveGroup, setNickname } from '../services/accountSettings.js';
 import { addCreditFactors, addCreditScore } from '../services/creditProfile.js';
 import { addScheduledPayment } from '../services/upcoming.js';
+import { saveBudget } from '../services/budget.js';
 import { addPropertyValuation, createProperty } from '../services/properties.js';
 
 /** Fills an empty, migrated database with about 14 months of invented activity ending today. */
@@ -153,6 +154,11 @@ export function seedDemo(db, { today: TODAY = new Date(), environment = 'product
   addManualEntry(db, { type: 'gift', date: iso(new Date(TODAY - 60 * 864e5)), amount: '500', counterparty: 'Aunt Riley', description: 'Birthday gift', category: 'TRANSFER_IN' });
 
   addScheduledPayment(db, { name: 'Car registration', amount: '145', frequency: 'yearly', first_date: iso(new Date(+TODAY + 9 * 864e5)) });
+
+  // A budget set four months ago, so earlier months have a result too.
+  const budgetFrom = iso(new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth() - 4, 1)));
+  saveBudget(db, [['RENT_AND_UTILITIES', 2100], ['FOOD_AND_DRINK', 1000], ['GENERAL_MERCHANDISE', 450], ['TRANSPORTATION', 200], ['GENERAL_SERVICES', 125], ['ENTERTAINMENT', 110]]
+    .map(([category, amount]) => ({ category, amount })), { today: budgetFrom });
 
   // Invented credit score history (9 months) and 2 report-factor snapshots.
   const expSeries = [712, 718, 716, 725, 731, 736, 740, 744, 748];
