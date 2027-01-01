@@ -74,9 +74,33 @@ async function renderCalendar(params) {
   $('cal-today').onclick = () => { calState.day = null; if (month === current) renderCalendar(params); else showMonth(current); };
   $('cal-today').hidden = month === current;
 
+  drawMonthBills(u, month);
   drawCalendarDays(u, month);
   drawCalendarList(u, month);
   drawRecurring(u);
+}
+
+/**
+ * How far along the month's bills are: paid, still to pay, overdue, and passed
+ * without a payment seen. What a card was charged is left out, because it is
+ * paid through the card.
+ */
+function drawMonthBills(u, month) {
+  const box = $('cal-bills');
+  const bills = u.items.filter((p) => p.direction === 'out' && !p.on_card && p.currency === u.currency);
+  const groups = [['paid', 'Paid', 'c-income'], ['expected', 'Still to pay', 'c-spend'], ['overdue', 'Overdue', 'c-interest'], ['unconfirmed', 'Not seen yet', 'c-s1']]
+    .map(([status, label, color]) => {
+      const list = bills.filter((p) => p.status === status);
+      return { label, color, count: list.length, cents: list.reduce((sum, p) => sum + (p.amount_cents ?? 0), 0), unknown: list.filter((p) => p.amount_cents == null).length };
+    }).filter((g) => g.count);
+  box.hidden = !bills.length;
+  const text = (g) => `${g.cents || !g.unknown ? money0(g.cents, u.currency) : 'Not known yet'}`;
+  const note = (g) => `${plural(g.count, 'bill')}${g.cents && g.unknown ? `, ${g.unknown} not known yet` : ''}`;
+  box.replaceChildren(
+    h('h3', { text: `Bills in ${monthLabel(month, true).split(' ')[0]}` }),
+    h('div', { class: 'sheet-bar', role: 'img', 'aria-label': groups.map((g) => `${g.label} ${text(g)}`).join(', ') },
+      groups.filter((g) => g.cents).map((g) => h('span', { class: `sw-fill ${g.color}`, style: `flex-grow:${g.cents}` }))),
+    h('div', { class: 'sheet-legend' }, groups.map((g) => h('div', {}, h('span', {}, h('span', { class: `sw ${g.color}` }), g.label), h('strong', { text: text(g) }), h('small', { class: 'muted', text: note(g) })))));
 }
 
 function drawCalendarDays(u, month) {

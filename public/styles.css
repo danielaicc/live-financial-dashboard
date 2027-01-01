@@ -1886,3 +1886,11 @@ button.row-link.cat:hover { color: var(--accent-text); text-decoration: underlin
   }
   #tx-dlg-more summary { min-height: 44px; display: list-item; align-content: center; }
 }
+
+/* ---------- The month's bills (calendar.js) ---------- */
+.cal-bills { display: grid; gap: 10px; margin: 4px 0 18px; }
+.cal-bills[hidden] { display: none; }
+.cal-bills h3 { margin: 0; font-size: 13.5px; font-weight: 550; color: var(--muted); }
+.cal-bills small { font-size: 12.5px; }
+.sw-fill.c-income { background: var(--c-income); } .sw-fill.c-spend { background: var(--c-spend); }
+.sw-fill.c-interest { background: var(--c-interest); } .sw-fill.c-s1 { background: var(--s1); }

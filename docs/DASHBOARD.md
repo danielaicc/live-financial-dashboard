@@ -117,7 +117,9 @@ Approve.
   **Add payment**.
 
 Payments that went through are ticked off when the matching transaction
-arrives. The top of the page shows the next 30 days of bills next to the money
+arrives. A bar above the month shows how much of its bills is **paid**, **still to
+pay**, **overdue**, or **not seen yet** (the day passed without a matching
+payment). The top of the page shows the next 30 days of bills next to the money
 in your bank accounts. Under **Your regular bills and income**, press **Change** to correct one, or
 **Remove** if it isn't a regular bill; you can put it back at any time.
 Bills charged to a card are counted apart, because you pay them later
