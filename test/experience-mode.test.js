@@ -119,11 +119,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
         mode: document.documentElement.dataset.experienceMode,
         simplePressed: document.querySelector('.side-foot [data-mode-set="simple"]').getAttribute('aria-pressed'),
         advPressed: document.querySelector('.side-foot [data-mode-set="advanced"]').getAttribute('aria-pressed'),
-        interestVisible: vis('#nav a[data-view="interest"]'),
-        loansVisible: vis('#nav a[data-view="loans"]'),
-        importVisible: vis('#nav a[data-view="import"]'),
-        overviewVisible: vis('#nav a[data-view="overview"]'),
-        reportsVisible: vis('#nav a[data-view="reports"]'),
+        menu: [...document.querySelectorAll('#nav a')].filter((a) => a.getClientRects().length).map((a) => a.textContent),
         firstWidget: document.querySelector('#ov-grid > .widget')?.dataset.widget,
         balanceSize: document.querySelector('#ov-grid > [data-widget="balance"]')?.dataset.size,
       };
@@ -132,11 +128,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     assert.equal(initialDesktop.mode, 'simple');
     assert.equal(initialDesktop.simplePressed, 'true');
     assert.equal(initialDesktop.advPressed, 'false');
-    assert.equal(initialDesktop.interestVisible, false);
-    assert.equal(initialDesktop.loansVisible, true);
-    assert.equal(initialDesktop.importVisible, true, 'Import is part of getting started, so Simple view shows it');
-    assert.equal(initialDesktop.overviewVisible, true);
-    assert.equal(initialDesktop.reportsVisible, true);
+    assert.deepEqual(initialDesktop.menu, ['Home', 'Upcoming', 'Plan', 'Accounts', 'Reports', 'Settings']);
     assert.equal(initialDesktop.firstWidget, 'balance');
     assert.equal(initialDesktop.balanceSize, 'full');
 
@@ -145,6 +137,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     await cdp.waitFor(`!document.querySelector('.view[data-view="interest"]').hidden`);
     await cdp.evalJs(`location.hash = '#/reports'`);
     await cdp.waitFor(`!document.querySelector('.view[data-view="reports"]').hidden`);
+    assert.equal(await cdp.evalJs(`getComputedStyle(document.querySelector('#page-tabs a[data-view="interest"]')).display`), 'none');
     assert.equal(
       await cdp.evalJs(`getComputedStyle(document.getElementById('rp-csv')).display`),
       'none'
@@ -166,9 +159,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
         marker: window.__noReloadMarker,
         mode: document.documentElement.dataset.experienceMode,
         advPressed: document.querySelector('.side-foot [data-mode-set="advanced"]').getAttribute('aria-pressed'),
-        interestVisible: vis('#nav a[data-view="interest"]'),
-        loansVisible: vis('#nav a[data-view="loans"]'),
-        importVisible: vis('#nav a[data-view="import"]'),
+        menu: [...document.querySelectorAll('#nav a')].filter((a) => a.getClientRects().length).map((a) => a.textContent),
         firstWidget: document.querySelector('#ov-grid > .widget')?.dataset.widget,
         balanceSize: document.querySelector('#ov-grid > [data-widget="balance"]')?.dataset.size,
       };
@@ -177,9 +168,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     assert.equal(switchedDesktop.marker, 'alive', 'Mode toggle must not reload the page');
     assert.equal(switchedDesktop.mode, 'advanced');
     assert.equal(switchedDesktop.advPressed, 'true');
-    assert.equal(switchedDesktop.interestVisible, true);
-    assert.equal(switchedDesktop.loansVisible, true);
-    assert.equal(switchedDesktop.importVisible, true);
+    assert.deepEqual(switchedDesktop.menu, initialDesktop.menu, 'Both views have the same menu; Advanced adds tabs');
     assert.equal(switchedDesktop.firstWidget, 'insights');
     assert.equal(switchedDesktop.balanceSize, 'two-thirds');
 
@@ -226,8 +215,10 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     await cdp.send('Page.reload', { ignoreCache: true });
     await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'simple' && Boolean(document.querySelector('.tabbar [data-more]')) && typeof document.querySelector('#more-sheet [data-mode-set="advanced"]')?.onclick === 'function' && typeof document.querySelector('#more-sheet [data-mode-set="simple"]')?.onclick === 'function'`);
 
+    await cdp.evalJs(`location.hash = '#/reports'`);
+    await cdp.waitFor(`document.querySelector('#page-tabs a[data-view="interest"]') != null`);
     const mobileSimple = await cdp.evalJs(`(() => ({
-      interestTabDisplay: getComputedStyle(document.querySelector('.tabbar a[data-view="interest"]')).display,
+      interestTabDisplay: getComputedStyle(document.querySelector('#page-tabs a[data-view="interest"]')).display,
       overflow390: document.documentElement.scrollWidth > window.innerWidth + 1,
     }))()`);
     assert.equal(mobileSimple.interestTabDisplay, 'none');
@@ -243,7 +234,7 @@ test('experienceMode browser: desktop & mobile toggles, persistence, deep links,
     await cdp.evalJs(`document.querySelector('#more-sheet [data-mode-set="advanced"]').click()`);
     await cdp.waitFor(`document?.documentElement?.dataset?.experienceMode === 'advanced'`);
     assert.notEqual(
-      await cdp.evalJs(`getComputedStyle(document.querySelector('.tabbar a[data-view="interest"]')).display`),
+      await cdp.evalJs(`getComputedStyle(document.querySelector('#page-tabs a[data-view="interest"]')).display`),
       'none'
     );
 

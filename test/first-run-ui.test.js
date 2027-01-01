@@ -69,7 +69,9 @@ test('first run: sample data opens and closes, and a skipped welcome stays away'
   if (!chromePath) return;
   const { db, cdp, click } = await open(t, chromePath);
 
-  assert.equal(await cdp.evalJs(`document.querySelector('#nav a[data-view="import"]').getClientRects().length > 0`), true, 'Import is in the Simple view menu');
+  await click('#side-add-account');
+  assert.equal(await cdp.evalJs(`document.querySelector('#add-menu a[href="#/import"]').getClientRects().length > 0`), true, 'The Add button offers a bank file in Simple view');
+  await cdp.evalJs(`document.getElementById('add-menu').hidePopover()`);
   await click('#welcome-sample');
   await cdp.waitFor(`document.querySelector('#sample-banner:not([hidden])') != null && document.querySelector('#ov-grid')?.textContent.includes('Net worth')`);
   const during = await cdp.evalJs(`({ practice: !document.getElementById('practice-banner').hidden, text: document.getElementById('sample-banner').textContent })`);
